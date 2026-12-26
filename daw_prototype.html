@@ -1,0 +1,2352 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tonewood — Interactive 4-Lens UI Blueprint</title>
+  <meta name="description" content="Authoritative single-file interactive UI reference blueprint for Tonewood, a musician-first native macOS DAW for solo folk-rock and Americana production." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23d98a36'/%3E%3Ctext x='16' y='21' font-family='system-ui' font-size='13' font-weight='800' text-anchor='middle' fill='%2318120c'%3ETW%3C/text%3E%3C/svg%3E" />
+  <style>
+    :root {
+      /* Warm Tonewood Luthier Studio dark palette (zero purple/violet) */
+      --bg-deep: hsl(24, 10%, 7%);
+      --bg-base: hsl(24, 10%, 10%);
+      --bg-surface: hsl(24, 10%, 13%);
+      --bg-elevated: hsl(25, 11%, 17%);
+      --bg-hover: hsl(25, 11%, 21%);
+      --border: hsl(26, 9%, 23%);
+      --border-subtle: hsl(26, 8%, 18%);
+      --border-strong: hsl(30, 12%, 31%);
+
+      --text-primary: hsl(36, 24%, 93%);
+      --text-secondary: hsl(32, 12%, 72%);
+      --text-muted: hsl(28, 10%, 54%);
+
+      /* Sitka spruce, amber & brass luthier accents */
+      --spruce: hsl(34, 74%, 54%);
+      --spruce-soft: hsla(34, 74%, 54%, 0.14);
+      --spruce-dim: hsl(30, 56%, 40%);
+      --brass: hsl(42, 68%, 58%);
+      --mahogany: hsl(18, 48%, 48%);
+
+      /* Functional studio telemetry colors */
+      --sage: hsl(148, 48%, 48%);
+      --sage-soft: hsla(148, 48%, 48%, 0.14);
+      --amber: hsl(38, 88%, 56%);
+      --amber-soft: hsla(38, 88%, 56%, 0.15);
+      --terracotta: hsl(8, 72%, 54%);
+      --terracotta-soft: hsla(8, 72%, 54%, 0.18);
+      --slate-blue: hsl(204, 42%, 56%);
+      --slate-blue-soft: hsla(204, 42%, 56%, 0.15);
+      --teal: hsl(172, 38%, 48%);
+      --teal-soft: hsla(172, 38%, 48%, 0.15);
+
+      /* Part identity colors */
+      --part-vocals: hsl(36, 78%, 58%);
+      --part-acoustic: hsl(26, 62%, 52%);
+      --part-electric: hsl(12, 60%, 56%);
+      --part-keys: hsl(172, 38%, 48%);
+      --part-bass: hsl(204, 42%, 56%);
+      --part-drums: hsl(148, 42%, 48%);
+
+      --radius-sm: 5px;
+      --radius-md: 8px;
+      --radius-lg: 12px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+      --font-serif: "Iowan Old Style", "New York", Georgia, serif;
+      --font-mono: "SF Mono", ui-monospace, Menlo, Monaco, monospace;
+      --shadow-pop: 0 18px 42px rgba(0, 0, 0, 0.58), 0 0 0 1px var(--border-strong);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; }
+    body {
+      font-family: var(--font-sans);
+      background: var(--bg-deep);
+      color: var(--text-primary);
+      font-size: 13px;
+      line-height: 1.4;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+
+    .app-shell {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      background: radial-gradient(circle at 18% 0%, hsla(34, 42%, 18%, 0.22), transparent 42%), var(--bg-deep);
+    }
+
+    /* Buttons & Controls */
+    button, select, input[type="text"] {
+      font-family: inherit;
+      font-size: 12px;
+      color: var(--text-primary);
+    }
+    button {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 5px 10px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap;
+      transition: background 120ms ease, border-color 120ms ease, transform 80ms ease;
+    }
+    button:hover { background: var(--bg-hover); border-color: var(--border-strong); }
+    button:active { transform: translateY(1px); }
+    button.active {
+      background: var(--spruce-soft);
+      border-color: var(--spruce);
+      color: hsl(38, 86%, 76%);
+    }
+    button.primary {
+      background: var(--spruce);
+      border-color: hsl(34, 74%, 60%);
+      color: hsl(24, 24%, 8%);
+      font-weight: 600;
+    }
+    button.primary:hover { background: hsl(34, 78%, 60%); }
+    button.danger-active {
+      background: var(--terracotta-soft);
+      border-color: var(--terracotta);
+      color: hsl(12, 85%, 76%);
+    }
+    button.sage-active {
+      background: var(--sage-soft);
+      border-color: var(--sage);
+      color: hsl(148, 62%, 72%);
+    }
+    button.icon-only { padding: 5px 8px; }
+
+    select {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 4px 8px;
+      cursor: pointer;
+    }
+
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      height: 4px;
+      border-radius: 99px;
+      background: var(--border-strong);
+      outline: none;
+      cursor: pointer;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: var(--spruce);
+      border: 1.5px solid hsl(24, 15%, 10%);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+    }
+    input[type="range"]::-moz-range-thumb {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: var(--spruce);
+      border: 1.5px solid hsl(24, 15%, 10%);
+    }
+
+    .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      font-weight: 500;
+      padding: 2px 7px;
+      border-radius: 99px;
+      border: 1px solid var(--border);
+      background: var(--bg-elevated);
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+    .badge.spruce { background: var(--spruce-soft); border-color: hsla(34, 74%, 54%, 0.45); color: hsl(38, 86%, 76%); }
+    .badge.sage { background: var(--sage-soft); border-color: hsla(148, 48%, 48%, 0.45); color: hsl(148, 60%, 72%); }
+    .badge.amber { background: var(--amber-soft); border-color: hsla(38, 88%, 56%, 0.5); color: hsl(40, 92%, 74%); }
+    .badge.terracotta { background: var(--terracotta-soft); border-color: hsla(8, 72%, 54%, 0.55); color: hsl(10, 88%, 76%); }
+    .badge.slate { background: var(--slate-blue-soft); border-color: hsla(204, 42%, 56%, 0.45); color: hsl(204, 68%, 76%); }
+
+    .dot {
+      width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex-shrink: 0;
+    }
+
+    /* Top Studio Transport Bar */
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 12px;
+      padding: 8px 14px;
+      background: linear-gradient(180deg, hsl(25, 11%, 13%), hsl(24, 10%, 10%));
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 40;
+    }
+    .brand-group { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .brand-mark {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      color: var(--text-primary);
+      font-size: 14px;
+    }
+    .brand-glyph {
+      width: 22px; height: 22px; border-radius: 6px;
+      background: linear-gradient(145deg, hsl(34, 72%, 56%), hsl(22, 58%, 36%));
+      display: inline-flex; align-items: center; justify-content: center;
+      color: hsl(24, 24%, 8%);
+      font-size: 11px;
+      font-weight: 800;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.3);
+    }
+    .project-pill {
+      display: inline-flex; align-items: center; gap: 7px;
+      background: var(--bg-base);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-sm);
+      padding: 4px 9px;
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+    .project-pill strong { color: var(--text-primary); font-weight: 600; }
+
+    .transport-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .counter-box {
+      background: var(--bg-deep);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 3px 10px;
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 600;
+      color: hsl(38, 86%, 76%);
+      letter-spacing: 0.03em;
+      min-width: 112px;
+      text-align: center;
+    }
+
+    .engine-telemetry {
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+      font-size: 11px; color: var(--text-secondary);
+    }
+
+    /* Lens Navigation & Hardware Safety Sub-Bar */
+    .subbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 14px;
+      padding: 6px 14px;
+      background: var(--bg-base);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .lens-switcher {
+      display: inline-flex;
+      background: var(--bg-deep);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 2px;
+      gap: 2px;
+      overflow-x: auto;
+      max-width: 100%;
+    }
+    .lens-btn {
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      padding: 5px 12px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 500;
+    }
+    .lens-btn:hover { background: var(--bg-surface); color: var(--text-primary); }
+    .lens-btn.active {
+      background: var(--bg-elevated);
+      border-color: var(--border-strong);
+      color: hsl(38, 88%, 76%);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+    }
+    .kbd {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--bg-deep);
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+    }
+
+    .rig-strip {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .cue-control {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-sm);
+      padding: 3px 9px;
+      font-size: 11px;
+      color: var(--text-secondary);
+    }
+    .cue-control input[type="range"] { width: 76px; }
+
+    /* Main Workspace Lenses */
+    .workspace {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+    .lens-view {
+      display: none;
+      flex: 1;
+      min-height: 0;
+      padding: 14px;
+      gap: 12px;
+    }
+    .lens-view.active {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .panel {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      overflow: hidden;
+    }
+    .panel-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 12px;
+      background: hsl(24, 10%, 14.5%);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .panel-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      letter-spacing: 0.01em;
+    }
+    .panel-body { padding: 12px; }
+
+    /* CMD+1 WRITE (Songbook View) */
+    .write-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 300px;
+      gap: 12px;
+      align-items: start;
+    }
+    @media (max-width: 960px) {
+      .write-grid { grid-template-columns: 1fr; }
+    }
+    .sections-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border-subtle);
+      background: var(--bg-base);
+    }
+    .section-chip {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: flex-start;
+      padding: 6px 11px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      cursor: pointer;
+      gap: 1px;
+    }
+    .section-chip.active {
+      background: var(--spruce-soft);
+      border-color: var(--spruce);
+    }
+    .section-chip .sec-name { font-size: 12px; font-weight: 600; color: var(--text-primary); }
+    .section-chip .sec-meta { font-size: 10px; color: var(--text-muted); font-family: var(--font-mono); }
+
+    .songsheet {
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .lyric-block {
+      border-left: 2px solid var(--border-strong);
+      padding-left: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .lyric-block.selected { border-left-color: var(--spruce); }
+    .chord-row {
+      display: flex;
+      gap: 18px;
+      flex-wrap: wrap;
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 700;
+      color: hsl(38, 86%, 68%);
+      letter-spacing: 0.02em;
+    }
+    .chord-bar {
+      min-width: 78px;
+    }
+    .chord-bar small { color: var(--text-muted); font-weight: 400; font-size: 10px; margin-right: 4px; }
+    .lyric-line {
+      font-family: var(--font-serif);
+      font-size: 17px;
+      color: var(--text-primary);
+      line-height: 1.45;
+    }
+
+    .variation-list { display: flex; flex-direction: column; gap: 7px; }
+    .variation-item {
+      width: 100%;
+      justify-content: space-between;
+      text-align: left;
+      padding: 8px 10px;
+      background: var(--bg-base);
+    }
+    .variation-item.active {
+      background: var(--spruce-soft);
+      border-color: var(--spruce);
+    }
+    .scratchpad-card {
+      padding: 8px 10px;
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-sm);
+      background: var(--bg-base);
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      margin-bottom: 7px;
+    }
+    .scratchpad-card strong { font-size: 12px; color: var(--text-primary); }
+    .scratchpad-card span { font-size: 11px; color: var(--text-muted); }
+
+    /* CMD+2 TRACK (8-Foot Performer View) */
+    .track-stage {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 22px;
+      padding: 28px 24px;
+      border-radius: var(--radius-lg);
+      background: radial-gradient(circle at 50% 42%, hsla(148, 45%, 24%, 0.16), transparent 58%), var(--bg-base);
+      border: 3px solid var(--sage);
+      transition: border-color 220ms ease, box-shadow 220ms ease, background 220ms ease;
+      position: relative;
+      min-height: 540px;
+      text-align: center;
+    }
+    .track-stage.halo-green {
+      border-color: var(--sage);
+      box-shadow: inset 0 0 60px hsla(148, 52%, 44%, 0.18);
+    }
+    .track-stage.halo-amber {
+      border-color: var(--amber);
+      box-shadow: inset 0 0 70px hsla(38, 88%, 54%, 0.22);
+    }
+    .track-stage.halo-red {
+      border-color: var(--terracotta);
+      box-shadow: inset 0 0 80px hsla(8, 72%, 54%, 0.28);
+    }
+    .track-cue-banner {
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+      padding: 7px 16px;
+      border-radius: 99px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      font-size: 14px;
+      color: var(--text-secondary);
+    }
+    .track-cue-banner strong { color: hsl(38, 86%, 74%); }
+    .teleprompter-chords {
+      font-family: var(--font-mono);
+      font-size: clamp(22px, 3vw, 34px);
+      font-weight: 700;
+      color: hsl(38, 88%, 68%);
+      letter-spacing: 0.1em;
+    }
+    .teleprompter-current {
+      font-family: var(--font-serif);
+      font-size: clamp(32px, 4.8vw, 56px);
+      font-weight: 600;
+      color: var(--text-primary);
+      max-width: 960px;
+      line-height: 1.22;
+    }
+    .teleprompter-next {
+      font-family: var(--font-serif);
+      font-size: clamp(20px, 2.5vw, 30px);
+      color: var(--text-muted);
+      max-width: 820px;
+    }
+    .track-counters {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 16px;
+      margin-top: 8px;
+    }
+    .big-stat {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-md);
+      padding: 12px 22px;
+      min-width: 170px;
+    }
+    .big-stat .label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-muted); }
+    .big-stat .value { font-family: var(--font-mono); font-size: 24px; font-weight: 700; color: var(--text-primary); margin-top: 2px; }
+    .big-retake-btn {
+      padding: 14px 28px;
+      font-size: 16px;
+      font-weight: 700;
+      border-radius: var(--radius-md);
+      border-color: var(--terracotta);
+      background: var(--terracotta-soft);
+      color: hsl(12, 92%, 82%);
+    }
+
+    /* CMD+3 SCULPT (Timeline + Morphing Editor + Docked Tone Strip) */
+    .smart-cursor-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 12px;
+      font-size: 11px;
+      color: var(--text-secondary);
+      background: var(--bg-base);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .timeline-ruler {
+      display: grid;
+      grid-template-columns: 270px 1fr;
+      background: hsl(24, 10%, 11%);
+      border-bottom: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--text-muted);
+    }
+    .ruler-bars {
+      display: grid;
+      grid-template-columns: repeat(8, 1fr);
+      position: relative;
+    }
+    .ruler-bars div {
+      padding: 4px 6px;
+      border-left: 1px solid var(--border-subtle);
+    }
+
+    .band-parts-list { display: flex; flex-direction: column; }
+    .band-part-wrap { border-bottom: 1px solid var(--border-subtle); }
+    .band-part-row {
+      display: grid;
+      grid-template-columns: 270px 1fr;
+      min-height: 54px;
+      cursor: pointer;
+      transition: background 100ms ease;
+      position: relative;
+    }
+    .band-part-row:hover { background: hsla(34, 30%, 50%, 0.05); }
+    .band-part-row.selected { background: hsla(34, 65%, 50%, 0.09); }
+    .part-header {
+      padding: 7px 10px;
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 3px;
+      border-left: 3px solid transparent;
+    }
+    .band-part-row.selected .part-header { border-left-color: var(--spruce); }
+    .part-header-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .part-name-wrap { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 12px; }
+    .expand-btn {
+      padding: 1px 5px;
+      font-size: 10px;
+      background: transparent;
+      border-color: var(--border-subtle);
+      color: var(--text-muted);
+    }
+    .part-badge-line {
+      font-size: 10px;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .part-lane {
+      position: relative;
+      padding: 7px 8px;
+      display: flex;
+      align-items: center;
+      overflow: hidden;
+      background-image: repeating-linear-gradient(
+        to right,
+        transparent 0,
+        transparent calc(12.5% - 1px),
+        hsla(30, 12%, 28%, 0.25) calc(12.5% - 1px),
+        hsla(30, 12%, 28%, 0.25) 12.5%
+      );
+    }
+    .clip {
+      position: absolute;
+      top: 7px;
+      bottom: 7px;
+      border-radius: 5px;
+      border: 1px solid rgba(255,255,255,0.16);
+      display: flex;
+      align-items: center;
+      padding: 0 8px;
+      font-size: 10px;
+      font-weight: 600;
+      color: hsl(36, 30%, 95%);
+      overflow: hidden;
+    }
+    .clip-wave {
+      position: absolute;
+      inset: 0;
+      opacity: 0.45;
+      pointer-events: none;
+    }
+    .clip-label { position: relative; z-index: 1; text-shadow: 0 1px 2px rgba(0,0,0,0.8); }
+    .clip-gain-line {
+      position: absolute;
+      left: 0; right: 0; top: 50%;
+      height: 1px;
+      background: rgba(255, 240, 210, 0.55);
+      pointer-events: none;
+    }
+
+    .sub-lanes {
+      display: none;
+      background: hsl(24, 10%, 9.5%);
+      border-top: 1px dashed var(--border-subtle);
+    }
+    .sub-lanes.open { display: block; }
+    .sub-lane-row {
+      display: grid;
+      grid-template-columns: 270px 1fr;
+      padding: 5px 0;
+      border-bottom: 1px solid hsla(26, 8%, 18%, 0.6);
+      font-size: 11px;
+      color: var(--text-secondary);
+      align-items: center;
+    }
+    .sub-lane-meta {
+      padding: 2px 10px 2px 26px;
+      border-right: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .sub-lane-strip {
+      padding: 0 10px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .sub-mini-bar {
+      height: 14px;
+      border-radius: 3px;
+      flex: 1;
+      opacity: 0.72;
+    }
+
+    .playhead-track {
+      position: absolute;
+      left: 270px;
+      right: 0;
+      top: 0;
+      bottom: 0;
+      pointer-events: none;
+      z-index: 12;
+      overflow: hidden;
+    }
+    .playhead-line {
+      position: absolute;
+      top: 0; bottom: 0;
+      width: 1.5px;
+      background: hsl(38, 92%, 64%);
+      box-shadow: 0 0 8px hsla(38, 92%, 60%, 0.6);
+      pointer-events: none;
+      left: 18%;
+    }
+
+    /* Context-Morphing Lower Editor */
+    .morph-editor-body {
+      padding: 12px;
+      min-height: 206px;
+    }
+    .vocal-pitch-grid {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .pitch-canvas-wrap {
+      position: relative;
+      height: 126px;
+      background: var(--bg-deep);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      overflow: hidden;
+      background-image: repeating-linear-gradient(
+        to bottom,
+        transparent 0,
+        transparent 24px,
+        hsla(30, 10%, 26%, 0.22) 24px,
+        hsla(30, 10%, 26%, 0.22) 25px
+      );
+    }
+    .note-blob {
+      position: absolute;
+      height: 20px;
+      border-radius: 99px;
+      background: hsla(36, 78%, 58%, 0.28);
+      border: 1.5px solid var(--part-vocals);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 10px;
+      font-family: var(--font-mono);
+      color: hsl(38, 86%, 86%);
+      cursor: pointer;
+    }
+    .note-blob.unpitched {
+      background: hsla(204, 42%, 56%, 0.14);
+      border-style: dashed;
+      border-color: var(--slate-blue);
+      color: hsl(204, 60%, 76%);
+      height: 14px;
+    }
+    .note-blob.selected {
+      background: hsla(36, 82%, 58%, 0.48);
+      box-shadow: 0 0 0 2px hsla(38, 92%, 68%, 0.4);
+    }
+
+    /* Drum Grid */
+    .drum-grid-wrap { display: flex; flex-direction: column; gap: 6px; overflow-x: auto; }
+    .drum-row {
+      display: grid;
+      grid-template-columns: 155px repeat(16, minmax(22px, 1fr));
+      gap: 3px;
+      align-items: center;
+    }
+    .drum-label { font-size: 11px; color: var(--text-secondary); padding-right: 6px; white-space: nowrap; }
+    .drum-step {
+      height: 20px;
+      padding: 0;
+      border-radius: 3px;
+      background: var(--bg-deep);
+      border: 1px solid var(--border-subtle);
+      justify-content: center;
+      font-size: 9px;
+      color: var(--bg-deep);
+    }
+    .drum-step.beat-start { border-left-color: var(--border-strong); }
+    .drum-step.on {
+      background: var(--part-drums);
+      border-color: hsl(148, 56%, 62%);
+      color: hsl(150, 30%, 8%);
+      font-weight: 700;
+    }
+    .cc-lane-row {
+      display: grid;
+      grid-template-columns: 155px 1fr;
+      align-items: center;
+      gap: 6px;
+      margin-top: 4px;
+    }
+    .cc-bars {
+      display: grid;
+      grid-template-columns: repeat(16, 1fr);
+      gap: 3px;
+      height: 28px;
+      align-items: end;
+      background: var(--bg-deep);
+      border: 1px solid var(--border-subtle);
+      border-radius: 4px;
+      padding: 3px;
+    }
+    .cc-bar { background: hsl(172, 42%, 48%); border-radius: 2px 2px 0 0; }
+    .cc-bar.snare { background: hsl(34, 68%, 54%); }
+
+    /* Keys / Organ */
+    .keys-split {
+      display: grid;
+      grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+      gap: 14px;
+    }
+    @media (max-width: 900px) { .keys-split { grid-template-columns: 1fr; } }
+    .piano-roll-box {
+      position: relative;
+      height: 152px;
+      background: var(--bg-deep);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      overflow: hidden;
+    }
+    .sustain-note {
+      position: absolute;
+      height: 14px;
+      border-radius: 3px;
+      background: var(--part-keys);
+      border: 1px solid hsl(172, 48%, 68%);
+    }
+    .sustain-tail {
+      position: absolute;
+      left: 100%;
+      top: 4px;
+      height: 4px;
+      background: hsla(172, 52%, 62%, 0.42);
+      border-right: 1px solid hsla(172, 52%, 68%, 0.7);
+    }
+    .drawbars-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      background: var(--bg-base);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+    }
+    .drawbars-grid {
+      display: grid;
+      grid-template-columns: repeat(9, 1fr);
+      gap: 6px;
+      align-items: end;
+      height: 92px;
+    }
+    .drawbar-col {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      height: 100%;
+      justify-content: flex-end;
+    }
+    .drawbar-track {
+      width: 14px;
+      height: 68px;
+      background: var(--bg-deep);
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      position: relative;
+      cursor: pointer;
+    }
+    .drawbar-fill {
+      position: absolute;
+      left: 1px; right: 1px; top: 1px;
+      border-radius: 2px;
+      background: hsl(34, 62%, 52%);
+    }
+    .drawbar-fill.brown { background: hsl(24, 38%, 40%); }
+    .drawbar-fill.ivory { background: hsl(36, 26%, 82%); }
+    .drawbar-label { font-family: var(--font-mono); font-size: 9px; color: var(--text-muted); }
+
+    /* Guitar / Bass Warp & Pocket Editor */
+    .warp-box {
+      position: relative;
+      height: 120px;
+      background: var(--bg-deep);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      overflow: hidden;
+    }
+    .warp-marker {
+      position: absolute;
+      top: 0; bottom: 0;
+      width: 2px;
+      background: var(--spruce);
+    }
+    .warp-marker::before {
+      content: "";
+      position: absolute;
+      top: 0; left: -4px;
+      width: 10px; height: 10px;
+      background: var(--spruce);
+      clip-path: polygon(0 0, 100% 0, 50% 100%);
+    }
+
+    /* Docked Bottom Tone Strip (Zero Floating Windows) */
+    .tone-strip {
+      background: linear-gradient(180deg, hsl(25, 11%, 14%), hsl(24, 10%, 10%));
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-md);
+      padding: 10px 14px;
+      display: grid;
+      grid-template-columns: minmax(280px, 1.25fr) minmax(260px, 1fr) minmax(230px, 0.85fr);
+      gap: 14px;
+      align-items: center;
+      position: relative;
+    }
+    @media (max-width: 1080px) {
+      .tone-strip { grid-template-columns: 1fr; }
+    }
+    .tone-xray-box {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .xray-canvas {
+      width: 100%;
+      height: 108px;
+      background: var(--bg-deep);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      display: block;
+    }
+    .goal-sliders {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px 14px;
+    }
+    .goal-item {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .goal-item-top {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-secondary);
+    }
+    .tone-declarative {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      border-left: 1px solid var(--border-subtle);
+      padding-left: 14px;
+    }
+    @media (max-width: 1080px) {
+      .tone-declarative { border-left: none; padding-left: 0; border-top: 1px solid var(--border-subtle); padding-top: 10px; }
+    }
+
+    /* Anchored 3rd-party plugin popover (auto-dismisses on click-away) */
+    .anchored-popover-wrap { position: relative; display: inline-flex; }
+    .anchored-popover {
+      display: none;
+      position: absolute;
+      bottom: calc(100% + 10px);
+      right: 0;
+      width: 288px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-md);
+      box-shadow: var(--shadow-pop);
+      padding: 12px;
+      z-index: 60;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .anchored-popover.open { display: flex; }
+
+    /* CMD+4 STAGE & MASTER */
+    .stage-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+      gap: 12px;
+    }
+    @media (max-width: 980px) { .stage-grid { grid-template-columns: 1fr; } }
+    .soundstage-wrap {
+      position: relative;
+      height: 330px;
+      background:
+        radial-gradient(ellipse 72% 85% at 50% 95%, hsla(34, 48%, 32%, 0.2), transparent 72%),
+        linear-gradient(180deg, hsl(24, 10%, 8%), hsl(25, 11%, 12%));
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      overflow: hidden;
+      user-select: none;
+      touch-action: none;
+    }
+    .stage-depth-label {
+      position: absolute;
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.09em;
+      color: var(--text-muted);
+      pointer-events: none;
+    }
+    .stage-arc {
+      position: absolute;
+      left: 50%; transform: translateX(-50%);
+      border: 1px dashed hsla(34, 30%, 50%, 0.24);
+      border-radius: 50%;
+      pointer-events: none;
+    }
+    .stage-puck {
+      position: absolute;
+      transform: translate(-50%, -50%);
+      padding: 7px 12px;
+      border-radius: 99px;
+      background: var(--bg-elevated);
+      border: 2px solid var(--spruce);
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-primary);
+      cursor: grab;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.52);
+      white-space: nowrap;
+    }
+    .stage-puck:active { cursor: grabbing; }
+
+    .fader-bank {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(56px, 1fr));
+      gap: 8px;
+      padding: 12px;
+    }
+    @media (max-width: 600px) { .fader-bank { grid-template-columns: repeat(3, 1fr); } }
+    .fader-strip {
+      background: var(--bg-base);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-sm);
+      padding: 8px 6px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 7px;
+    }
+    .meter-rail {
+      width: 10px;
+      height: 116px;
+      background: var(--bg-deep);
+      border: 1px solid var(--border);
+      border-radius: 99px;
+      position: relative;
+      overflow: hidden;
+    }
+    .meter-fill {
+      position: absolute;
+      bottom: 0; left: 0; right: 0;
+      background: linear-gradient(0deg, var(--sage) 0%, var(--sage) 68%, var(--amber) 88%, var(--terracotta) 100%);
+      transition: height 110ms linear;
+    }
+    .fader-label { font-size: 11px; font-weight: 600; text-align: center; }
+    .fader-val { font-family: var(--font-mono); font-size: 10px; color: var(--text-muted); }
+
+    .mastering-bar {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 10px;
+      padding: 12px;
+    }
+    .master-card {
+      background: var(--bg-base);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-sm);
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .master-card .m-label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-muted); }
+    .master-card .m-val { font-family: var(--font-mono); font-size: 20px; font-weight: 700; color: var(--text-primary); }
+    .master-card .m-sub { font-size: 11px; color: var(--text-secondary); }
+
+    /* Cmd+K Command Palette */
+    .modal-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(8, 6, 4, 0.72);
+      z-index: 100;
+      align-items: flex-start;
+      justify-content: center;
+      padding-top: 12vh;
+    }
+    .modal-backdrop.open { display: flex; }
+    .cmd-modal {
+      width: min(560px, 92vw);
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-pop);
+      overflow: hidden;
+    }
+    .cmd-input {
+      width: 100%;
+      background: var(--bg-deep);
+      border: none;
+      border-bottom: 1px solid var(--border);
+      padding: 14px 16px;
+      font-size: 14px;
+      outline: none;
+      color: var(--text-primary);
+    }
+    .cmd-list { max-height: 310px; overflow-y: auto; padding: 6px; }
+    .cmd-item {
+      width: 100%;
+      justify-content: space-between;
+      padding: 9px 12px;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: var(--radius-sm);
+      text-align: left;
+    }
+    .cmd-item:hover { background: var(--spruce-soft); border-color: hsla(34, 74%, 54%, 0.35); }
+    .cmd-item small { color: var(--text-muted); font-family: var(--font-mono); font-size: 10px; }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      bottom: 18px;
+      left: 50%;
+      transform: translateX(-50%) translateY(16px);
+      background: hsl(26, 14%, 18%);
+      border: 1px solid var(--spruce);
+      color: var(--text-primary);
+      padding: 8px 16px;
+      border-radius: 99px;
+      font-size: 12px;
+      box-shadow: var(--shadow-pop);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 160ms ease, transform 160ms ease;
+      z-index: 120;
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+    .flex-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Persistent Studio Transport Bar -->
+    <header class="topbar" id="studio-topbar">
+      <div class="brand-group">
+        <div class="brand-mark">
+          <span class="brand-glyph">TW</span>
+          <span>Tonewood</span>
+        </div>
+        <div class="project-pill">
+          <strong>Coyote Creek.songproj</strong>
+          <span>·</span>
+          <span class="mono">Key of G</span>
+          <span>·</span>
+          <span class="mono" id="bpm-readout">94.0 BPM</span>
+          <span>·</span>
+          <span class="mono">4/4</span>
+        </div>
+      </div>
+
+      <div class="transport-group">
+        <button id="transport-play" title="Play / Stop (Space)">▶ Play</button>
+        <button id="transport-record" title="Record with Auto-Punch">● Record</button>
+        <button id="transport-loop" class="active" title="Loop Bars 9–17">↻ Loop</button>
+        <button id="transport-retake" title="Abort take, roll back, count in (Oxygen 25)">↺ Retake</button>
+        <button id="transport-retro-capture" title="Drop last 120s of always-listening MIDI/audio">⟲ Drop Spark (120s)</button>
+        <div class="counter-box" id="transport-counter">009 . 1 . 01</div>
+      </div>
+
+      <div class="engine-telemetry">
+        <button id="cmd-k-trigger" title="Open Musical Command Palette">⌘K Commands</button>
+        <span class="badge sage mono" id="engine-stats">48 kHz · 64 spl · 4.1 ms · 18% M5</span>
+      </div>
+    </header>
+
+    <!-- Single-Keystroke Lens Bar & Studio Hardware Safety Latch -->
+    <nav class="subbar" aria-label="Workspace Lenses and Hardware Rig">
+      <div class="lens-switcher" role="tablist">
+        <button id="lens-btn-write" class="lens-btn" role="tab" data-lens="write">Write <span class="kbd">⌘1</span></button>
+        <button id="lens-btn-track" class="lens-btn" role="tab" data-lens="track">Track <span class="kbd">⌘2</span></button>
+        <button id="lens-btn-sculpt" class="lens-btn active" role="tab" data-lens="sculpt">Sculpt <span class="kbd">⌘3</span></button>
+        <button id="lens-btn-stage" class="lens-btn" role="tab" data-lens="stage">Stage &amp; Master <span class="kbd">⌘4</span></button>
+      </div>
+
+      <div class="rig-strip">
+        <button id="rig-profile-toggle" title="Toggle CoreAudio Studio Setup profile">Rig: MOTU + TD-27 MIDI</button>
+        <button id="mic-arm-toggle" title="Toggle live mic record arm & safety latch">Mic: Disarmed</button>
+        <span id="safety-latch-badge" class="badge sage">MOTU Mains Active</span>
+        <label class="cue-control" title="Performer headphone cue tilt">
+          <span>Band</span>
+          <input id="more-me-slider" type="range" min="0" max="100" value="62" aria-label="More Me headphone cue tilt" />
+          <span>Me</span>
+        </label>
+        <button id="comfort-reverb-toggle" class="active" title="Zero-latency headphone-only reverb (unprinted)">Comfort Reverb</button>
+      </div>
+    </nav>
+
+    <main class="workspace">
+      <!-- LENS 1: WRITE (Songbook View) -->
+      <section id="lens-write" class="lens-view" aria-label="Write Songbook View">
+        <div class="write-grid">
+          <div class="panel">
+            <div class="panel-header">
+              <div class="panel-title">Song Sections &amp; Bar-Locked Chord Sheet</div>
+              <div class="flex-row">
+                <span class="badge spruce">Arrangement:</span>
+                <button id="arr-snap-a" class="active">Snapshot A</button>
+                <button id="arr-snap-b">Snapshot B (Half-Chorus Intro)</button>
+                <label class="cue-control">
+                  <span>Capo</span>
+                  <select id="capo-selector" aria-label="Capo fret transposition">
+                    <option value="0">No Capo (Concert G)</option>
+                    <option value="2" selected>Capo 2 (Shapes in F)</option>
+                    <option value="4">Capo 4 (Shapes in Eb)</option>
+                    <option value="5">Capo 5 (Shapes in D)</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+            <div class="sections-bar" id="sections-bar"></div>
+            <div class="songsheet" id="songsheet-content"></div>
+          </div>
+
+          <div style="display:flex; flex-direction:column; gap:12px;">
+            <div class="panel">
+              <div class="panel-header">
+                <div class="panel-title">Section Jam Variations</div>
+                <span class="badge">Non-Linear</span>
+              </div>
+              <div class="panel-body">
+                <p style="font-size:11px; color:var(--text-muted); margin-bottom:9px;">Audition alternate grooves or chord lifts without committing to timeline bars.</p>
+                <div class="variation-list" id="jam-variations-list">
+                  <button class="variation-item active" data-var="A"><span>Verse Groove A — Fingerpick + Kick</span><span class="badge sage">Playing</span></button>
+                  <button class="variation-item" data-var="B"><span>Verse Groove B — Brush Shuffle</span><span class="badge">Loop</span></button>
+                  <button class="variation-item" data-var="C"><span>Chorus Chords B — Cadd9 Lift</span><span class="badge">Loop</span></button>
+                </div>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <div class="panel-title">Chord-Aware Scratch Bandmate</div>
+                <button id="bandmate-toggle" class="sage-active">Active</button>
+              </div>
+              <div class="panel-body" style="font-size:12px; color:var(--text-secondary);">
+                Disposable <strong>Brush Drums + Upright Bass</strong> following the live Chord Track so guitars track to organic feel instead of a sterile click.
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <div class="panel-title">Ideas Scratchpad</div>
+                <span class="badge">3 Riffs</span>
+              </div>
+              <div class="panel-body">
+                <div class="scratchpad-card">
+                  <strong>Open G Porch Riff (Retro Capture)</strong>
+                  <span>Audio · 0:24 · Dropped 14m ago</span>
+                </div>
+                <div class="scratchpad-card">
+                  <strong>Alternate Bridge Harmony</strong>
+                  <span>Lyric + Hum-to-MIDI · 4 bars</span>
+                </div>
+                <div class="scratchpad-card">
+                  <strong>TD-27KV Half-Time Outro Fill</strong>
+                  <span>MIDI · 108 BPM pocket</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- LENS 2: TRACK (8-Foot Across-the-Room Performer View) -->
+      <section id="lens-track" class="lens-view" aria-label="Track Performer View">
+        <div id="track-stage" class="track-stage halo-green">
+          <div class="track-cue-banner">
+            <span class="dot" id="headroom-dot" style="background:var(--sage);"></span>
+            <span id="headroom-label">Input Headroom Optimal (-11.4 dBFS)</span>
+            <span>·</span>
+            <span>Next Cue: <strong>Chorus 1 — "2, 3, 4"</strong></span>
+          </div>
+
+          <div class="teleprompter-chords" id="teleprompter-chords">G          Em7          Cadd9          D</div>
+          <div class="teleprompter-current" id="teleprompter-current">We left the porchlight burning past the pine-line ridge</div>
+          <div class="teleprompter-next" id="teleprompter-next">Next: Hold the lantern steady while the creek runs cold…</div>
+
+          <div class="track-counters">
+            <div class="big-stat">
+              <div class="label">Take / Loop</div>
+              <div class="value" id="track-take-num">Take 4</div>
+            </div>
+            <div class="big-stat">
+              <div class="label">Auto-Punch Range</div>
+              <div class="value">Bars 9–17</div>
+            </div>
+            <div class="big-stat">
+              <div class="label">Pre-Roll / Post-Roll</div>
+              <div class="value">2 Bars / 1 Bar</div>
+            </div>
+          </div>
+
+          <div class="flex-row" style="margin-top:8px;">
+            <button id="track-big-retake" class="big-retake-btn">↺ One-Button Retake (Oxygen 25)</button>
+            <button id="track-cycle-headroom">Test Headroom Halo</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- LENS 3: SCULPT (Context-Morphing Split View + Docked Tone Strip) -->
+      <section id="lens-sculpt" class="lens-view active" aria-label="Sculpt Timeline and Tone Strip">
+        <!-- Upper 6-Band-Part Song Timeline -->
+        <div class="panel">
+          <div class="smart-cursor-bar">
+            <div class="flex-row">
+              <span class="badge spruce">Single Smart Cursor</span>
+              <span>Hover corners to fade · Drag center line for Pre-FX Clip Gain · Drag edges to trim/split</span>
+            </div>
+            <div class="flex-row">
+              <span class="badge">6 Band Parts (Zero Track Sprawl)</span>
+              <button id="paste-bounced-btn" title="Paste rendered variation side-by-side">Paste Bounced Audio (⌘⇧V)</button>
+            </div>
+          </div>
+
+          <div class="timeline-ruler">
+            <div style="padding:4px 10px; border-right:1px solid var(--border); color:var(--text-secondary);">BAND PART / SUB-LANES</div>
+            <div class="ruler-bars">
+              <div>9 · Verse 1</div><div>10</div><div>11</div><div>12</div>
+              <div>13 · Chorus 1</div><div>14</div><div>15</div><div>16</div>
+            </div>
+          </div>
+
+          <div class="band-parts-list" id="band-parts-list" style="position:relative;">
+            <div class="playhead-line" id="timeline-playhead"></div>
+          </div>
+        </div>
+
+        <!-- Lower Context-Morphing Editor -->
+        <div class="panel">
+          <div class="panel-header">
+            <div class="panel-title" id="morph-editor-title">Vocals — Swipe-to-Comp &amp; Offline Surgical Pitch Repair</div>
+            <div class="flex-row" id="morph-editor-badges">
+              <span class="badge sage">Offline Repair · Zero Live Auto-Tune</span>
+            </div>
+          </div>
+          <div class="morph-editor-body" id="morph-editor-body"></div>
+        </div>
+
+        <!-- Docked Bottom Tone Strip (Zero Floating Windows) -->
+        <div class="tone-strip" id="tone-strip">
+          <div class="tone-xray-box">
+            <div class="flex-row" style="justify-content:space-between;">
+              <div style="font-size:11px; font-weight:600; color:var(--text-primary);">
+                Cumulative Tone X-Ray <span class="badge" id="xray-breadcrumb">Lead Vocal → Vocals Part → Wood Barn</span>
+              </div>
+              <button id="collision-carve-btn" class="badge amber" style="cursor:pointer;">150–350 Hz Overlap · Carve Pocket</button>
+            </div>
+            <canvas id="tone-xray-canvas" class="xray-canvas" width="520" height="108"></canvas>
+          </div>
+
+          <div class="goal-sliders">
+            <div class="goal-item">
+              <div class="goal-item-top"><span>Body (180 Hz)</span><span class="mono" id="val-body">+0.5 dB</span></div>
+              <input id="goal-body" type="range" min="-6" max="6" step="0.5" value="0.5" />
+            </div>
+            <div class="goal-item">
+              <div class="goal-item-top"><span>Pick Detail (3.2 kHz)</span><span class="mono" id="val-pick">+1.5 dB</span></div>
+              <input id="goal-pick" type="range" min="-6" max="6" step="0.5" value="1.5" />
+            </div>
+            <div class="goal-item">
+              <div class="goal-item-top"><span>Strum Glue (Comp)</span><span class="mono" id="val-glue">32%</span></div>
+              <input id="goal-glue" type="range" min="0" max="100" step="1" value="32" />
+            </div>
+            <div class="goal-item">
+              <div class="goal-item-top"><span>Tape Warmth</span><span class="mono" id="val-tape">44%</span></div>
+              <input id="goal-tape" type="range" min="0" max="100" step="1" value="44" />
+            </div>
+          </div>
+
+          <div class="tone-declarative">
+            <div class="goal-item-top">
+              <span>Inline Parallel <strong>Blend %</strong></span>
+              <span class="mono" id="val-blend">68% (Auto-Gain)</span>
+            </div>
+            <input id="blend-slider" type="range" min="0" max="100" value="68" />
+            <div class="flex-row">
+              <select id="make-room-select" aria-label="Make Room For dynamic clarity">
+                <option value="none">+ Make Room For: Off</option>
+                <option value="vocal" selected>+ Make Room For: Lead Vocal (35%)</option>
+                <option value="kick">+ Make Room For: Kick (50–110 Hz)</option>
+              </select>
+              <div class="anchored-popover-wrap">
+                <button id="anchored-plugin-btn" class="primary">CLAP: Airwindows Tape ▾</button>
+                <div id="anchored-plugin-popover" class="anchored-popover" role="dialog" aria-label="Anchored Third-Party Plugin Popover">
+                  <div class="flex-row" style="justify-content:space-between;">
+                    <strong style="font-size:12px;">Airwindows Consolidated · Tape</strong>
+                    <span class="badge sage">CLAP · Anchored</span>
+                  </div>
+                  <p style="font-size:11px; color:var(--text-muted);">Opens in a single anchored popover frame. Click anywhere outside to auto-dismiss.</p>
+                  <div class="goal-item">
+                    <div class="goal-item-top"><span>Drive</span><span class="mono" id="pop-drive-val">28%</span></div>
+                    <input id="pop-drive" type="range" min="0" max="100" value="28" />
+                  </div>
+                  <div class="goal-item">
+                    <div class="goal-item-top"><span>Bias</span><span class="mono" id="pop-bias-val">+4%</span></div>
+                    <input id="pop-bias" type="range" min="-20" max="20" value="4" />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- LENS 4: STAGE & MASTER -->
+      <section id="lens-stage" class="lens-view" aria-label="Stage and Master 2D Soundstage">
+        <div class="stage-grid">
+          <div class="panel">
+            <div class="panel-header">
+              <div class="panel-title">2D Spatial Soundstage Canvas (Pan ↔ Depth)</div>
+              <div class="flex-row">
+                <label class="cue-control">
+                  <span>Studio Room</span>
+                  <select id="room-selector" aria-label="Shared Studio Room">
+                    <option value="barn" selected>Wood Barn Studio</option>
+                    <option value="booth">Tight 70s Dry Booth</option>
+                    <option value="plate">Warm Vocal Plate</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+            <div class="panel-body">
+              <div class="soundstage-wrap" id="soundstage-canvas">
+                <span class="stage-depth-label" style="top:10px; left:50%; transform:translateX(-50%);">Back · Deeper Studio Room Early Reflections</span>
+                <span class="stage-depth-label" style="bottom:10px; left:50%; transform:translateX(-50%);">Front · Close &amp; Intimate</span>
+                <span class="stage-depth-label" style="top:50%; left:10px; transform:translateY(-50%);">Hard L</span>
+                <span class="stage-depth-label" style="top:50%; right:10px; transform:translateY(-50%);">Hard R</span>
+                <div class="stage-arc" style="width:42%; height:44%; bottom:-14%;"></div>
+                <div class="stage-arc" style="width:74%; height:84%; bottom:-20%;"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <div class="panel-title">Band Part Faders &amp; Mix Snapshots</div>
+              <div class="flex-row">
+                <button class="snapshot-btn active" data-snap="folk">Warm Dry Folk</button>
+                <button class="snapshot-btn" data-snap="chorus">Wide Chorus</button>
+                <button class="snapshot-btn" data-snap="barn">Late-Night Barn</button>
+              </div>
+            </div>
+            <div class="fader-bank" id="fader-bank"></div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-header">
+            <div class="panel-title">Mastering Chain &amp; ITU-R BS.1770-4 Loudness Bar</div>
+            <div class="flex-row">
+              <span class="badge sage">M/S Natural-Phase EQ · Mono &lt; 110 Hz · Multiband Glue</span>
+              <button id="ref-ab-btn">Reference A/B: My Mix (Auto-LUFS Matched)</button>
+            </div>
+          </div>
+          <div class="mastering-bar">
+            <div class="master-card">
+              <span class="m-label">Integrated LUFS</span>
+              <span class="m-val" id="lufs-int">-14.1 LUFS</span>
+              <span class="m-sub">Streaming dynamic target</span>
+            </div>
+            <div class="master-card">
+              <span class="m-label">Short-Term / Momentary</span>
+              <span class="m-val" id="lufs-st">-12.8 / -11.9</span>
+              <span class="m-sub">ITU-R BS.1770-4 gated</span>
+            </div>
+            <div class="master-card">
+              <span class="m-label">True-Peak Ceiling</span>
+              <span class="m-val" style="color:var(--sage);">-1.0 dBTP</span>
+              <span class="m-sub">Brickwall inter-sample lock</span>
+            </div>
+            <div class="master-card">
+              <span class="m-label">Phase Correlation</span>
+              <span class="m-val">+0.94</span>
+              <span class="m-sub">Mono-compatible stereo field</span>
+            </div>
+            <div class="master-card">
+              <span class="m-label">Export Standards</span>
+              <span class="m-val" style="font-size:14px;">CD 16/44.1 · TPDF</span>
+              <span class="m-sub">WAV · FLAC · ALAC · DAWproject</span>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Cmd+K Musical Command Palette -->
+  <div id="cmd-k-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Musical Command Palette">
+    <div class="cmd-modal">
+      <input id="cmd-k-input" class="cmd-input" type="text" placeholder="Type a musical command… (e.g. Track, Capo, Pocket, Carve, Retake)" autocomplete="off" />
+      <div class="cmd-list" id="cmd-k-list"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    (() => {
+      const state = {
+        lens: "sculpt",
+        selectedPart: "vocals",
+        playing: false,
+        recording: false,
+        looping: true,
+        micArmed: false,
+        rigMode: "midi",
+        comfortReverb: true,
+        carved: false,
+        takeNum: 4,
+        headroomLevel: 0,
+        playheadPct: 18,
+        capo: 2,
+        arrSnap: "A",
+        refMode: "mix",
+        activeSection: "Verse 1",
+        bandmate: true,
+        tightenVocals: 54,
+        acousticBlend: 42,
+        pocketStrength: 62,
+        leslieMode: "Chorale",
+        drawbars: [8, 8, 8, 0, 0, 0, 0, 0, 2],
+        eq: { body: 0.5, pick: 1.5, glue: 32, tape: 44, blend: 68 },
+        parts: [
+          {
+            id: "vocals", name: "Vocals", badge: "Stack · 4 Lanes · L/R Doubles",
+            color: "var(--part-vocals)", pan: 0, depth: 18, levelDb: -1.5, meter: 62, expanded: true,
+            clipLabel: "Lead Take 4 (Comp) + 3 Harmonies", clipLeft: 4, clipWidth: 88,
+            sublanes: [
+              { name: "Lead Vocal", info: "U87 · Center", color: "var(--part-vocals)" },
+              { name: "Double L/R", info: "Auto L/R ±45%", color: "hsl(34, 64%, 52%)" },
+              { name: "High Harmony", info: "Cue-ducked -4 dB", color: "hsl(40, 74%, 60%)" },
+              { name: "Low Harmony", info: "Warm third below", color: "hsl(28, 52%, 48%)" }
+            ]
+          },
+          {
+            id: "acoustic", name: "Acoustic Guitars", badge: "Open G · Capo 2 · Neck+Body",
+            color: "var(--part-acoustic)", pan: -28, depth: 36, levelDb: -3.2, meter: 54, expanded: false,
+            clipLabel: "J-45 Neck + Body (Phase Locked)", clipLeft: 2, clipWidth: 92,
+            sublanes: [
+              { name: "Neck Mic (KM184)", info: "Pick shimmer", color: "hsl(26, 62%, 52%)" },
+              { name: "Body Mic (U67)", info: "Soundboard warmth", color: "hsl(20, 52%, 44%)" }
+            ]
+          },
+          {
+            id: "electric", name: "Electric Guitars", badge: "Tele Neck · Clean DI + Deluxe",
+            color: "var(--part-electric)", pan: 34, depth: 44, levelDb: -4.8, meter: 44, expanded: false,
+            clipLabel: "Bridge Swells · DI ↔ Amp", clipLeft: 24, clipWidth: 70,
+            sublanes: [
+              { name: "Clean DI", info: "Re-amp ready", color: "hsl(12, 60%, 56%)" },
+              { name: "Deluxe Reverb Amp", info: "SM57 off-axis", color: "hsl(8, 52%, 46%)" }
+            ]
+          },
+          {
+            id: "keys", name: "Keys / Organ", badge: "Yamaha P-60 · B3 + Leslie",
+            color: "var(--part-keys)", pan: 22, depth: 56, levelDb: -5.0, meter: 48, expanded: false,
+            clipLabel: "Wurlitzer + B3 Pads (CC64)", clipLeft: 12, clipWidth: 82,
+            sublanes: [
+              { name: "Yamaha P-60", info: "MIDI + TRS Stereo", color: "hsl(172, 38%, 48%)" },
+              { name: "Tonewheel B3", info: "Rotary Leslie", color: "hsl(166, 34%, 40%)" }
+            ]
+          },
+          {
+            id: "bass", name: "Bass", badge: "P-Bass Flatwounds · DI + Amp",
+            color: "var(--part-bass)", pan: 0, depth: 32, levelDb: -2.4, meter: 58, expanded: false,
+            clipLabel: "Pocket Locked to TD-27 Kick", clipLeft: 0, clipWidth: 96,
+            sublanes: [
+              { name: "Clean DI", info: "+ Make Room: Kick", color: "hsl(204, 42%, 56%)" },
+              { name: "Ampeg B-15", info: "Tube warmth", color: "hsl(208, 36%, 46%)" }
+            ]
+          },
+          {
+            id: "drums", name: "Drums", badge: "Roland TD-27KV · Master Human Pocket",
+            color: "var(--part-drums)", pan: 0, depth: 68, levelDb: -1.8, meter: 70, expanded: false,
+            clipLabel: "TD-27KV Live Take · CC4 / CC16", clipLeft: 0, clipWidth: 98,
+            sublanes: [
+              { name: "Kick & Snare", info: "Positional CC16", color: "hsl(148, 46%, 48%)" },
+              { name: "Hi-Hat & Overheads", info: "Continuous CC4", color: "hsl(152, 38%, 42%)" },
+              { name: "Room / Toms", info: "Phase-locked group", color: "hsl(144, 32%, 38%)" }
+            ]
+          }
+        ],
+        drumSteps: {
+          "Kick (Head)":       [1,0,0,0, 0,0,1,0, 1,0,0,0, 0,0,1,0],
+          "Snare / Cross-Stk": [0,0,0,0, 1,0,0,0, 0,0,0,0, 1,0,0,1],
+          "Hi-Hat (CC4)":      [1,0,1,0, 1,0,1,0, 1,0,1,0, 1,0,1,1],
+          "Ride Bell":         [0,0,0,0, 0,0,0,0, 0,1,0,0, 0,0,0,0],
+          "Crash (Choke)":     [1,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0]
+        },
+        sections: [
+          { name: "Intro", meta: "8 bars · 4/4" },
+          { name: "Verse 1", meta: "8 bars · 4/4" },
+          { name: "Chorus 1", meta: "8 bars · 4/4" },
+          { name: "2/4 Turnaround", meta: "1 bar · 2/4" },
+          { name: "Verse 2", meta: "8 bars · 4/4" },
+          { name: "Bridge", meta: "8 bars · 96 BPM" },
+          { name: "Outro", meta: "12 bars · Ritard." }
+        ],
+        songsheet: [
+          { section: "Verse 1", bars: [1, 2, 3, 4], concert: ["G", "Em7", "Cadd9", "D"], lyric: "We left the porchlight burning past the pine-line ridge," },
+          { section: "Verse 1", bars: [5, 6, 7, 8], concert: ["G", "Em7", "Cadd9", "Dsus4"], lyric: "Hold the lantern steady while the creek runs cold." },
+          { section: "Chorus 1", bars: [9, 10, 11, 12], concert: ["Cadd9", "G/B", "Am7", "D"], lyric: "Every mile of cedar remembers how we sang," },
+          { section: "2/4 Turnaround", bars: [13], concert: ["D7sus4"], lyric: "(2/4 turnaround — drum brush pick-up back to G)" }
+        ]
+      };
+
+      const NOTE_NAMES = ["C","C#","D","Eb","E","F","F#","G","Ab","A","Bb","B"];
+      function transposeChord(chord, capoFrets) {
+        if (!capoFrets) return chord;
+        return chord.replace(/^([A-G][#b]?)/, (root) => {
+          let idx = NOTE_NAMES.indexOf(root);
+          if (idx === -1) {
+            const flats = { Db: "C#", "D#": "Eb", Gb: "F#", "G#": "Ab", "A#": "Bb" };
+            idx = NOTE_NAMES.indexOf(flats[root] || root);
+          }
+          if (idx === -1) return root;
+          return NOTE_NAMES[(idx - capoFrets + 12) % 12];
+        }).replace(/\/([A-G][#b]?)/, (_, bass) => {
+          const idx = NOTE_NAMES.indexOf(bass);
+          return idx === -1 ? "/" + bass : "/" + NOTE_NAMES[(idx - capoFrets + 12) % 12];
+        });
+      }
+
+      const toastEl = document.getElementById("toast");
+      let toastTimer = null;
+      function showToast(msg) {
+        toastEl.textContent = msg;
+        toastEl.classList.add("show");
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => toastEl.classList.remove("show"), 2200);
+      }
+
+      // Lens switching
+      function setLens(lens) {
+        state.lens = lens;
+        document.querySelectorAll(".lens-btn").forEach(b => b.classList.toggle("active", b.dataset.lens === lens));
+        document.querySelectorAll(".lens-view").forEach(v => v.classList.toggle("active", v.id === "lens-" + lens));
+        if (lens === "sculpt") drawToneXRay();
+        if (lens === "stage") renderSoundstage();
+      }
+      document.querySelectorAll(".lens-btn").forEach(btn => btn.addEventListener("click", () => setLens(btn.dataset.lens)));
+
+      // Transport & Safety Latch
+      const playBtn = document.getElementById("transport-play");
+      const recBtn = document.getElementById("transport-record");
+      const loopBtn = document.getElementById("transport-loop");
+      const micArmBtn = document.getElementById("mic-arm-toggle");
+      const latchBadge = document.getElementById("safety-latch-badge");
+
+      let animTimer = null;
+      function startTransportLoop() {
+        clearInterval(animTimer);
+        if (!state.playing && !state.recording) return;
+        animTimer = setInterval(() => {
+          state.playheadPct = (state.playheadPct + 0.65) % 98;
+          const ph = document.getElementById("timeline-playhead");
+          if (ph) ph.style.left = state.playheadPct.toFixed(1) + "%";
+          const totalSub = Math.floor((state.playheadPct / 100) * 128);
+          const bar = 9 + Math.floor(totalSub / 16);
+          const beat = 1 + Math.floor((totalSub % 16) / 4);
+          const tick = 1 + (totalSub % 4);
+          document.getElementById("transport-counter").textContent =
+            `${String(bar).padStart(3, "0")} . ${beat} . ${String(tick).padStart(2, "0")}`;
+          state.parts.forEach((p, idx) => {
+            p.meter = 28 + Math.round(52 * Math.abs(Math.sin(Date.now() / 360 + idx * 1.1)));
+          });
+          document.querySelectorAll(".meter-fill").forEach((el, idx) => {
+            el.style.height = state.parts[idx].meter + "%";
+          });
+        }, 90);
+      }
+
+      playBtn.addEventListener("click", () => {
+        state.playing = !state.playing;
+        playBtn.textContent = state.playing ? "■ Stop" : "▶ Play";
+        playBtn.classList.toggle("active", state.playing);
+        startTransportLoop();
+      });
+      recBtn.addEventListener("click", () => {
+        state.recording = !state.recording;
+        if (state.recording && !state.playing) { state.playing = true; playBtn.textContent = "■ Stop"; playBtn.classList.add("active"); }
+        recBtn.classList.toggle("danger-active", state.recording);
+        recBtn.textContent = state.recording ? "● Recording" : "● Record";
+        startTransportLoop();
+      });
+      loopBtn.addEventListener("click", () => {
+        state.looping = !state.looping;
+        loopBtn.classList.toggle("active", state.looping);
+      });
+      function triggerRetake() {
+        state.takeNum += 1;
+        state.playheadPct = 0;
+        document.getElementById("track-take-num").textContent = `Take ${state.takeNum}`;
+        showToast(`Retake armed — rolled back to Bar 9 (Take ${state.takeNum}, 2-bar count-in)`);
+      }
+      document.getElementById("transport-retake").addEventListener("click", triggerRetake);
+      document.getElementById("track-big-retake").addEventListener("click", triggerRetake);
+      document.getElementById("transport-retro-capture").addEventListener("click", () => {
+        showToast("Dropped last 120s Retrospective Capture spark onto Ideas Scratchpad");
+      });
+      document.getElementById("rig-profile-toggle").addEventListener("click", (e) => {
+        state.rigMode = state.rigMode === "midi" ? "agg" : "midi";
+        e.currentTarget.textContent = state.rigMode === "midi"
+          ? "Rig: MOTU + TD-27 MIDI"
+          : "Rig: TD-27 28-Ch + MOTU Aggregate";
+        showToast(state.rigMode === "agg"
+          ? "CoreAudio Aggregate Device active (drift compensation enabled)"
+          : "Switched to MOTU UltraLite-mk3 + Roland TD-27KV MIDI");
+      });
+      function toggleMicArm() {
+        state.micArmed = !state.micArmed;
+        micArmBtn.textContent = state.micArmed ? "Mic: Armed (Live)" : "Mic: Disarmed";
+        micArmBtn.classList.toggle("danger-active", state.micArmed);
+        latchBadge.textContent = state.micArmed
+          ? "Safety Latch: MOTU Mains Muted → Headphones Only"
+          : "MOTU Mains Active";
+        latchBadge.className = state.micArmed ? "badge amber" : "badge sage";
+        showToast(state.micArmed
+          ? "Monitor Feedback Safety Latch engaged — MOTU mains muted"
+          : "Monitor Feedback Safety Latch released — mains restored");
+      }
+      micArmBtn.addEventListener("click", toggleMicArm);
+      document.getElementById("comfort-reverb-toggle").addEventListener("click", (e) => {
+        state.comfortReverb = !state.comfortReverb;
+        e.currentTarget.classList.toggle("active", state.comfortReverb);
+        showToast(state.comfortReverb ? "Headphone-only Comfort Reverb ON (unprinted)" : "Comfort Reverb bypassed");
+      });
+
+      // Write Lens rendering
+      function renderWriteLens() {
+        const sBar = document.getElementById("sections-bar");
+        sBar.innerHTML = state.sections.map(s => `
+          <button class="section-chip ${state.activeSection === s.name ? "active" : ""}" data-sec="${s.name}">
+            <span class="sec-name">${s.name}</span>
+            <span class="sec-meta">${s.meta}</span>
+          </button>
+        `).join("");
+        sBar.querySelectorAll(".section-chip").forEach(btn => {
+          btn.addEventListener("click", () => {
+            state.activeSection = btn.dataset.sec;
+            renderWriteLens();
+          });
+        });
+
+        const sheet = document.getElementById("songsheet-content");
+        sheet.innerHTML = state.songsheet.map(row => `
+          <div class="lyric-block ${row.section === state.activeSection ? "selected" : ""}">
+            <div class="chord-row">
+              ${row.concert.map((c, i) => `
+                <div class="chord-bar"><small>B${row.bars[i]}</small>${transposeChord(c, state.capo)}</div>
+              `).join("")}
+            </div>
+            <div class="lyric-line">${row.lyric}</div>
+          </div>
+        `).join("");
+      }
+      document.getElementById("capo-selector").addEventListener("change", (e) => {
+        state.capo = parseInt(e.target.value, 10);
+        renderWriteLens();
+        showToast(`Chord shapes transposed for ${state.capo === 0 ? "No Capo" : "Capo " + state.capo}`);
+      });
+      document.getElementById("arr-snap-a").addEventListener("click", () => {
+        state.arrSnap = "A";
+        document.getElementById("arr-snap-a").classList.add("active");
+        document.getElementById("arr-snap-b").classList.remove("active");
+      });
+      document.getElementById("arr-snap-b").addEventListener("click", () => {
+        state.arrSnap = "B";
+        document.getElementById("arr-snap-b").classList.add("active");
+        document.getElementById("arr-snap-a").classList.remove("active");
+        showToast("Loaded Arrangement Snapshot B (no duplicated project file)");
+      });
+      document.getElementById("jam-variations-list").querySelectorAll(".variation-item").forEach(btn => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll(".variation-item").forEach(b => {
+            b.classList.remove("active");
+            const badge = b.querySelector(".badge");
+            if (badge) { badge.className = "badge"; badge.textContent = "Loop"; }
+          });
+          btn.classList.add("active");
+          const badge = btn.querySelector(".badge");
+          if (badge) { badge.className = "badge sage"; badge.textContent = "Playing"; }
+        });
+      });
+      document.getElementById("bandmate-toggle").addEventListener("click", (e) => {
+        state.bandmate = !state.bandmate;
+        e.currentTarget.textContent = state.bandmate ? "Active" : "Paused";
+        e.currentTarget.className = state.bandmate ? "sage-active" : "";
+      });
+
+      // Track Lens headroom halo test
+      const HEADROOM_STATES = [
+        { cls: "halo-green", color: "var(--sage)", text: "Input Headroom Optimal (-11.4 dBFS)" },
+        { cls: "halo-amber", color: "var(--amber)", text: "Hot Peak Approaching (-2.8 dBFS)" },
+        { cls: "halo-red", color: "var(--terracotta)", text: "Near Clip Ceiling (-0.4 dBFS) — Trim Gain" }
+      ];
+      document.getElementById("track-cycle-headroom").addEventListener("click", () => {
+        state.headroomLevel = (state.headroomLevel + 1) % 3;
+        const st = HEADROOM_STATES[state.headroomLevel];
+        const stage = document.getElementById("track-stage");
+        stage.classList.remove("halo-green", "halo-amber", "halo-red");
+        stage.classList.add(st.cls);
+        document.getElementById("headroom-dot").style.background = st.color;
+        document.getElementById("headroom-label").textContent = st.text;
+      });
+
+      function buildWavePath(seed) {
+        const bars = [];
+        for (let i = 0; i < 120; i++) {
+          const x = i * 2;
+          const env = 0.25 + 0.72 * Math.abs(Math.sin(i * 0.14 + seed * 1.3)) *
+                      (0.55 + 0.45 * Math.abs(Math.cos(i * 0.37 + seed * 2.1)));
+          const amp = Math.max(1.5, Math.min(15.5, env * 15));
+          bars.push(`M${x} ${(18 - amp).toFixed(1)} L${x} ${(18 + amp).toFixed(1)}`);
+        }
+        return bars.join(" ");
+      }
+
+      // Sculpt Lens: 6 Band Parts Timeline
+      function renderBandParts() {
+        const list = document.getElementById("band-parts-list");
+        const phLeft = state.playheadPct.toFixed(1) + "%";
+        list.innerHTML = `<div class="playhead-track"><div class="playhead-line" id="timeline-playhead" style="left:${phLeft};"></div></div>` + state.parts.map((p, idx) => `
+          <div class="band-part-wrap">
+            <div class="band-part-row ${state.selectedPart === p.id ? "selected" : ""}" id="band-part-${p.id}" data-part="${p.id}">
+              <div class="part-header">
+                <div class="part-header-top">
+                  <span class="part-name-wrap">
+                    <span class="dot" style="background:${p.color};"></span>
+                    ${p.name}
+                  </span>
+                  <button class="expand-btn" data-expand="${p.id}" title="Expand/collapse inline sub-lanes">${p.expanded ? "▾" : "▸"} ${p.sublanes.length}</button>
+                </div>
+                <div class="part-badge-line">
+                  <span>${p.badge}</span>
+                </div>
+              </div>
+              <div class="part-lane">
+                <div class="clip" style="left:${p.clipLeft}%; width:${p.clipWidth}%; background:color-mix(in srgb, ${p.color} 20%, #181512); border-color:${p.color};">
+                  <svg class="clip-wave" viewBox="0 0 240 36" preserveAspectRatio="none">
+                    <path d="${buildWavePath(idx + 1)}" stroke="${p.color}" stroke-width="1.35" stroke-linecap="round" fill="none" opacity="0.82"/>
+                  </svg>
+                  <span class="clip-gain-line"></span>
+                  <span class="clip-label">${p.clipLabel}</span>
+                </div>
+              </div>
+            </div>
+            <div class="sub-lanes ${p.expanded ? "open" : ""}" id="sublanes-${p.id}">
+              ${p.sublanes.map(s => `
+                <div class="sub-lane-row">
+                  <div class="sub-lane-meta"><span>${s.name}</span><span style="color:var(--text-muted); font-size:10px;">${s.info}</span></div>
+                  <div class="sub-lane-strip"><div class="sub-mini-bar" style="background:${s.color};"></div></div>
+                </div>
+              `).join("")}
+              ${p.id === "vocals" ? `
+                <div class="sub-lane-row">
+                  <div class="sub-lane-meta" style="color:hsl(38,86%,74%);">Tighten Consonants &amp; Releases</div>
+                  <div class="sub-lane-strip">
+                    <input id="vocal-tighten-slider" type="range" min="0" max="100" value="${state.tightenVocals}" style="width:180px;" />
+                    <span class="mono" id="vocal-tighten-val">${state.tightenVocals}% to Lead</span>
+                  </div>
+                </div>` : ""}
+              ${p.id === "acoustic" ? `
+                <div class="sub-lane-row">
+                  <div class="sub-lane-meta" style="color:hsl(38,86%,74%);">Source Blend (Neck ↔ Body)</div>
+                  <div class="sub-lane-strip">
+                    <span>Neck</span>
+                    <input id="acoustic-blend-slider" type="range" min="0" max="100" value="${state.acousticBlend}" style="width:160px;" />
+                    <span>Body</span>
+                    <span class="mono" id="acoustic-blend-val">${state.acousticBlend}% Body</span>
+                  </div>
+                </div>` : ""}
+            </div>
+          </div>
+        `).join("");
+
+        list.querySelectorAll(".band-part-row").forEach(row => {
+          row.addEventListener("click", (e) => {
+            if (e.target.closest("[data-expand]")) return;
+            state.selectedPart = row.dataset.part;
+            renderBandParts();
+            renderMorphEditor();
+            drawToneXRay();
+          });
+        });
+        list.querySelectorAll("[data-expand]").forEach(btn => {
+          btn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            const part = state.parts.find(x => x.id === btn.dataset.expand);
+            part.expanded = !part.expanded;
+            renderBandParts();
+          });
+        });
+        const vt = document.getElementById("vocal-tighten-slider");
+        if (vt) vt.addEventListener("input", (e) => {
+          state.tightenVocals = e.target.value;
+          document.getElementById("vocal-tighten-val").textContent = `${state.tightenVocals}% to Lead`;
+        });
+        const ab = document.getElementById("acoustic-blend-slider");
+        if (ab) ab.addEventListener("input", (e) => {
+          state.acousticBlend = e.target.value;
+          document.getElementById("acoustic-blend-val").textContent = `${state.acousticBlend}% Body`;
+        });
+      }
+
+      // Context-Morphing Lower Editor
+      function renderMorphEditor() {
+        const title = document.getElementById("morph-editor-title");
+        const badges = document.getElementById("morph-editor-badges");
+        const body = document.getElementById("morph-editor-body");
+        const p = state.parts.find(x => x.id === state.selectedPart);
+        document.getElementById("xray-breadcrumb").textContent =
+          `${p.sublanes[0].name} → ${p.name} → ${document.getElementById("room-selector").selectedOptions[0].text}`;
+
+        if (p.id === "vocals") {
+          title.textContent = "Vocals — Swipe-to-Comp & Offline Surgical Note-Blob Pitch Repair";
+          badges.innerHTML = `<span class="badge sage">Offline Repair · Zero Live Auto-Tune</span><span class="badge spruce">Formant Preserved</span>`;
+          body.innerHTML = `
+            <div class="vocal-pitch-grid">
+              <div class="pitch-canvas-wrap">
+                <div class="note-blob unpitched" style="left:4%; width:4%; top:84px;">"L"</div>
+                <div class="note-blob" style="left:8.5%; width:13%; top:58px;">left · +4¢</div>
+                <div class="note-blob selected" style="left:23%; width:15%; top:42px;">porch · -18¢ → 0¢</div>
+                <div class="note-blob unpitched" style="left:38.5%; width:4.5%; top:84px;">"ch"</div>
+                <div class="note-blob" style="left:43.5%; width:17%; top:34px;">light · 0¢</div>
+                <div class="note-blob" style="left:62%; width:20%; top:52px;">burn-ing · +6¢</div>
+                <div class="note-blob unpitched" style="left:82.5%; width:6%; top:84px;">breath</div>
+              </div>
+              <div class="flex-row" style="justify-content:space-between; font-size:11px; color:var(--text-secondary);">
+                <div class="flex-row">
+                  <label class="cue-control">Pitch Center <input type="range" min="-50" max="50" value="0" /> <span class="mono">0¢</span></label>
+                  <label class="cue-control">Drift/Tilt <input type="range" min="0" max="100" value="35" /> <span class="mono">35%</span></label>
+                  <label class="cue-control">Formant <input type="range" min="-12" max="12" value="0" /> <span class="mono">Natural</span></label>
+                </div>
+                <span class="badge">Unpitched consonants &amp; breaths isolated from vowel repair</span>
+              </div>
+            </div>`;
+        } else if (p.id === "drums") {
+          title.textContent = "Drums — Named Acoustic Kit Groove Grid (Roland TD-27KV Profile)";
+          badges.innerHTML = `<span class="badge sage">Master Human Pocket Reference</span><span class="badge">CC4 Hi-Hat + CC16 Snare</span>`;
+          const rowsHtml = Object.entries(state.drumSteps).map(([name, steps]) => `
+            <div class="drum-row">
+              <div class="drum-label">${name}</div>
+              ${steps.map((on, idx) => `
+                <button class="drum-step ${idx % 4 === 0 ? "beat-start" : ""} ${on ? "on" : ""}" data-drum="${name}" data-step="${idx}">${on ? "●" : ""}</button>
+              `).join("")}
+            </div>`).join("");
+          const cc4 = [12,24,48,72,20,16,58,84,18,22,40,68,24,18,74,90];
+          const cc16 = [55,58,64,72,48,50,62,70,56,52,66,78,44,60,68,74];
+          body.innerHTML = `
+            <div class="drum-grid-wrap">
+              ${rowsHtml}
+              <div class="cc-lane-row">
+                <div class="drum-label">Hi-Hat Openness (CC4)</div>
+                <div class="cc-bars">${cc4.map(v => `<div class="cc-bar" style="height:${v}%;"></div>`).join("")}</div>
+              </div>
+              <div class="cc-lane-row">
+                <div class="drum-label">Snare Position (CC16)</div>
+                <div class="cc-bars">${cc16.map(v => `<div class="cc-bar snare" style="height:${v}%;"></div>`).join("")}</div>
+              </div>
+            </div>`;
+          body.querySelectorAll(".drum-step").forEach(btn => {
+            btn.addEventListener("click", () => {
+              const d = btn.dataset.drum;
+              const s = parseInt(btn.dataset.step, 10);
+              state.drumSteps[d][s] = state.drumSteps[d][s] ? 0 : 1;
+              renderMorphEditor();
+            });
+          });
+        } else if (p.id === "keys") {
+          title.textContent = "Keys / Organ — CC64 Sustain-Tail Piano Roll & Modeled Hammond B3 + Leslie";
+          badges.innerHTML = `<span class="badge spruce">Yamaha P-60 CC64 Tails</span><span class="badge">Rotary Leslie: ${state.leslieMode}</span>`;
+          const feet = ["16'","5⅓'","8'","4'","2⅔'","2'","1⅗'","1⅓'","1'"];
+          body.innerHTML = `
+            <div class="keys-split">
+              <div class="piano-roll-box">
+                <div class="sustain-note" style="left:6%; width:12%; top:28px;"><div class="sustain-tail" style="width:180%;"></div></div>
+                <div class="sustain-note" style="left:6%; width:12%; top:56px;"><div class="sustain-tail" style="width:180%;"></div></div>
+                <div class="sustain-note" style="left:6%; width:12%; top:84px;"><div class="sustain-tail" style="width:180%;"></div></div>
+                <div class="sustain-note" style="left:44%; width:14%; top:40px;"><div class="sustain-tail" style="width:165%;"></div></div>
+                <div class="sustain-note" style="left:44%; width:14%; top:68px;"><div class="sustain-tail" style="width:165%;"></div></div>
+                <div style="position:absolute; bottom:6px; left:10px; font-size:10px; color:var(--text-muted); font-family:var(--font-mono);">Shaded tails show true CC64 Yamaha P-60 sustain duration</div>
+              </div>
+              <div class="drawbars-panel">
+                <div class="flex-row" style="justify-content:space-between;">
+                  <strong style="font-size:11px;">B3 Drawbars (Vector)</strong>
+                  <div class="flex-row">
+                    ${["Chorale","Brake","Tremolo"].map(m => `<button class="leslie-btn ${state.leslieMode === m ? "active" : ""}" data-leslie="${m}" style="padding:2px 7px; font-size:10px;">${m}</button>`).join("")}
+                  </div>
+                </div>
+                <div class="drawbars-grid">
+                  ${state.drawbars.map((val, i) => `
+                    <div class="drawbar-col">
+                      <div class="drawbar-track" data-db="${i}" title="Click to adjust ${feet[i]} drawbar">
+                        <div class="drawbar-fill ${i < 2 ? "brown" : (i === 4 || i === 6 || i === 7 ? "ivory" : "")}" style="height:${Math.max(10, (val / 8) * 100)}%;"></div>
+                      </div>
+                      <span class="drawbar-label">${feet[i]}</span>
+                    </div>`).join("")}
+                </div>
+              </div>
+            </div>`;
+          body.querySelectorAll(".leslie-btn").forEach(b => b.addEventListener("click", () => {
+            state.leslieMode = b.dataset.leslie;
+            renderMorphEditor();
+          }));
+          body.querySelectorAll(".drawbar-track").forEach(t => t.addEventListener("click", () => {
+            const idx = parseInt(t.dataset.db, 10);
+            state.drawbars[idx] = (state.drawbars[idx] + 2) % 10;
+            if (state.drawbars[idx] > 8) state.drawbars[idx] = 0;
+            renderMorphEditor();
+          }));
+        } else {
+          title.textContent = `${p.name} — Elastic Transient Warp & Master Human Pocket`;
+          badges.innerHTML = `<span class="badge spruce">Pocket Ref: Roland TD-27KV</span><span class="badge">Pre-FX Clip Gain Envelope</span>`;
+          body.innerHTML = `
+            <div style="display:flex; flex-direction:column; gap:10px;">
+              <div class="warp-box">
+                <svg viewBox="0 0 600 120" preserveAspectRatio="none" style="width:100%; height:100%;">
+                  <path d="M0 60 L20 42 L40 78 L60 18 L80 96 L100 44 L120 74 L140 22 L160 92 L180 48 L200 72 L220 30 L240 88 L260 40 L280 76 L300 20 L320 96 L340 46 L360 72 L380 28 L400 88 L420 44 L440 74 L460 18 L480 92 L500 48 L520 72 L540 26 L560 90 L580 45 L600 60" stroke="${p.color}" stroke-width="1.8" fill="none" opacity="0.8"/>
+                  <path d="M0 58 Q150 40 300 62 T600 50" stroke="hsl(38, 88%, 72%)" stroke-width="1.6" stroke-dasharray="4 3" fill="none"/>
+                </svg>
+                ${[10, 23.5, 37, 50, 63.5, 77, 90].map(pct => `<div class="warp-marker" style="left:${pct}%;"></div>`).join("")}
+              </div>
+              <div class="flex-row" style="justify-content:space-between;">
+                <label class="cue-control">
+                  <span>Tighten toward TD-27KV Human Pocket</span>
+                  <input id="pocket-slider" type="range" min="0" max="100" value="${state.pocketStrength}" style="width:150px;" />
+                  <span class="mono" id="pocket-val">${state.pocketStrength}%</span>
+                </label>
+                <span class="badge">Zero phase-cancelling comb filter across multi-mic layers</span>
+              </div>
+            </div>`;
+          const ps = document.getElementById("pocket-slider");
+          if (ps) ps.addEventListener("input", (e) => {
+            state.pocketStrength = e.target.value;
+            document.getElementById("pocket-val").textContent = `${state.pocketStrength}%`;
+          });
+        }
+      }
+
+      // Docked Tone Strip X-Ray Canvas
+      function drawToneXRay() {
+        const canvas = document.getElementById("tone-xray-canvas");
+        if (!canvas) return;
+        const ctx = canvas.getContext("2d");
+        const w = canvas.width;
+        const h = canvas.height;
+        ctx.clearRect(0, 0, w, h);
+
+        // Background grid lines
+        ctx.strokeStyle = "rgba(180, 155, 125, 0.12)";
+        ctx.lineWidth = 1;
+        [0.25, 0.5, 0.75].forEach(r => {
+          ctx.beginPath(); ctx.moveTo(0, h * r); ctx.lineTo(w, h * r); ctx.stroke();
+        });
+        [0.22, 0.42, 0.65, 0.84].forEach(r => {
+          ctx.beginPath(); ctx.moveTo(w * r, 0); ctx.lineTo(w * r, h); ctx.stroke();
+        });
+
+        // 150-350 Hz warmth collision zone
+        if (!state.carved) {
+          ctx.fillStyle = "rgba(235, 174, 62, 0.15)";
+          ctx.fillRect(w * 0.18, 0, w * 0.15, h);
+        }
+
+        // Spectrum silhouette
+        ctx.beginPath();
+        ctx.moveTo(0, h);
+        for (let x = 0; x <= w; x += 6) {
+          const t = x / w;
+          const env = Math.exp(-Math.pow((t - 0.34) / 0.28, 2)) * 46 +
+                      Math.exp(-Math.pow((t - 0.68) / 0.22, 2)) * 22;
+          const y = h - 10 - env - Math.sin(t * 28) * 3;
+          ctx.lineTo(x, y);
+        }
+        ctx.lineTo(w, h);
+        ctx.closePath();
+        ctx.fillStyle = "rgba(195, 160, 118, 0.14)";
+        ctx.fill();
+
+        // Layer EQ curve
+        const bodyGain = state.eq.body * 5;
+        const pickGain = state.eq.pick * 5;
+        const carveDip = state.carved ? 14 : 0;
+        ctx.beginPath();
+        for (let x = 0; x <= w; x += 4) {
+          const t = x / w;
+          const lowBump = bodyGain * Math.exp(-Math.pow((t - 0.24) / 0.11, 2));
+          const midCarve = -carveDip * Math.exp(-Math.pow((t - 0.26) / 0.08, 2));
+          const presBump = pickGain * Math.exp(-Math.pow((t - 0.64) / 0.13, 2));
+          const y = h * 0.52 - (lowBump + midCarve + presBump);
+          if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = "#e6a247";
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+
+        // Cumulative room + master glue curve
+        ctx.beginPath();
+        for (let x = 0; x <= w; x += 4) {
+          const t = x / w;
+          const gentleTilt = (t - 0.45) * (state.eq.tape / 100) * -6;
+          const y = h * 0.54 - gentleTilt;
+          if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = "rgba(104, 186, 152, 0.8)";
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([4, 3]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.fillStyle = "rgba(218, 200, 178, 0.65)";
+        ctx.font = "10px monospace";
+        ctx.fillText("80 Hz", 8, h - 5);
+        ctx.fillText("250 Hz", w * 0.22, h - 5);
+        ctx.fillText("1 kHz", w * 0.45, h - 5);
+        ctx.fillText("3.5 kHz", w * 0.65, h - 5);
+        ctx.fillText("12 kHz", w * 0.87, h - 5);
+      }
+
+      document.getElementById("goal-body").addEventListener("input", (e) => {
+        state.eq.body = parseFloat(e.target.value);
+        document.getElementById("val-body").textContent = `${state.eq.body >= 0 ? "+" : ""}${state.eq.body.toFixed(1)} dB`;
+        drawToneXRay();
+      });
+      document.getElementById("goal-pick").addEventListener("input", (e) => {
+        state.eq.pick = parseFloat(e.target.value);
+        document.getElementById("val-pick").textContent = `${state.eq.pick >= 0 ? "+" : ""}${state.eq.pick.toFixed(1)} dB`;
+        drawToneXRay();
+      });
+      document.getElementById("goal-glue").addEventListener("input", (e) => {
+        state.eq.glue = parseInt(e.target.value, 10);
+        document.getElementById("val-glue").textContent = `${state.eq.glue}%`;
+      });
+      document.getElementById("goal-tape").addEventListener("input", (e) => {
+        state.eq.tape = parseInt(e.target.value, 10);
+        document.getElementById("val-tape").textContent = `${state.eq.tape}%`;
+        drawToneXRay();
+      });
+      document.getElementById("blend-slider").addEventListener("input", (e) => {
+        state.eq.blend = parseInt(e.target.value, 10);
+        document.getElementById("val-blend").textContent = `${state.eq.blend}% (Auto-Gain)`;
+      });
+      document.getElementById("collision-carve-btn").addEventListener("click", (e) => {
+        state.carved = !state.carved;
+        e.currentTarget.className = state.carved ? "badge sage" : "badge amber";
+        e.currentTarget.textContent = state.carved
+          ? "150–350 Hz Pocket Carved ✓"
+          : "150–350 Hz Overlap · Carve Pocket";
+        drawToneXRay();
+        showToast(state.carved ? "Carved complementary 250 Hz pocket between Acoustic & Keys" : "Warmth pocket carve bypassed");
+      });
+      document.getElementById("paste-bounced-btn").addEventListener("click", () => {
+        showToast("Pasted bounced 32-bit float audio variation side-by-side (⌘⇧V)");
+      });
+
+      // Anchored 3rd-party plugin popover (auto-dismiss on click-away)
+      const popBtn = document.getElementById("anchored-plugin-btn");
+      const popEl = document.getElementById("anchored-plugin-popover");
+      popBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        popEl.classList.toggle("open");
+      });
+      popEl.addEventListener("click", (e) => e.stopPropagation());
+      document.addEventListener("click", () => popEl.classList.remove("open"));
+      document.getElementById("pop-drive").addEventListener("input", (e) => {
+        document.getElementById("pop-drive-val").textContent = e.target.value + "%";
+      });
+      document.getElementById("pop-bias").addEventListener("input", (e) => {
+        const v = parseInt(e.target.value, 10);
+        document.getElementById("pop-bias-val").textContent = `${v >= 0 ? "+" : ""}${v}%`;
+      });
+
+      // Stage & Master 2D Soundstage
+      function renderSoundstage() {
+        const stage = document.getElementById("soundstage-canvas");
+        stage.querySelectorAll(".stage-puck").forEach(el => el.remove());
+        state.parts.forEach(p => {
+          const puck = document.createElement("div");
+          puck.className = "stage-puck";
+          puck.style.borderColor = p.color;
+          puck.style.left = (50 + p.pan * 0.44) + "%";
+          puck.style.top = (82 - p.depth * 0.64) + "%";
+          puck.innerHTML = `<span class="dot" style="background:${p.color};"></span>${p.name.split(" ")[0]}`;
+          let dragging = false;
+          puck.addEventListener("pointerdown", (e) => {
+            dragging = true;
+            puck.setPointerCapture(e.pointerId);
+          });
+          puck.addEventListener("pointermove", (e) => {
+            if (!dragging) return;
+            const rect = stage.getBoundingClientRect();
+            const xPct = Math.max(8, Math.min(92, ((e.clientX - rect.left) / rect.width) * 100));
+            const yPct = Math.max(14, Math.min(86, ((e.clientY - rect.top) / rect.height) * 100));
+            p.pan = Math.round(((xPct - 50) / 44) * 100);
+            p.depth = Math.round(((82 - yPct) / 64) * 100);
+            puck.style.left = xPct + "%";
+            puck.style.top = yPct + "%";
+            renderFaderBank();
+          });
+          puck.addEventListener("pointerup", () => { dragging = false; });
+          stage.appendChild(puck);
+        });
+        renderFaderBank();
+      }
+      function renderFaderBank() {
+        const bank = document.getElementById("fader-bank");
+        bank.innerHTML = state.parts.map(p => `
+          <div class="fader-strip">
+            <div class="meter-rail"><div class="meter-fill" style="height:${p.meter}%;"></div></div>
+            <div class="fader-label">${p.name.split(" ")[0]}</div>
+            <div class="fader-val">${p.pan === 0 ? "C" : (p.pan < 0 ? "L" + Math.abs(p.pan) : "R" + p.pan)}</div>
+            <div class="fader-val">${p.levelDb.toFixed(1)} dB</div>
+          </div>
+        `).join("");
+      }
+      document.querySelectorAll(".snapshot-btn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll(".snapshot-btn").forEach(b => b.classList.remove("active"));
+          btn.classList.add("active");
+          const snap = btn.dataset.snap;
+          if (snap === "chorus") {
+            state.parts[1].pan = -56; state.parts[2].pan = 58; state.parts[3].pan = 38;
+          } else if (snap === "barn") {
+            state.parts[0].depth = 38; state.parts[5].depth = 84;
+          } else {
+            state.parts[0].depth = 18; state.parts[1].pan = -28; state.parts[2].pan = 34; state.parts[5].depth = 68;
+          }
+          renderSoundstage();
+          showToast(`Loaded Mix Snapshot: ${btn.textContent}`);
+        });
+      });
+      document.getElementById("ref-ab-btn").addEventListener("click", (e) => {
+        state.refMode = state.refMode === "mix" ? "ref" : "mix";
+        e.currentTarget.classList.toggle("active", state.refMode === "ref");
+        e.currentTarget.textContent = state.refMode === "mix"
+          ? "Reference A/B: My Mix (Auto-LUFS Matched)"
+          : "Reference A/B: Americana Ref Track (-14.1 LUFS)";
+      });
+      document.getElementById("room-selector").addEventListener("change", (e) => {
+        renderMorphEditor();
+        showToast(`Shared Studio Room set to ${e.target.selectedOptions[0].text}`);
+      });
+
+      // Cmd+K Musical Command Palette
+      const COMMANDS = [
+        { label: "Switch Lens: Write (Songbook View)", key: "⌘1", run: () => setLens("write") },
+        { label: "Switch Lens: Track (8-Foot Performer View)", key: "⌘2", run: () => setLens("track") },
+        { label: "Switch Lens: Sculpt (Timeline & Tone Strip)", key: "⌘3", run: () => setLens("sculpt") },
+        { label: "Switch Lens: Stage & Master (2D Soundstage)", key: "⌘4", run: () => setLens("stage") },
+        { label: "Arm Vocal Mic & Engage Safety Latch", key: "Rig", run: () => toggleMicArm() },
+        { label: "One-Button Retake (Roll Back & Count-In)", key: "MIDI", run: () => triggerRetake() },
+        { label: "Carve 150–350 Hz Warmth Collision Pocket", key: "Tone", run: () => { setLens("sculpt"); document.getElementById("collision-carve-btn").click(); } },
+        { label: "Select Part: Roland TD-27KV Drum Grid", key: "Drums", run: () => { setLens("sculpt"); state.selectedPart = "drums"; renderBandParts(); renderMorphEditor(); drawToneXRay(); } },
+        { label: "Select Part: Hammond B3 + CC64 Piano Roll", key: "Keys", run: () => { setLens("sculpt"); state.selectedPart = "keys"; renderBandParts(); renderMorphEditor(); drawToneXRay(); } },
+        { label: "Drop 120s Retrospective Capture Spark", key: "120s", run: () => document.getElementById("transport-retro-capture").click() }
+      ];
+      const cmdModal = document.getElementById("cmd-k-modal");
+      const cmdInput = document.getElementById("cmd-k-input");
+      const cmdList = document.getElementById("cmd-k-list");
+      function renderCmdList(query = "") {
+        const q = query.trim().toLowerCase();
+        const items = COMMANDS.filter(c => c.label.toLowerCase().includes(q) || c.key.toLowerCase().includes(q));
+        cmdList.innerHTML = items.map((c, idx) => `
+          <button class="cmd-item" data-cmd="${idx}">
+            <span>${c.label}</span><small>${c.key}</small>
+          </button>
+        `).join("");
+        cmdList.querySelectorAll(".cmd-item").forEach(btn => {
+          btn.addEventListener("click", () => {
+            items[parseInt(btn.dataset.cmd, 10)].run();
+            cmdModal.classList.remove("open");
+          });
+        });
+      }
+      function openCmdPalette() {
+        cmdModal.classList.add("open");
+        cmdInput.value = "";
+        renderCmdList("");
+        setTimeout(() => cmdInput.focus(), 10);
+      }
+      document.getElementById("cmd-k-trigger").addEventListener("click", openCmdPalette);
+      cmdInput.addEventListener("input", (e) => renderCmdList(e.target.value));
+      cmdModal.addEventListener("click", (e) => { if (e.target === cmdModal) cmdModal.classList.remove("open"); });
+
+      document.addEventListener("keydown", (e) => {
+        const tag = (e.target.tagName || "").toLowerCase();
+        const typing = tag === "input" || tag === "textarea" || tag === "select";
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+          e.preventDefault();
+          openCmdPalette();
+          return;
+        }
+        if (e.key === "Escape") {
+          cmdModal.classList.remove("open");
+          popEl.classList.remove("open");
+          return;
+        }
+        if ((e.metaKey || e.ctrlKey) && ["1","2","3","4"].includes(e.key)) {
+          e.preventDefault();
+          setLens(["write","track","sculpt","stage"][parseInt(e.key, 10) - 1]);
+          return;
+        }
+        if (!typing && e.code === "Space") {
+          e.preventDefault();
+          playBtn.click();
+        }
+      });
+
+      // Initialize all views
+      renderWriteLens();
+      renderBandParts();
+      renderMorphEditor();
+      drawToneXRay();
+      renderSoundstage();
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,33 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Rust / Cargo
+/target/
+**/*.rs.bk
+
+# Swift / Xcode
+/.build/
+/Packages/
+DerivedData/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+xcuserdata/
+*.moved-aside
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# Tonewood scratch renders & local audio test pools
+/test-renders/
+*.songproj/Audio/*.wav
+*.songproj/Cache/
+
+# Editor / local env
+.vscode/
+.idea/
+*.swp
+*~

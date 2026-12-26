@@ -1,0 +1,43 @@
+# AGENTS.md — Tonewood Workspace Rules for Antigravity
+
+Welcome to **Tonewood** (`houlette/tonewood`), a musician-first native macOS Digital Audio Workstation built for solo folk-rock and Americana production on Apple Silicon (M5 / 24 GB unified memory).
+
+Before planning or writing code in this repository, read:
+- **Full Product & Engineering Specification:** [`docs/SPECIFICATION.md`](docs/SPECIFICATION.md)
+- **Mandatory Engineering & UI Guardrails:** [`.antigravity/rules.md`](.antigravity/rules.md)
+- **8-Phase Build Roadmap & Issue Matrix:** [`docs/ROADMAP.md`](docs/ROADMAP.md)
+- **Visual & Interaction Reference Blueprint:** [`daw_prototype.html`](daw_prototype.html)
+
+---
+
+## Non-Negotiable Architecture & Guardrails
+
+1. **Locked Apple Silicon Stack:**
+   - **Real-Time Audio/MIDI & DSP Kernel:** Rust (`arm64` native, NEON SIMD + Apple Accelerate `vDSP` FFI, `AudioWorkgroup` parallel P-core scheduling), bridged via lock-free C ABI.
+   - **Native macOS Shell & 120 Hz Canvas:** SwiftUI (chrome, browsers, inspectors) + AppKit & Metal (`CAMetalLayer` 120 Hz timeline, zero-copy unified-memory waveforms, FFT spectrum overlays, XPC out-of-process AU/CLAP/VST3 hosting).
+2. **Performance & Memory Budgets:**
+   - `<= 5.0 ms` round-trip monitoring latency at `48 kHz / 64-sample` buffer (stable `32-sample` virtual instrument playability).
+   - Sustain `128+` simultaneous `48 kHz / 32f` streams (with channel EQ & dynamics, `64f` bus summing) under `< 40%` M5 CPU and `< 1.5 GB` resident RAM via direct-from-disk SSD header pre-caching (64–128 KB).
+   - **Monitor Feedback Safety Latch:** Automatically mute MOTU UltraLite-mk3 main speaker outputs whenever a live microphone input is record-armed, routing playback strictly to headphones with `"More Me <-> More Band"` tilt and unprinted headphone `Comfort Reverb`.
+3. **Mandatory Verification Gates (see [`.antigravity/rules.md`](.antigravity/rules.md)):**
+   - **RTSan / Zero-Alloc Gate:** Zero heap allocations, zero locks, zero syscalls, and zero Swift/Obj-C runtime calls inside `process_block()`.
+   - **Headless `daw-cli` Gate:** Every engine/DSP feature must be testable offline via `daw-cli`.
+   - **DSP Numerical Gate:** `< -130 dBFS` unity & parallel dry/wet null cancellation; `0-sample` Dirac impulse PDC alignment across asymmetric branches; `<= -1.0 dBTP` true-peak limiter ceiling; calibrated ITU-R BS.1770-4 LUFS metering.
+   - **UI Blueprint & Anti-Clutter Bans (`daw_prototype.html`):** Strictly enforce the 4 Lenses (`Cmd+1..4`), 6–8 Band Part containers, docked Tone Strip (zero floating windows, zero skeuomorphic 3D knobs, single anchored 3rd-party popover), single smart cursor + `Cmd+K` palette (zero toolbars), and zero user-visible patchbays / numbered `Bus 1–32` / `Aux Sends`.
+
+---
+
+## Coordinating Work via GitHub Issues & Milestones
+
+All engineering work is tracked in GitHub Milestones (`Phase 1` through `Phase 8`) and Issues on `houlette/tonewood`:
+
+```bash
+# Inspect open issues for the current phase
+gh issue list -R houlette/tonewood --state open --limit 30 --json number,title,milestone,labels
+
+# View full acceptance criteria & verification gates for a specific issue
+gh issue view <NUMBER> -R houlette/tonewood
+```
+
+- Pick the next unblocked issue in the active Phase Milestone.
+- Create a dedicated branch `feat/issue-<NUMBER>-<slug>`, implement with tests passing every applicable gate (`gate:rtsan`, `gate:daw-cli`, `gate:ui-blueprint`), and open a PR referencing `Closes #<NUMBER>`.
