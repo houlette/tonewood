@@ -1,0 +1,11 @@
+[package]
+name = "tonewood-dsp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Real-time-safe audio buffers, 64-bit summing, smoothing, BWF WAV I/O, and DSP verification primitives for Tonewood"
+
+[dependencies]
+rtsan-standalone = { workspace = true }

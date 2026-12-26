@@ -1,0 +1,586 @@
+//! Headless deterministic CLI renderer (`daw-cli render`) and DSP
+//! verification runner (`daw-cli verify`) sharing the exact Rust audio kernel
+//! used by the macOS Tonewood application.
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use tonewood_dsp::{
+    compute_null_report, compute_peak_dbfs, compute_rms_dbfs, read_bwf_wav, write_bwf_wav,
+    write_dirac_impulse, FolkChordSynthesizer, SampleRate, SineGenerator, WavBitDepth, WavSpec,
+    DEFAULT_NULL_GATE_DBFS,
+};
+use tonewood_kernel::{
+    build_engine, EngineCommand, EngineConfig, PARAM_MASTER_GAIN, PARAM_PARALLEL_BLEND,
+    PARAM_TRACK_GAIN,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scene {
+    FolkChord,
+    Sine,
+    Impulse,
+}
+
+#[derive(Debug)]
+struct RenderArgs {
+    output: PathBuf,
+    input: Option<PathBuf>,
+    scene: Scene,
+    sample_rate: SampleRate,
+    buffer_size: usize,
+    duration_secs: f64,
+    bit_depth: WavBitDepth,
+    blend: f32,
+    gain_db: f64,
+    time_ref: u64,
+    json: bool,
+}
+
+#[derive(Debug)]
+struct RenderSummary {
+    output: PathBuf,
+    sample_rate_hz: u32,
+    channels: usize,
+    frames: usize,
+    buffer_size: usize,
+    bit_depth: &'static str,
+    time_reference: u64,
+    peak_dbfs: f64,
+    rms_dbfs: f64,
+    digest_fnv1a64: u64,
+    render_ms: f64,
+    realtime_speedup: f64,
+}
+
+#[derive(Debug)]
+struct GateResult {
+    name: String,
+    passed: bool,
+    detail: String,
+    residual_dbfs: Option<f64>,
+}
+
+fn fnv1a_update(hash: &mut u64, samples: &[f32]) {
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+    for &s in samples {
+        for byte in s.to_le_bytes() {
+            *hash ^= byte as u64;
+            *hash = hash.wrapping_mul(FNV_PRIME);
+        }
+    }
+}
+
+fn render_with_kernel(
+    sample_rate: SampleRate,
+    channels: usize,
+    buffer_size: usize,
+    input_planar: &[Vec<f32>],
+    blend: f32,
+    gain_linear: f32,
+) -> (Vec<Vec<f32>>, f64) {
+    let total_frames = input_planar[0].len();
+    let config = EngineConfig {
+        sample_rate,
+        num_channels: channels,
+        max_frames: buffer_size,
+        ..EngineConfig::default()
+    };
+    let (mut engine, controller) = build_engine(config);
+    let _ = controller.send_command(EngineCommand::SetTransportPlaying(true));
+    let _ = controller.send_command(EngineCommand::SetParamImmediate {
+        id: PARAM_TRACK_GAIN,
+        value: 1.0,
+    });
+    let _ = controller.send_command(EngineCommand::SetParamImmediate {
+        id: PARAM_PARALLEL_BLEND,
+        value: blend,
+    });
+    let _ = controller.send_command(EngineCommand::SetParamImmediate {
+        id: PARAM_MASTER_GAIN,
+        value: gain_linear,
+    });
+
+    let mut rendered: Vec<Vec<f32>> = vec![vec![0.0_f32; total_frames]; channels];
+    let mut block_out: Vec<Vec<f32>> = vec![vec![0.0_f32; buffer_size]; channels];
+    let mut in_slices: Vec<&[f32]> = vec![&[]; channels];
+
+    let start = Instant::now();
+    let mut pos = 0;
+    while pos < total_frames {
+        let frames = (total_frames - pos).min(buffer_size);
+        for ch in 0..channels {
+            in_slices[ch] = &input_planar[ch][pos..pos + frames];
+        }
+        let mut out_slices: Vec<&mut [f32]> =
+            block_out.iter_mut().map(|b| &mut b[..frames]).collect();
+        engine.process_block(&in_slices, &mut out_slices, frames);
+        for ch in 0..channels {
+            rendered[ch][pos..pos + frames].copy_from_slice(&block_out[ch][..frames]);
+        }
+        pos += frames;
+    }
+    let elapsed_s = start.elapsed().as_secs_f64();
+    (rendered, elapsed_s)
+}
+
+fn generate_scene(scene: Scene, sample_rate: SampleRate, total_frames: usize) -> Vec<Vec<f32>> {
+    let mut left = vec![0.0_f32; total_frames];
+    let mut right = vec![0.0_f32; total_frames];
+    match scene {
+        Scene::FolkChord => {
+            let mut synth = FolkChordSynthesizer::new(sample_rate);
+            let mut ch_slices: [&mut [f32]; 2] = [&mut left, &mut right];
+            synth.fill_planar(&mut ch_slices, total_frames);
+        }
+        Scene::Sine => {
+            let mut gen = SineGenerator::new(440.0, 0.5, sample_rate);
+            gen.fill_slice(&mut left);
+            right.copy_from_slice(&left);
+        }
+        Scene::Impulse => {
+            let impulse_at = (total_frames / 4) as u64;
+            write_dirac_impulse(&mut left, 0, impulse_at);
+            right.copy_from_slice(&left);
+        }
+    }
+    vec![left, right]
+}
+
+fn format_dbfs(val: f64) -> String {
+    if val.is_infinite() && val.is_sign_negative() {
+        "-inf".to_string()
+    } else {
+        format!("{val:.2}")
+    }
+}
+
+fn json_escape(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+fn run_render(args: RenderArgs) -> Result<RenderSummary, String> {
+    let (sample_rate, input_planar, time_ref) = if let Some(ref input_path) = args.input {
+        let decoded = read_bwf_wav(input_path)
+            .map_err(|e| format!("failed to read input WAV {}: {e}", input_path.display()))?;
+        let tr = if args.time_ref == 0 {
+            decoded.spec.time_reference
+        } else {
+            args.time_ref
+        };
+        (decoded.spec.sample_rate, decoded.channels, tr)
+    } else {
+        let total_frames =
+            ((args.duration_secs * args.sample_rate.as_f64()).round() as usize).max(1);
+        let planar = generate_scene(args.scene, args.sample_rate, total_frames);
+        (args.sample_rate, planar, args.time_ref)
+    };
+
+    let channels = input_planar.len();
+    let total_frames = input_planar[0].len();
+    let gain_linear = 10.0_f64.powf(args.gain_db / 20.0) as f32;
+
+    let (rendered, elapsed_s) = render_with_kernel(
+        sample_rate,
+        channels,
+        args.buffer_size,
+        &input_planar,
+        args.blend,
+        gain_linear,
+    );
+
+    if let Some(parent) = args.output.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create output directory: {e}"))?;
+        }
+    }
+
+    let mut spec = WavSpec::new(sample_rate, channels as u16, args.bit_depth);
+    spec.time_reference = time_ref;
+    spec.description = "Tonewood Headless CLI Render".to_string();
+    let refs: Vec<&[f32]> = rendered.iter().map(|v| v.as_slice()).collect();
+    write_bwf_wav(&args.output, &spec, &refs)
+        .map_err(|e| format!("failed to write output WAV {}: {e}", args.output.display()))?;
+
+    let mut digest = 0xcbf2_9ce4_8422_2325_u64;
+    let mut all_samples = Vec::with_capacity(channels * total_frames);
+    for ch in &rendered {
+        fnv1a_update(&mut digest, ch);
+        all_samples.extend_from_slice(ch);
+    }
+
+    let duration_s = total_frames as f64 / sample_rate.as_f64();
+    let speedup = if elapsed_s > 0.0 {
+        duration_s / elapsed_s
+    } else {
+        f64::INFINITY
+    };
+
+    Ok(RenderSummary {
+        output: args.output,
+        sample_rate_hz: sample_rate.as_hz(),
+        channels,
+        frames: total_frames,
+        buffer_size: args.buffer_size,
+        bit_depth: match args.bit_depth {
+            WavBitDepth::Float32 => "32f",
+            WavBitDepth::Pcm24 => "24",
+        },
+        time_reference: time_ref,
+        peak_dbfs: compute_peak_dbfs(&all_samples),
+        rms_dbfs: compute_rms_dbfs(&all_samples),
+        digest_fnv1a64: digest,
+        render_ms: elapsed_s * 1000.0,
+        realtime_speedup: speedup,
+    })
+}
+
+fn run_verify(json: bool) -> bool {
+    let mut results = Vec::new();
+
+    // 1. Unity pass-through null test across 44.1 / 48 / 88.2 / 96 kHz
+    let mut worst_unity = f64::NEG_INFINITY;
+    let mut unity_ok = true;
+    for rate in SampleRate::ALL {
+        let input = generate_scene(Scene::FolkChord, rate, 4096);
+        let (out, _) = render_with_kernel(rate, 2, 64, &input, 1.0, 1.0);
+        for ch in 0..2 {
+            let report = compute_null_report(&input[ch], &out[ch]);
+            if report.peak_residual_dbfs > worst_unity {
+                worst_unity = report.peak_residual_dbfs;
+            }
+            if !report.passes_gate(DEFAULT_NULL_GATE_DBFS) {
+                unity_ok = false;
+            }
+        }
+    }
+    results.push(GateResult {
+        name: "unity_passthrough_all_rates".to_string(),
+        passed: unity_ok,
+        detail: "44.1/48/88.2/96 kHz, 64-spl blocks, gate < -130.0 dBFS".to_string(),
+        residual_dbfs: Some(worst_unity),
+    });
+
+    // 2. Parallel inline dry/wet blend null test across 0/25/50/68/100%
+    let input48 = generate_scene(Scene::FolkChord, SampleRate::Hz48000, 4096);
+    let mut worst_blend = f64::NEG_INFINITY;
+    let mut blend_ok = true;
+    for blend in [0.0_f32, 0.25, 0.5, 0.68, 1.0] {
+        let (out, _) = render_with_kernel(SampleRate::Hz48000, 2, 64, &input48, blend, 1.0);
+        for ch in 0..2 {
+            let report = compute_null_report(&input48[ch], &out[ch]);
+            if report.peak_residual_dbfs > worst_blend {
+                worst_blend = report.peak_residual_dbfs;
+            }
+            if !report.passes_gate(DEFAULT_NULL_GATE_DBFS) {
+                blend_ok = false;
+            }
+        }
+    }
+    results.push(GateResult {
+        name: "parallel_blend_null".to_string(),
+        passed: blend_ok,
+        detail: "Blend 0%/25%/50%/68%/100% at 48 kHz, gate < -130.0 dBFS".to_string(),
+        residual_dbfs: Some(worst_blend),
+    });
+
+    // 3. 32-bit float BWF round-trip & bext TimeReference preservation
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp_wav = std::env::temp_dir().join(format!("tonewood_verify_{nanos}.wav"));
+    let expected_ref = 48_000_u64 * 42 + 17;
+    let mut spec = WavSpec::new(SampleRate::Hz48000, 2, WavBitDepth::Float32);
+    spec.time_reference = expected_ref;
+    let refs: Vec<&[f32]> = input48.iter().map(|v| v.as_slice()).collect();
+    let bwf_result = write_bwf_wav(&tmp_wav, &spec, &refs)
+        .and_then(|()| read_bwf_wav(&tmp_wav))
+        .map_err(|e| e.to_string());
+    let _ = std::fs::remove_file(&tmp_wav);
+
+    let (bwf_ok, bwf_residual, bwf_detail) = match bwf_result {
+        Ok(decoded) => {
+            let r0 = compute_null_report(&input48[0], &decoded.channels[0]);
+            let r1 = compute_null_report(&input48[1], &decoded.channels[1]);
+            let worst = r0.peak_residual_dbfs.max(r1.peak_residual_dbfs);
+            let ok = decoded.spec.time_reference == expected_ref
+                && r0.passes_gate(DEFAULT_NULL_GATE_DBFS)
+                && r1.passes_gate(DEFAULT_NULL_GATE_DBFS);
+            (
+                ok,
+                Some(worst),
+                format!(
+                    "bext TimeReference={}/{}",
+                    decoded.spec.time_reference, expected_ref
+                ),
+            )
+        }
+        Err(err) => (false, None, err),
+    };
+    results.push(GateResult {
+        name: "bwf_float32_roundtrip".to_string(),
+        passed: bwf_ok,
+        detail: bwf_detail,
+        residual_dbfs: bwf_residual,
+    });
+
+    // 4. Deterministic bit-identical dual render check
+    let (render_a, _) = render_with_kernel(SampleRate::Hz48000, 2, 64, &input48, 0.68, 0.85);
+    let (render_b, _) = render_with_kernel(SampleRate::Hz48000, 2, 64, &input48, 0.68, 0.85);
+    let mut hash_a = 0xcbf2_9ce4_8422_2325_u64;
+    let mut hash_b = 0xcbf2_9ce4_8422_2325_u64;
+    for ch in 0..2 {
+        fnv1a_update(&mut hash_a, &render_a[ch]);
+        fnv1a_update(&mut hash_b, &render_b[ch]);
+    }
+    let det_ok = hash_a == hash_b;
+    results.push(GateResult {
+        name: "deterministic_dual_render".to_string(),
+        passed: det_ok,
+        detail: format!("FNV-1a64 {hash_a:#018x} == {hash_b:#018x}"),
+        residual_dbfs: if det_ok {
+            Some(f64::NEG_INFINITY)
+        } else {
+            None
+        },
+    });
+
+    let all_passed = results.iter().all(|r| r.passed);
+    if json {
+        let items: Vec<String> = results
+            .iter()
+            .map(|r| {
+                let res_str = match r.residual_dbfs {
+                    Some(v) if v.is_infinite() && v.is_sign_negative() => "\"-inf\"".to_string(),
+                    Some(v) => format!("{v:.3}"),
+                    None => "null".to_string(),
+                };
+                format!(
+                    "{{\"name\":\"{}\",\"passed\":{},\"residual_dbfs\":{},\"detail\":\"{}\"}}",
+                    json_escape(&r.name),
+                    r.passed,
+                    res_str,
+                    json_escape(&r.detail)
+                )
+            })
+            .collect();
+        println!(
+            "{{\"passed\":{},\"gate_dbfs\":{DEFAULT_NULL_GATE_DBFS:.1},\"checks\":[{}]}}",
+            all_passed,
+            items.join(",")
+        );
+    } else {
+        println!("Tonewood DSP Verification Suite (gate: < {DEFAULT_NULL_GATE_DBFS:.1} dBFS)");
+        for r in &results {
+            let status = if r.passed { "PASS" } else { "FAIL" };
+            let res = r
+                .residual_dbfs
+                .map(|v| format!("{} dBFS", format_dbfs(v)))
+                .unwrap_or_else(|| "n/a".to_string());
+            println!(
+                "  [{status}] {:<28} residual={:<12} ({})",
+                r.name, res, r.detail
+            );
+        }
+    }
+    all_passed
+}
+
+fn next_arg(iter: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, String> {
+    iter.next()
+        .ok_or_else(|| format!("missing value for {flag}"))
+}
+
+fn parse_render_args(args: Vec<String>) -> Result<RenderArgs, String> {
+    let mut output: Option<PathBuf> = None;
+    let mut input: Option<PathBuf> = None;
+    let mut scene = Scene::FolkChord;
+    let mut sample_rate = SampleRate::Hz48000;
+    let mut buffer_size = 64_usize;
+    let mut duration_secs = 1.0_f64;
+    let mut bit_depth = WavBitDepth::Float32;
+    let mut blend = 1.0_f32;
+    let mut gain_db = 0.0_f64;
+    let mut time_ref = 0_u64;
+    let mut json = false;
+
+    let mut iter = args.into_iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--output" | "-o" => output = Some(PathBuf::from(next_arg(&mut iter, "--output")?)),
+            "--input" | "-i" => input = Some(PathBuf::from(next_arg(&mut iter, "--input")?)),
+            "--scene" => {
+                let s = next_arg(&mut iter, "--scene")?;
+                scene = match s.as_str() {
+                    "folk-chord" => Scene::FolkChord,
+                    "sine" => Scene::Sine,
+                    "impulse" => Scene::Impulse,
+                    other => {
+                        return Err(format!("unknown scene '{other}' (folk-chord|sine|impulse)"))
+                    }
+                };
+            }
+            "--sample-rate" => {
+                let hz: u32 = next_arg(&mut iter, "--sample-rate")?
+                    .parse()
+                    .map_err(|_| "invalid integer for --sample-rate".to_string())?;
+                sample_rate = SampleRate::try_from_hz(hz).map_err(|e| e.to_string())?;
+            }
+            "--buffer-size" => {
+                buffer_size = next_arg(&mut iter, "--buffer-size")?
+                    .parse()
+                    .map_err(|_| "invalid integer for --buffer-size".to_string())?;
+                if buffer_size == 0 || buffer_size > 4096 {
+                    return Err("--buffer-size must be in 1..=4096".to_string());
+                }
+            }
+            "--duration-secs" => {
+                duration_secs = next_arg(&mut iter, "--duration-secs")?
+                    .parse()
+                    .map_err(|_| "invalid float for --duration-secs".to_string())?;
+                if duration_secs <= 0.0 || duration_secs > 600.0 {
+                    return Err("--duration-secs must be in (0, 600]".to_string());
+                }
+            }
+            "--bit-depth" => {
+                let bd = next_arg(&mut iter, "--bit-depth")?;
+                bit_depth = match bd.as_str() {
+                    "32f" => WavBitDepth::Float32,
+                    "24" => WavBitDepth::Pcm24,
+                    other => return Err(format!("invalid --bit-depth '{other}' (32f|24)")),
+                };
+            }
+            "--blend" => {
+                blend = next_arg(&mut iter, "--blend")?
+                    .parse()
+                    .map_err(|_| "invalid float for --blend".to_string())?;
+                if !(0.0..=1.0).contains(&blend) {
+                    return Err("--blend must be in [0.0, 1.0]".to_string());
+                }
+            }
+            "--gain-db" => {
+                gain_db = next_arg(&mut iter, "--gain-db")?
+                    .parse()
+                    .map_err(|_| "invalid float for --gain-db".to_string())?;
+            }
+            "--time-ref" => {
+                time_ref = next_arg(&mut iter, "--time-ref")?
+                    .parse()
+                    .map_err(|_| "invalid integer for --time-ref".to_string())?;
+            }
+            "--json" => json = true,
+            other => return Err(format!("unknown flag '{other}'")),
+        }
+    }
+
+    let output = output.ok_or_else(|| "missing required --output <PATH>".to_string())?;
+    Ok(RenderArgs {
+        output,
+        input,
+        scene,
+        sample_rate,
+        buffer_size,
+        duration_secs,
+        bit_depth,
+        blend,
+        gain_db,
+        time_ref,
+        json,
+    })
+}
+
+fn print_usage() {
+    eprintln!(
+        "Tonewood daw-cli — headless deterministic renderer & DSP verifier\n\
+         \n\
+         USAGE:\n\
+           daw-cli render --output <PATH> [--input <PATH>] [--scene folk-chord|sine|impulse]\n\
+                          [--sample-rate 48000] [--buffer-size 64] [--duration-secs 1.0]\n\
+                          [--bit-depth 32f|24] [--blend 1.0] [--gain-db 0.0] [--time-ref 0] [--json]\n\
+           daw-cli verify [--json]"
+    );
+}
+
+fn main() -> ExitCode {
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() {
+        print_usage();
+        return ExitCode::FAILURE;
+    }
+
+    let cmd = args.remove(0);
+    match cmd.as_str() {
+        "render" => {
+            let parsed = match parse_render_args(args) {
+                Ok(p) => p,
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    print_usage();
+                    return ExitCode::FAILURE;
+                }
+            };
+            let json = parsed.json;
+            match run_render(parsed) {
+                Ok(summary) => {
+                    if json {
+                        println!(
+                            "{{\"output\":\"{}\",\"sample_rate_hz\":{},\"channels\":{},\"frames\":{},\"buffer_size\":{},\"bit_depth\":\"{}\",\"time_reference\":{},\"peak_dbfs\":{},\"rms_dbfs\":{},\"digest_fnv1a64\":\"{:#018x}\",\"render_ms\":{:.3},\"realtime_speedup\":{:.1}}}",
+                            json_escape(&summary.output.to_string_lossy()),
+                            summary.sample_rate_hz,
+                            summary.channels,
+                            summary.frames,
+                            summary.buffer_size,
+                            summary.bit_depth,
+                            summary.time_reference,
+                            if summary.peak_dbfs.is_infinite() { "\"-inf\"".to_string() } else { format!("{:.3}", summary.peak_dbfs) },
+                            if summary.rms_dbfs.is_infinite() { "\"-inf\"".to_string() } else { format!("{:.3}", summary.rms_dbfs) },
+                            summary.digest_fnv1a64,
+                            summary.render_ms,
+                            summary.realtime_speedup
+                        );
+                    } else {
+                        println!(
+                            "Rendered {} ({} Hz, {} ch, {} frames, {}, bext TimeReference={})\n  Peak: {} dBFS | RMS: {} dBFS | Digest: {:#018x} | Time: {:.2} ms ({:.0}x RT)",
+                            summary.output.display(),
+                            summary.sample_rate_hz,
+                            summary.channels,
+                            summary.frames,
+                            summary.bit_depth,
+                            summary.time_reference,
+                            format_dbfs(summary.peak_dbfs),
+                            format_dbfs(summary.rms_dbfs),
+                            summary.digest_fnv1a64,
+                            summary.render_ms,
+                            summary.realtime_speedup
+                        );
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "verify" => {
+            let json = args.iter().any(|a| a == "--json");
+            if run_verify(json) {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+        "--help" | "-h" | "help" => {
+            print_usage();
+            ExitCode::SUCCESS
+        }
+        other => {
+            eprintln!("error: unknown subcommand '{other}'");
+            print_usage();
+            ExitCode::FAILURE
+        }
+    }
+}

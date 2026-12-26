@@ -2,7 +2,7 @@
 
 **A musician-first native macOS Digital Audio Workstation (DAW)** for solo folk-rock and Americana production—built to capture multi-part vocal harmonies, layered acoustic and electric guitars, live V-Drums, piano, Wurlitzer, and Hammond B3 organ without spreadsheet track sprawl or 1970s patchbay routing.
 
-> **Status:** Specification, Antigravity guardrails, 8-phase roadmap, and interactive UI reference blueprint (`daw_prototype.html`) ready for Phase 1 implementation.
+> **Status:** Phase 1 in progress — Rust workspace (`tonewood-dsp`, `tonewood-kernel`, `tonewood-ffi`, `daw-cli`), lock-free queues, RTSan gate, and headless `daw-cli` verifier bootstrapped in PR for `#1` (`[P1.1]`).
 
 ---
 
@@ -48,10 +48,31 @@ No `Bus 1–32`, no `Aux Return` tracks, no pre/post-fader send slots, no sidech
 
 ---
 
+## Build, Real-Time Sanitizer & `daw-cli` Quickstart
+
+```bash
+# Run unit & zero-allocation integration tests
+cargo test --workspace --all-targets
+
+# Run with Clang/LLVM RealtimeSanitizer (RTSan) enabled (includes negative check)
+RTSAN_ENABLE=1 cargo test --workspace --all-targets
+
+# Run automated headless DSP verification suite (< -130 dBFS null gates)
+cargo run -p daw-cli -- verify
+
+# Render a deterministic Open-G Broadcast WAV (BWF) offline
+cargo run -p daw-cli -- render --output test-renders/folk.wav --scene folk-chord --sample-rate 48000 --duration-secs 1.0 --bit-depth 32f
+```
+
+Run `./scripts/verify-p1-1.sh` to execute formatting, Clippy (`-D warnings`), tests, RTSan, Apple Silicon `aarch64-apple-darwin` target check, and `daw-cli verify` in one command.
+
+---
+
 ## Repository Guide
 
 | File | Purpose |
 | --- | --- |
+| [`Cargo.toml`](Cargo.toml) | Root Rust workspace (`tonewood-dsp`, `tonewood-kernel`, `tonewood-ffi`, `daw-cli`) |
 | [`docs/SPECIFICATION.md`](docs/SPECIFICATION.md) | Complete Product & Engineering Requirements Specification |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | Performance budgets, hardware rig, and 8-Phase Milestone matrix |
 | [`daw_prototype.html`](daw_prototype.html) | Self-contained interactive 4-Lens & 6-Band-Part UI reference blueprint (open directly in any browser) |

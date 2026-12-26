@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/tonewood-dsp",
+    "crates/tonewood-kernel",
+    "crates/tonewood-ffi",
+    "crates/daw-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/houlette/tonewood"
+rust-version = "1.80"
+
+[workspace.dependencies]
+rtsan-standalone = "0.3.0"
+tonewood-dsp = { path = "crates/tonewood-dsp" }
+tonewood-kernel = { path = "crates/tonewood-kernel" }
