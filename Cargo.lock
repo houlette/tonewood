@@ -194,6 +194,7 @@ dependencies = [
 name = "tonewood-kernel"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "rtsan-standalone",
  "tonewood-dsp",
 ]

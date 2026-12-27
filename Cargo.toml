@@ -16,6 +16,7 @@ rust-version = "1.80"
 
 [workspace.dependencies]
 rtsan-standalone = "0.3.0"
+libc = "0.2"
 tonewood-dsp = { path = "crates/tonewood-dsp" }
 tonewood-kernel = { path = "crates/tonewood-kernel" }
 

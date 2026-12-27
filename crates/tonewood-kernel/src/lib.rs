@@ -12,6 +12,7 @@
 //! - Persistent user-named I/O aliases (`aliases`)
 //! - MIDI parsing and sample-accurate multi-port merging (`midi`)
 //! - The hardware session: one audio callback and its controller (`session`)
+//! - Raising the open file limit for streaming (`open_files`)
 
 pub mod aliases;
 pub mod alloc_guard;
@@ -22,6 +23,7 @@ pub mod graph;
 pub mod graph_engine;
 pub mod midi;
 pub mod monitor;
+pub mod open_files;
 pub mod params;
 pub mod queue;
 pub mod rcu;
