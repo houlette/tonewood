@@ -18,3 +18,8 @@ rust-version = "1.80"
 rtsan-standalone = "0.3.0"
 tonewood-dsp = { path = "crates/tonewood-dsp" }
 tonewood-kernel = { path = "crates/tonewood-kernel" }
+
+# Keeps debug assertions and overflow checks; the DSP-heavy tests are an order
+# of magnitude faster, under RTSan too.
+[profile.test]
+opt-level = 2
