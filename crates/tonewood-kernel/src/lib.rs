@@ -49,8 +49,10 @@ pub use graph_engine::{
     build_graph_engine, GraphController, GraphEngine, GraphEngineConfig, GraphPublishError,
 };
 pub use midi::{
-    decode_ump_word, midi_input, BlockMidiEvent, ClockAnchor, MidiEvent, MidiMerger, MidiMessage,
-    MidiPortInput, MidiStreamParser, PortId, UmpDecoder, DEFAULT_BLOCK_EVENTS, MAX_MIDI_PORTS,
+    decode_ump_word, for_each_event_packet, midi_input, BlockMidiEvent, ClockAnchor, HostClock,
+    MidiEvent, MidiMerger, MidiMessage, MidiPortInput, MidiStreamParser, PortAction, PortId,
+    PortRegistry, PortResetHandle, SourceId, SourceInfo, UmpDecoder, DEFAULT_BLOCK_EVENTS,
+    MAX_MIDI_PORTS,
 };
 pub use monitor::{
     build_monitor, InputKind, InputState, LatchReason, MonitorBlock, MonitorConfig,
