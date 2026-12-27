@@ -13,7 +13,10 @@ pub mod wav;
 pub mod wav_stream;
 
 pub use buffer::{MasterBusAccumulator64, PlanarAudioBuffer};
-pub use click::{mix_click, ClickConfig, ClickGenerator, ClickRouting, TapTempo, MAX_BPM, MIN_BPM};
+pub use click::{
+    mix_click, ClickConfig, ClickGenerator, ClickRouting, TapTempo, MAX_BPM, MIN_BPM,
+    TEMPO_HISTORY_CAPACITY,
+};
 pub use delay::DelayLine;
 pub use sample_rate::{InvalidSampleRateError, SampleRate};
 pub use signal::{write_dirac_impulse, FolkChordSynthesizer, SineGenerator};

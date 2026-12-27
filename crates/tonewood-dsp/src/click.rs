@@ -6,6 +6,15 @@
 //! (not by accumulation), so there is zero cumulative drift even for
 //! non-integer beat lengths over arbitrarily long sessions. Tempo changes are
 //! applied on the next beat boundary, preserving phase continuity.
+//!
+//! **Tempo history.** Each live change starts a new constant-tempo segment, so
+//! rewinding replays the same grid and bar accents, later changes included. A
+//! new live change after a rewind replaces the later segments. A change still
+//! pending when the transport *jumps* was made while stopped: it becomes the
+//! tempo of the whole grid from origin 0 and clears the history. The history
+//! holds [`TEMPO_HISTORY_CAPACITY`] segments; past that the oldest is
+//! forgotten, and positions before the oldest one kept are extrapolated from it
+//! (so only that early stretch replays differently).
 
 use rtsan_standalone::nonblocking;
 
@@ -43,14 +52,36 @@ impl Default for ClickConfig {
 pub const MIN_BPM: f64 = 20.0;
 pub const MAX_BPM: f64 = 400.0;
 
+/// Constant-tempo segments remembered for replay.
+pub const TEMPO_HISTORY_CAPACITY: usize = 128;
+
+/// A run of constant tempo starting with beat `beat` at sample `origin`.
+#[derive(Debug, Clone, Copy)]
+struct Segment {
+    origin: f64,
+    beat: i64,
+    spb: f64,
+}
+
+impl Segment {
+    #[inline]
+    #[nonblocking]
+    fn position(&self, beat: i64) -> f64 {
+        self.origin + (beat - self.beat) as f64 * self.spb
+    }
+}
+
 /// Deterministic, allocation-free metronome generator.
 pub struct ClickGenerator {
     config: ClickConfig,
     sr: f64,
-    spb: f64,
-    origin: f64,
-    origin_beat: u64,
-    k: u64,
+    /// Preallocated; the first `segments_len` are in use, in timeline order.
+    segments: Box<[Segment]>,
+    segments_len: usize,
+    /// Segment of the current tempo.
+    segment: usize,
+    /// Next beat to sound, counted from the grid origin (accents).
+    beat: i64,
     next_onset: u64,
     expected_frame: Option<u64>,
     pending_bpm: Option<f64>,
@@ -66,10 +97,12 @@ pub struct ClickGenerator {
     last_onset_accent: bool,
 }
 
+/// First whole sample at or after the grid position `position`.
 #[inline]
-fn onset_sample(origin: f64, k: u64, spb: f64) -> u64 {
+#[nonblocking]
+fn onset_sample(position: f64) -> i64 {
     // Tiny epsilon protects exact-integer grid points from FP noise.
-    (origin + k as f64 * spb - 1e-7).ceil().max(0.0) as u64
+    (position - 1e-7).ceil() as i64
 }
 
 impl ClickGenerator {
@@ -80,13 +113,18 @@ impl ClickGenerator {
         let burst_len = ((config.click_ms.max(1.0) as f64) * 1e-3 * sr).round() as u32;
         // Decay to -60 dB over the burst.
         let decay = (0.001_f64.ln() / burst_len.max(1) as f64).exp() as f32;
+        let start = Segment {
+            origin: 0.0,
+            beat: 0,
+            spb,
+        };
         Self {
             config: ClickConfig { bpm, ..config },
             sr,
-            spb,
-            origin: 0.0,
-            origin_beat: 0,
-            k: 0,
+            segments: vec![start; TEMPO_HISTORY_CAPACITY].into_boxed_slice(),
+            segments_len: 1,
+            segment: 0,
+            beat: 0,
             next_onset: 0,
             expected_frame: None,
             pending_bpm: None,
@@ -107,11 +145,11 @@ impl ClickGenerator {
     }
 
     pub fn bpm(&self) -> f64 {
-        60.0 * self.sr / self.spb
+        60.0 * self.sr / self.samples_per_beat()
     }
 
     pub fn samples_per_beat(&self) -> f64 {
-        self.spb
+        self.segments[self.segment].spb
     }
 
     /// Total click onsets emitted.
@@ -132,40 +170,82 @@ impl ClickGenerator {
         }
     }
 
-    /// Re-anchors the beat grid so `frame` is treated as a transport
-    /// relocation (the grid keeps its current origin and tempo).
+    /// Relocates the transport to `frame`, following the tempo history. If
+    /// this is a jump and a tempo change is pending, see the module docs.
     #[nonblocking]
     pub fn locate(&mut self, frame: u64) {
         self.remaining = 0;
-        let f = frame as f64;
-        if f < self.origin {
-            self.origin = 0.0;
-            self.origin_beat = 0;
+        if self.expected_frame != Some(frame) {
+            if let Some(bpm) = self.pending_bpm.take() {
+                self.segments[0] = Segment {
+                    origin: 0.0,
+                    beat: 0,
+                    spb: 60.0 * self.sr / bpm,
+                };
+                self.segments_len = 1;
+            }
         }
-        let k = ((f - self.origin) / self.spb - 1e-9).ceil().max(0.0) as u64;
-        self.k = k;
-        self.next_onset = onset_sample(self.origin, k, self.spb);
-        while self.next_onset < frame {
-            self.k += 1;
-            self.next_onset = onset_sample(self.origin, self.k, self.spb);
+        let target = frame as i64;
+        self.segment = 0;
+        while self.segment + 1 < self.segments_len
+            && onset_sample(self.segments[self.segment + 1].origin) <= target
+        {
+            self.segment += 1;
         }
+        let s = self.segments[self.segment];
+        // Start at or below the answer and walk up to the first onset >= frame.
+        let mut beat = s.beat + ((frame as f64 - s.origin) / s.spb).floor() as i64 - 1;
+        while onset_sample(s.position(beat)) < target {
+            beat += 1;
+        }
+        self.beat = beat;
+        self.next_onset = onset_sample(s.position(beat)) as u64;
+        self.config.bpm = 60.0 * self.sr / s.spb;
         self.expected_frame = Some(frame);
+    }
+
+    /// Segment the next beat belongs to.
+    #[inline]
+    #[nonblocking]
+    fn upcoming_segment(&self) -> usize {
+        let next = self.segment + 1;
+        if next < self.segments_len && self.beat >= self.segments[next].beat {
+            next
+        } else {
+            self.segment
+        }
+    }
+
+    /// Starts a tempo of `spb` at the current beat, replacing anything later.
+    #[nonblocking]
+    fn change_tempo(&mut self, spb: f64) {
+        let current = self.segments[self.segment];
+        if self.beat != current.beat {
+            if self.segment + 1 == TEMPO_HISTORY_CAPACITY {
+                self.segments.copy_within(1.., 0);
+                self.segment -= 1;
+            }
+            self.segment += 1;
+        }
+        self.segments[self.segment] = Segment {
+            origin: current.position(self.beat),
+            beat: self.beat,
+            spb,
+        };
+        self.segments_len = self.segment + 1;
     }
 
     #[inline]
     #[nonblocking]
     fn trigger(&mut self, at: u64) {
+        self.segment = self.upcoming_segment();
         // Apply a pending tempo change at this beat boundary.
         if let Some(bpm) = self.pending_bpm.take() {
-            self.origin += self.k as f64 * self.spb;
-            self.origin_beat += self.k;
-            self.k = 0;
-            self.spb = 60.0 * self.sr / bpm;
-            self.config.bpm = bpm;
+            self.change_tempo(60.0 * self.sr / bpm);
         }
-        let beat_index = self.origin_beat + self.k;
-        let accent =
-            self.config.beats_per_bar > 0 && beat_index % self.config.beats_per_bar as u64 == 0;
+        self.config.bpm = 60.0 * self.sr / self.segments[self.segment].spb;
+        let accent = self.config.beats_per_bar > 0
+            && self.beat.rem_euclid(self.config.beats_per_bar as i64) == 0;
         let (hz, level) = if accent {
             (self.config.accent_hz, self.config.accent_level)
         } else {
@@ -178,8 +258,9 @@ impl ClickGenerator {
         self.onsets += 1;
         self.last_onset = Some(at);
         self.last_onset_accent = accent;
-        self.k += 1;
-        self.next_onset = onset_sample(self.origin, self.k, self.spb);
+        self.beat += 1;
+        let next = self.segments[self.upcoming_segment()];
+        self.next_onset = onset_sample(next.position(self.beat)) as u64;
     }
 
     /// Renders `out.len()` mono click samples (overwriting `out`) for the block
@@ -257,11 +338,14 @@ pub fn mix_click(
 }
 
 const TAP_HISTORY: usize = 8;
+/// Leeway for a human tapping at [`MIN_BPM`].
+const TAP_RESET_TOLERANCE_SECS: f64 = 0.15;
 
 /// Tap Tempo estimator (UI button, Oxygen 25 pad, or MIDI note hook).
 ///
 /// Taps are timestamped in samples. Uses the mean interval of up to the last
-/// [`TAP_HISTORY`] taps; a gap longer than `reset_after_secs` starts over.
+/// [`TAP_HISTORY`] taps; a gap longer than one beat at [`MIN_BPM`] (3 s) plus
+/// [`TAP_RESET_TOLERANCE_SECS`] starts over.
 pub struct TapTempo {
     sr: f64,
     taps: [u64; TAP_HISTORY],
@@ -276,7 +360,7 @@ impl TapTempo {
             sr,
             taps: [0; TAP_HISTORY],
             count: 0,
-            reset_after: (2.0 * sr) as u64,
+            reset_after: ((60.0 / MIN_BPM + TAP_RESET_TOLERANCE_SECS) * sr).round() as u64,
         }
     }
 
@@ -374,6 +458,45 @@ mod tests {
         // Beat 1 still at 24000 (old tempo grid) — tempo applies from there.
         assert_eq!(g.onsets_emitted(), 1 + 3);
         assert_eq!(g.last_onset().unwrap().0, 24_000 + 2 * 48_000);
+    }
+
+    #[test]
+    fn full_tempo_history_forgets_only_the_oldest_stretch() {
+        let mut g = ClickGenerator::new(ClickConfig::default());
+        let mut out = [0.0_f32; 64];
+        let mut first = Vec::new();
+        let mut pos = 0;
+        // A change on every beat, well past capacity.
+        while first.len() < 3 * TEMPO_HISTORY_CAPACITY {
+            let before = g.onsets_emitted();
+            g.process(pos, &mut out);
+            pos += 64;
+            if g.onsets_emitted() != before {
+                first.push(g.last_onset().unwrap());
+                g.set_bpm(if first.len() % 2 == 0 { 300.0 } else { 400.0 });
+            }
+        }
+        g.pending_bpm = None;
+        assert_eq!(g.segments_len, TEMPO_HISTORY_CAPACITY);
+        let kept = onset_sample(g.segments[0].origin) as u64;
+        g.locate(kept);
+        for &expected in first.iter().filter(|(s, _)| *s >= kept) {
+            let before = g.onsets_emitted();
+            while g.onsets_emitted() == before {
+                let at = g.expected_frame.unwrap();
+                g.process(at, &mut out);
+            }
+            assert_eq!(g.last_onset().unwrap(), expected);
+        }
+        // Before it, the click still runs forward on the extrapolated grid.
+        g.process(0, &mut out);
+        let mut at = 64;
+        let before = g.onsets_emitted();
+        while at < kept {
+            g.process(at, &mut out);
+            at += 64;
+        }
+        assert!(g.onsets_emitted() - before > 10);
     }
 
     #[test]

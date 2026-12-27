@@ -401,15 +401,15 @@ fn check_tap_tempo() -> GraphCheck {
         human = tap.tap((1_000_000 + i as i64 * 28_800 + j) as u64);
     }
     let human_bpm = human.unwrap_or(0.0);
-    // A >2 s gap restarts the estimate.
-    let after_gap = tap.tap(1_000_000 + 7 * 28_800 + 48_000 * 3);
+    // A gap longer than a 20 BPM beat (3 s, plus leeway) restarts the estimate.
+    let after_gap = tap.tap(1_000_000 + 7 * 28_800 + 48_000 * 4);
     let passed =
         (steady - 120.0).abs() < 1e-9 && (human_bpm - 100.0).abs() < 0.5 && after_gap.is_none();
     GraphCheck {
         name,
         passed,
         detail: format!(
-            "steady 120 BPM -> {steady:.3}; humanised 100 BPM -> {human_bpm:.3}; reset after 2 s gap={}",
+            "steady 120 BPM -> {steady:.3}; humanised 100 BPM -> {human_bpm:.3}; reset after 4 s gap={}",
             after_gap.is_none()
         ),
         residual_dbfs: None,
