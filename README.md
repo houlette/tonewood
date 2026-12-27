@@ -81,7 +81,7 @@ cargo run --release -p daw-cli -- click --output test-renders/click.wav --bpm 97
 cargo run --release -p daw-cli -- monitor --mains test-renders/mains.wav --cue test-renders/cue.wav
 ```
 
-Run `./scripts/verify-p1-4.sh` to execute formatting, Clippy (`-D warnings`), tests, RTSan, Apple Silicon `aarch64-apple-darwin` target check, `daw-cli verify`, the 128-track graph bench, the 128-stream SSD bench and a monitor render in one command.
+Run `./scripts/verify-p1-4.sh` to execute formatting, Clippy (`-D warnings`), tests, RTSan, Clippy for the `aarch64-apple-darwin` target, `daw-cli verify`, the 128-track graph bench, the 128-stream SSD bench and a monitor render in one command.
 
 ### Audio graph architecture (P1.2)
 
