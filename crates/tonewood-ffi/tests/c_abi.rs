@@ -131,17 +131,19 @@ fn cc() -> Command {
     cc
 }
 
-/// Asks cargo for the static library of the current sources.
+/// Asks cargo for the static library of the current sources, built as the app
+/// gets it: without RealtimeSanitizer, even when the tests run with it. On
+/// macOS its runtime is a dylib the static library cannot carry. The separate
+/// target directory keeps the two builds from replacing each other's objects.
 fn static_library() -> PathBuf {
-    let output = run(Command::new(env!("CARGO")).current_dir(DIR).args([
-        "build",
-        "--profile",
-        "test",
-        "--lib",
-        "-p",
-        "tonewood-ffi",
-        "--message-format=json",
-    ]));
+    let target = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("unsanitized");
+    let output = run(Command::new(env!("CARGO"))
+        .current_dir(DIR)
+        .env_remove("RTSAN_ENABLE")
+        .args(["build", "--profile", "test", "--lib", "-p", "tonewood-ffi"])
+        .arg("--message-format=json")
+        .arg("--target-dir")
+        .arg(target));
     let path = output
         .split('"')
         .find(|s| s.ends_with("libtonewood_ffi.a"))
