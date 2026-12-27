@@ -3,6 +3,7 @@
 //! used by the macOS Tonewood application.
 
 mod graph_checks;
+mod monitor_checks;
 mod stream_checks;
 
 use std::path::PathBuf;
@@ -15,8 +16,8 @@ use tonewood_dsp::{
     WavSpec, DEFAULT_NULL_GATE_DBFS, MAX_BPM, MIN_BPM,
 };
 use tonewood_kernel::{
-    build_engine, EngineCommand, EngineConfig, PARAM_MASTER_GAIN, PARAM_PARALLEL_BLEND,
-    PARAM_TRACK_GAIN, STREAMING_MEMORY_BUDGET_BYTES,
+    build_engine, EngineCommand, EngineConfig, MonitoringMode, PARAM_MASTER_GAIN,
+    PARAM_PARALLEL_BLEND, PARAM_TRACK_GAIN, STREAMING_MEMORY_BUDGET_BYTES,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -353,9 +354,11 @@ fn run_verify(json: bool) -> bool {
 
     // 5-8. P1.2 dynamic DAG: PDC, sidechain PDC, 64f summing, parallel determinism
     // 9-15. P1.3 SSD streaming, BWF capture, metronome, Tap Tempo, memory budget
+    // 16-20. P1.4 safety latch, cue tilt, unprinted reverb, CueMix mode, MIDI
     for c in graph_checks::run_graph_checks()
         .into_iter()
         .chain(stream_checks::run_stream_checks())
+        .chain(monitor_checks::run_monitor_checks())
     {
         results.push(GateResult {
             name: c.name.to_string(),
@@ -522,6 +525,10 @@ fn print_usage() {
                                [--sample-rate 48000] [--duration-secs 2.0] [--json]\n\
            daw-cli click --output <PATH> [--bpm 120] [--beats-per-bar 4] [--sample-rate 48000]\n\
                          [--duration-secs 8.0] [--bit-depth 32f|24] [--json]\n\
+           daw-cli monitor --cue <PATH> --mains <PATH> [--sample-rate 48000] [--buffer-size 64]\n\
+                           [--duration-secs 4.0] [--tilt 0.0] [--reverb 0.3]\n\
+                           [--mode software|hardware] [--arm-secs 1.0] [--disarm-secs 2.5]\n\
+                           [--bit-depth 32f|24]\n\
            daw-cli stream-bench [--streams 128] [--buffer-size 128] [--sample-rate 48000]\n\
                                 [--duration-secs 3.0] [--json]"
     );
@@ -695,6 +702,89 @@ fn run_click_cmd(args: Vec<String>) -> Result<(), String> {
     Ok(())
 }
 
+/// Renders the monitoring engine's mains and headphone cue offline to BWF.
+fn run_monitor_cmd(args: Vec<String>) -> Result<(), String> {
+    let mut cue: Option<PathBuf> = None;
+    let mut mains: Option<PathBuf> = None;
+    let mut rate = SampleRate::Hz48000;
+    let mut buffer_size = 64_usize;
+    let mut seconds = 4.0_f64;
+    let mut tilt = 0.0_f32;
+    let mut reverb = 0.3_f32;
+    let mut mode = MonitoringMode::Software;
+    let mut arm_secs = 1.0_f64;
+    let mut disarm_secs = 2.5_f64;
+    let mut bit_depth = WavBitDepth::Float32;
+    let mut iter = args.into_iter();
+    while let Some(flag) = iter.next() {
+        let mut number = |range: std::ops::RangeInclusive<f64>| -> Result<f64, String> {
+            next_arg(&mut iter, &flag)?
+                .parse()
+                .ok()
+                .filter(|v| range.contains(v))
+                .ok_or_else(|| format!("{flag} must be a number in {range:?}"))
+        };
+        match flag.as_str() {
+            "--tilt" => tilt = number(-1.0..=1.0)? as f32,
+            "--reverb" => reverb = number(0.0..=1.0)? as f32,
+            "--arm-secs" => arm_secs = number(0.0..=600.0)?,
+            "--disarm-secs" => disarm_secs = number(0.0..=600.0)?,
+            "--buffer-size" => buffer_size = number(1.0..=4096.0)? as usize,
+            "--duration-secs" => seconds = parse_seconds(&mut iter)?,
+            "--sample-rate" => rate = parse_rate(&mut iter)?,
+            "--cue" => cue = Some(PathBuf::from(next_arg(&mut iter, "--cue")?)),
+            "--mains" => mains = Some(PathBuf::from(next_arg(&mut iter, "--mains")?)),
+            "--mode" => {
+                mode = match next_arg(&mut iter, "--mode")?.as_str() {
+                    "software" => MonitoringMode::Software,
+                    "hardware" => MonitoringMode::HardwareDirect,
+                    other => return Err(format!("invalid --mode '{other}' (software|hardware)")),
+                };
+            }
+            "--bit-depth" => {
+                bit_depth = match next_arg(&mut iter, "--bit-depth")?.as_str() {
+                    "32f" => WavBitDepth::Float32,
+                    "24" => WavBitDepth::Pcm24,
+                    other => return Err(format!("invalid --bit-depth '{other}' (32f|24)")),
+                };
+            }
+            other => return Err(format!("unknown flag '{other}'")),
+        }
+    }
+    let cue = cue.ok_or("missing required --cue <PATH>")?;
+    let mains = mains.ok_or("missing required --mains <PATH>")?;
+    let frame = |secs: f64| (secs * rate.as_f64()).round() as usize;
+    let render = monitor_checks::MonitorRender {
+        rate,
+        block: buffer_size,
+        frames: frame(seconds),
+        tilt,
+        reverb,
+        mode,
+        arm_at: frame(arm_secs),
+        disarm_at: frame(disarm_secs),
+    };
+    let rendered = monitor_checks::render_monitor(&render)?;
+    let spec = WavSpec::new(rate, 2, bit_depth);
+    for (path, audio) in [(&mains, &rendered.mains), (&cue, &rendered.cue)] {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("failed to create output directory: {e}"))?;
+            }
+        }
+        write_bwf_wav(path, &spec, &[&audio[0], &audio[1]]).map_err(|e| e.to_string())?;
+        println!(
+            "Rendered {} ({} Hz, {} frames): peak {} dBFS",
+            path.display(),
+            rate.as_hz(),
+            render.frames,
+            format_dbfs(compute_peak_dbfs(&audio[0]).max(compute_peak_dbfs(&audio[1])))
+        );
+    }
+    Ok(())
+}
+
 fn run_stream_bench_cmd(args: Vec<String>) -> Result<(), String> {
     let mut streams = 128_usize;
     let mut buffer_size = 128_usize;
@@ -824,6 +914,14 @@ fn main() -> ExitCode {
             }
         },
         "click" => match run_click_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                print_usage();
+                ExitCode::FAILURE
+            }
+        },
+        "monitor" => match run_monitor_cmd(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");

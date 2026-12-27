@@ -60,7 +60,8 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # Run automated headless DSP verification suite (< -130 dBFS null gates,
 # Dirac-impulse PDC 0-sample drift, sidechain PDC, 1000-track 64f summing,
 # serial-vs-parallel bit identity, SSD streaming null / underrun / restart,
-# BWF capture TimeReference, click accuracy, Tap Tempo, 128-stream RAM budget)
+# BWF capture TimeReference, click accuracy, Tap Tempo, 128-stream RAM budget,
+# safety latch, cue tilt, unprinted reverb, hardware-direct mode, MIDI timing)
 cargo run -p daw-cli -- verify
 
 # Render a deterministic Open-G Broadcast WAV (BWF) offline
@@ -74,9 +75,12 @@ cargo run --release -p daw-cli -- stream-bench --streams 128 --buffer-size 128
 
 # Render the sample-accurate metronome (headphone cue bus) to a BWF
 cargo run --release -p daw-cli -- click --output test-renders/click.wav --bpm 97 --sample-rate 44100
+
+# Render the monitor mix (mains behind the safety latch, headphone cue) to BWF
+cargo run --release -p daw-cli -- monitor --mains test-renders/mains.wav --cue test-renders/cue.wav
 ```
 
-Run `./scripts/verify-p1-3.sh` to execute formatting, Clippy (`-D warnings`), tests, RTSan, Apple Silicon `aarch64-apple-darwin` target check, `daw-cli verify`, the 128-track graph bench and the 128-stream SSD bench in one command.
+Run `./scripts/verify-p1-4.sh` to execute formatting, Clippy (`-D warnings`), tests, RTSan, Apple Silicon `aarch64-apple-darwin` target check, `daw-cli verify`, the 128-track graph bench, the 128-stream SSD bench and a monitor render in one command.
 
 ### Audio graph architecture (P1.2)
 
@@ -91,6 +95,16 @@ Run `./scripts/verify-p1-3.sh` to execute formatting, Clippy (`-D warnings`), te
 - **Underruns** output silence, are counted in `StreamTelemetry`, and the missed samples are discarded when they arrive so the voice never drifts off the timeline. **Restart from top** uses a lock-free request → ack → drained handshake covered by the resident head (glitch-free).
 - **BWF capture** (`capture.rs`, `tonewood-dsp/src/wav_stream.rs`): the audio-thread `CaptureTap` interleaves armed inputs into a lock-free ring; a `CaptureWriter` thread streams 24-bit PCM or 32-bit float Broadcast WAV to a pre-created file and stamps the punch-in frame as the `bext` `TimeReference`. A take must be armed before punch-in. Overflow never blocks: dropped frames are counted and written as exactly that much silence, keeping the timeline. While recording, the header is patched about every second (data synced about every five) so an interrupted take stays readable; a write error finalizes what reached the disk.
 - **Metronome** (`tonewood-dsp/src/click.rs`): beat `k` lands at `ceil(origin + k · samples_per_beat)` (no accumulation ⇒ zero drift over hours at non-integer tempos), `set_bpm` changes tempo live on the next beat (even if a loop jump comes first) and is remembered so a rewind replays the same grid, `set_song_bpm` sets the whole grid from origin 0, bar accents, cue-only routing by default (mains stay silent). `TapTempo` averages up to 8 taps and resets after a gap of more than one beat at 20 BPM (3 s) plus 150 ms.
+
+### Monitoring, cue & MIDI architecture (P1.4, hardware-independent half)
+
+No CoreAudio HAL or CoreMIDI binding yet, and nothing here has been tested on an audio interface or MIDI device.
+
+- **Monitor Feedback Safety Latch** (`tonewood-kernel/src/monitor`): starts engaged; engaged whenever a Mic or Unknown input is record-armed. It is the last stage on every output not set to Headphones, reaches exact zero within 5 ms, and reopens after a 250 ms hold with a 20 ms fade. Mic and Unknown inputs are never software-monitored to those outputs.
+- **Limit: CueMix.** MOTU hardware direct monitoring is mixed inside the interface. **Software cannot mute it**; if CueMix sends a mic to the main outputs it will feed back regardless. The monitor status flags hardware-direct mode with a mic armed so the UI can warn.
+- **Headphone cue:** "More Me <-> More Band" attenuate-only tilt and a headphone-only Comfort Reverb that is never recorded. In hardware-direct mode the software cue omits the dry input.
+- **I/O aliases** (`aliases.rs`): versioned text file, replaced atomically. The MOTU UltraLite-mk3 Hybrid name template assumes a channel order that is **unverified on hardware**, so all its kinds and roles are Unknown until confirmed.
+- **MIDI** (`midi`): MIDI 1.0 byte-stream and UMP channel voice parsing, one lock-free ring per port, time-ordered merge with sample offsets; a port that overflows is reset (sustain off, all notes off).
 
 ---
 
