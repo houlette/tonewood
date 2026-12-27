@@ -46,6 +46,7 @@ name = "daw-cli"
 version = "0.1.0"
 dependencies = [
  "tonewood-dsp",
+ "tonewood-ffi",
  "tonewood-kernel",
  "tonewood-macos",
 ]

@@ -21,6 +21,7 @@ libc = "0.2"
 tonewood-dsp = { path = "crates/tonewood-dsp" }
 tonewood-kernel = { path = "crates/tonewood-kernel" }
 tonewood-macos = { path = "crates/tonewood-macos" }
+tonewood-ffi = { path = "crates/tonewood-ffi" }
 objc2-core-audio = { version = "0.3.2", default-features = false, features = ["std", "AudioHardware", "objc2-core-audio-types"] }
 objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
 objc2-core-midi = { version = "0.3.2", default-features = false, features = ["std", "MIDIServices", "MIDIMessages", "objc2", "objc2-core-foundation", "block2"] }

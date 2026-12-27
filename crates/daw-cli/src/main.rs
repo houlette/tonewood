@@ -2,6 +2,7 @@
 //! verification runner (`daw-cli verify`) sharing the exact Rust audio kernel
 //! used by the macOS Tonewood application.
 
+mod bridge_checks;
 mod graph_checks;
 mod hardware;
 mod monitor_checks;
@@ -356,10 +357,12 @@ fn run_verify(json: bool) -> bool {
     // 5-8. P1.2 dynamic DAG: PDC, sidechain PDC, 64f summing, parallel determinism
     // 9-15. P1.3 SSD streaming, BWF capture, metronome, Tap Tempo, memory budget
     // 16-20. P1.4 safety latch, cue tilt, unprinted reverb, CueMix mode, MIDI
+    // P2.1 peak meters and the app bridge on the simulated device
     for c in graph_checks::run_graph_checks()
         .into_iter()
         .chain(stream_checks::run_stream_checks())
         .chain(monitor_checks::run_monitor_checks())
+        .chain(bridge_checks::run_bridge_checks())
     {
         results.push(GateResult {
             name: c.name.to_string(),
