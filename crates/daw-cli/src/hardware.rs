@@ -771,6 +771,13 @@ fn record_cmd(args: &[String]) -> Result<(), String> {
     if inputs_were_silent(&status, &inputs) {
         println!("{PERMISSION_HINT}");
     }
+    if status.overloads > 0 {
+        println!(
+            "WARNING: the device reported {} overload(s) during this session; the take may \
+             contain a dropout. Listen to it before keeping it.",
+            status.overloads
+        );
+    }
     match fault {
         Some(fault) => Err(format!(
             "session stopped: {fault}. The take up to that point was saved"

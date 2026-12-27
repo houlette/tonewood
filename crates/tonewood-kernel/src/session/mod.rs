@@ -64,8 +64,6 @@ use probe::Tone;
 pub const MAX_SESSION_VOICES: usize = 128;
 const COMMANDS: usize = 64;
 const MIDI_QUEUE: usize = 4096;
-/// Overloads are only counted during this first stretch of a session.
-const OVERLOAD_WARMUP_MS: u64 = 500;
 
 #[derive(Debug, Clone)]
 pub struct SessionConfig {
@@ -395,9 +393,7 @@ pub fn build_session(
     let (midi_tx, midi_rx) = spsc_channel(MIDI_QUEUE);
     let (ping_tx, ping_rx) = sample_ring(config.ping_frames.max(PING_LEN));
     let shared = Arc::new(Shared::default());
-    let faults = Arc::new(FaultCell::new(
-        u64::from(rate.as_hz()) * OVERLOAD_WARMUP_MS / 1000,
-    ));
+    let faults = Arc::new(FaultCell::default());
 
     let controller = SessionController {
         monitor: monitor_ctl,
@@ -497,7 +493,7 @@ impl SessionAudio {
                 rest.fill(0.0);
             }
         }
-        self.faults.ran(frames);
+        self.faults.ran();
         self.publish();
     }
 

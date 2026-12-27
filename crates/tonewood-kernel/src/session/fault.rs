@@ -3,6 +3,9 @@
 //! A fault is final: the audio callback outputs silence from then on and the
 //! only way forward is to build a new session, which reads the device's channel
 //! counts and roles again.
+//!
+//! A processor overload is not a fault: it is one dropout, and stopping would
+//! end a take. Overloads are only counted.
 
 use std::fmt;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -16,8 +19,6 @@ pub enum Fault {
     BufferSizeChanged,
     StreamConfigChanged,
     FormatChanged,
-    /// The device reported a processor overload after the warm-up.
-    Overload,
     /// The computer slept.
     Slept,
     /// The operating system stopped IO.
@@ -27,13 +28,12 @@ pub enum Fault {
     CallbackPanicked,
 }
 
-const FAULTS: [Fault; 10] = [
+const FAULTS: [Fault; 9] = [
     Fault::DeviceRemoved,
     Fault::SampleRateChanged,
     Fault::BufferSizeChanged,
     Fault::StreamConfigChanged,
     Fault::FormatChanged,
-    Fault::Overload,
     Fault::Slept,
     Fault::IoStopped,
     Fault::Stalled,
@@ -48,7 +48,6 @@ impl fmt::Display for Fault {
             Fault::BufferSizeChanged => "the buffer size changed",
             Fault::StreamConfigChanged => "the channel layout changed",
             Fault::FormatChanged => "the sample format changed",
-            Fault::Overload => "the device reported an overload (dropout)",
             Fault::Slept => "the computer went to sleep",
             Fault::IoStopped => "the system stopped audio IO",
             Fault::Stalled => "the device stopped calling back",
@@ -63,22 +62,10 @@ impl fmt::Display for Fault {
 pub struct FaultCell {
     code: AtomicU32,
     overloads: AtomicU32,
-    frames_run: AtomicU64,
     callbacks: AtomicU64,
-    /// Frames of start-up during which overloads are only counted.
-    warmup_frames: u64,
 }
 
 impl FaultCell {
-    /// Overloads in the first `warmup_frames` are counted but don't stop the
-    /// session: devices commonly report one while starting.
-    pub fn new(warmup_frames: u64) -> Self {
-        Self {
-            warmup_frames,
-            ..Self::default()
-        }
-    }
-
     #[nonblocking]
     pub fn raise(&self, fault: Fault) {
         // Codes are positions in `FAULTS`, plus one.
@@ -97,19 +84,16 @@ impl FaultCell {
     #[nonblocking]
     pub fn overload(&self) {
         self.overloads.fetch_add(1, Ordering::Relaxed);
-        if self.frames_run.load(Ordering::Relaxed) >= self.warmup_frames {
-            self.raise(Fault::Overload);
-        }
     }
 
+    /// Overloads reported since the session was built.
     pub fn overloads(&self) -> u32 {
         self.overloads.load(Ordering::Relaxed)
     }
 
-    /// Records one callback of `frames`.
+    /// Records one callback.
     #[nonblocking]
-    pub(super) fn ran(&self, frames: usize) {
-        self.frames_run.fetch_add(frames as u64, Ordering::Relaxed);
+    pub(super) fn ran(&self) {
         self.callbacks.fetch_add(1, Ordering::Release);
     }
 
@@ -208,7 +192,7 @@ mod tests {
     #[test]
     fn codes_round_trip_and_the_first_fault_wins() {
         for fault in FAULTS {
-            let cell = FaultCell::new(0);
+            let cell = FaultCell::default();
             assert_eq!(cell.get(), None);
             cell.raise(fault);
             cell.raise(Fault::Stalled);
@@ -217,15 +201,13 @@ mod tests {
     }
 
     #[test]
-    fn overloads_stop_only_after_the_warm_up() {
-        let cell = FaultCell::new(100);
-        cell.overload();
-        cell.ran(64);
-        cell.overload();
+    fn overloads_are_counted_and_never_fault() {
+        let cell = FaultCell::default();
+        for _ in 0..3 {
+            cell.overload();
+            cell.ran();
+        }
         assert_eq!(cell.get(), None);
-        cell.ran(64);
-        cell.overload();
-        assert_eq!(cell.get(), Some(Fault::Overload));
         assert_eq!(cell.overloads(), 3);
     }
 

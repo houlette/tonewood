@@ -231,8 +231,36 @@ fn line_takes_need_no_mute_and_unknown_inputs_do() {
 }
 
 #[test]
+fn a_take_keeps_recording_through_an_overload() {
+    let mut rig = Rig::new(config(2, 4, &[1]));
+    rig.silence(16_000);
+    let path = temp_path("overload");
+    rig.ctl.arm(&path, &mono()).expect("arm");
+    rig.silence(64);
+    rig.ctl.punch_in().expect("punch");
+    let audio = vec![vec![0.25; 640], vec![0.25; 640]];
+    let mut out = vec![Vec::new(); 4];
+    rig.block(&audio, 0, 640, &mut out);
+    for count in 1..=2 {
+        rig.ctl.faults().overload();
+        rig.block(&audio, 0, 640, &mut out);
+        let status = rig.ctl.status();
+        assert_eq!(status.overloads, count);
+        assert_eq!(status.fault, None);
+        assert!(status.recording);
+    }
+    rig.ctl.punch_out().expect("punch out");
+    rig.silence(8);
+    assert!(rig.ctl.service_capture().expect("finalize").is_some());
+    let take = read_bwf_wav(&path).expect("read");
+    assert_eq!(take.channels[0].len(), 3 * 640);
+    assert!(take.channels[0].iter().all(|&s| s == 0.25));
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
 fn every_fault_silences_the_outputs_and_ends_the_take() {
-    for fault in [Fault::DeviceRemoved, Fault::Slept, Fault::Overload] {
+    for fault in [Fault::DeviceRemoved, Fault::Slept, Fault::IoStopped] {
         let mut rig = Rig::new(config(2, 4, &[1]));
         rig.ctl.set_monitored(1, true).expect("monitor");
         rig.silence(32_000);
@@ -246,7 +274,6 @@ fn every_fault_silences_the_outputs_and_ends_the_take() {
         assert!(out[0].iter().all(|&s| s == 0.25));
         match fault {
             Fault::Slept => rig.sleep_offset_ns += 3_000_000_000,
-            Fault::Overload => rig.ctl.faults().overload(),
             other => rig.ctl.faults().raise(other),
         }
         let mut out = vec![Vec::new(); 4];

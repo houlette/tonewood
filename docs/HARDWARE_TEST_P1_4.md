@@ -92,7 +92,8 @@ outputs, headphones, one 1/4" line cable, a microphone, and your MIDI gear.
 
    Speak or sing. You should hear yourself in the headphones only, and nothing
    from the speakers. The command prints the length, peak level and overload
-   count. Turn the speakers down, then listen with `afplay take.wav`.
+   count, with a warning if it is above 0 (the take keeps recording, but may
+   have a dropout). Turn the speakers down, then listen with `afplay take.wav`.
    (Proves: **IO** capture, **MON** software monitoring, **LATCH**, **RT** if
    there are no overloads or clicks.)
 

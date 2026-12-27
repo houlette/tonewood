@@ -101,7 +101,7 @@ Run `./scripts/verify-p1-4.sh` to execute formatting, Clippy (`-D warnings`), te
 
 The CoreAudio and CoreMIDI bindings are type-checked for Apple Silicon but **have not yet been run on an audio interface or MIDI device**; [`docs/HARDWARE_TEST_P1_4.md`](docs/HARDWARE_TEST_P1_4.md) is the checklist for that.
 
-- **Hardware session** (`tonewood-kernel/src/session`): one callback object runs capture, streamed voices, graph, click, MIDI and then the monitor engine, the only writer to device outputs. Punch-in is refused until the arm has been applied and, for a mic, the speakers are fully muted. Device removal, format or rate changes, overloads and sleep stop the session until it is reopened.
+- **Hardware session** (`tonewood-kernel/src/session`): one callback object runs capture, streamed voices, graph, click, MIDI and then the monitor engine, the only writer to device outputs. Punch-in is refused until the arm has been applied and, for a mic, the speakers are fully muted. Device removal, format or rate changes and sleep stop the session until it is reopened. Processor overloads are only counted, so a take keeps recording through one.
 - **macOS layer** (`tonewood-macos`): one duplex device by UID (no aggregate devices yet), float32 streams only, and hot-plugged multi-port MIDI input. Elsewhere it reports "unsupported".
 - **`daw-cli`** hardware commands (macOS): `devices`, `io-label`, `tone`, `latency`, `latch-test`, `record`, `midi-monitor`. Test signals ask first and never exceed -20 dBFS.
 - **Headphone limiter:** zero-latency, -1 dBFS sample peak, headphone mix only.

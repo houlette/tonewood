@@ -5,7 +5,7 @@ mod common;
 
 use common::{config, random_layout, settings, temp_path, Rng, Streams};
 use tonewood_dsp::{write_bwf_wav, SampleRate, WavBitDepth, WavSpec};
-use tonewood_kernel::session::{build_session, BlockTime};
+use tonewood_kernel::session::{build_session, BlockTime, Fault};
 use tonewood_kernel::{
     assert_zero_allocations, midi_input, open_stream, CountingAllocator, DiskStreamer, GraphSpec,
     NodeKind, StreamConfig,
@@ -57,7 +57,8 @@ fn the_session_callback_does_not_allocate() {
                 graph.add_node(NodeKind::MasterOutput);
                 ctl.publish_graph(&graph).expect("graph swap");
             }
-            500 => ctl.faults().overload(),
+            450 => ctl.faults().overload(),
+            500 => ctl.faults().raise(Fault::IoStopped),
             _ => {}
         }
         streamer.service_all();
@@ -79,9 +80,9 @@ fn the_session_callback_does_not_allocate() {
         });
         frames += n as u64;
     }
-    // The overload after warm-up stopped the session; faulted blocks were
-    // covered too.
-    assert!(ctl.status().fault.is_some());
+    // The fault stopped the session, so faulted blocks were covered too.
+    assert_eq!(ctl.status().fault, Some(Fault::IoStopped));
+    assert_eq!(ctl.status().overloads, 1);
     assert!(ctl.status().position > 0);
     let _ = std::fs::remove_file(clip);
     let _ = std::fs::remove_file(take);
