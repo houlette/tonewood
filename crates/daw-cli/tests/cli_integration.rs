@@ -120,3 +120,54 @@ fn daw_cli_render_is_deterministic_and_passthrough_nulls() {
         );
     }
 }
+
+#[test]
+fn daw_cli_verify_includes_p1_2_graph_gates() {
+    let bin = env!("CARGO_BIN_EXE_daw-cli");
+    let output = Command::new(bin)
+        .args(["verify", "--json"])
+        .output()
+        .expect("failed to execute daw-cli verify");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "stdout: {stdout}");
+    for name in [
+        "pdc_dirac_zero_drift",
+        "sidechain_pdc_alignment",
+        "summing_64f_1000_tracks",
+        "parallel_schedule_bit_identical",
+    ] {
+        let needle = format!("{{\"name\":\"{name}\",\"passed\":true");
+        assert!(stdout.contains(&needle), "missing/failed {name}: {stdout}");
+    }
+    assert!(stdout.contains("drift 0 spl"), "stdout: {stdout}");
+}
+
+#[test]
+fn daw_cli_graph_bench_reports_128_track_graph() {
+    let bin = env!("CARGO_BIN_EXE_daw-cli");
+    let output = Command::new(bin)
+        .args([
+            "graph-bench",
+            "--tracks",
+            "128",
+            "--workers",
+            "2",
+            "--buffer-size",
+            "128",
+            "--duration-secs",
+            "0.25",
+            "--json",
+        ])
+        .output()
+        .expect("failed to execute daw-cli graph-bench");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "stdout: {stdout}");
+    assert!(stdout.contains("\"tracks\":128"), "stdout: {stdout}");
+    assert!(stdout.contains("\"workers\":2"), "stdout: {stdout}");
+    // 128 faders + 32 look-ahead inserts + input + 8 groups + master
+    assert!(stdout.contains("\"nodes\":170"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("\"latency_samples\":97"),
+        "stdout: {stdout}"
+    );
+}

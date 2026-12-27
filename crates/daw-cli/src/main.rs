@@ -2,6 +2,8 @@
 //! verification runner (`daw-cli verify`) sharing the exact Rust audio kernel
 //! used by the macOS Tonewood application.
 
+mod graph_checks;
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -348,6 +350,16 @@ fn run_verify(json: bool) -> bool {
         },
     });
 
+    // 5-8. P1.2 dynamic DAG: PDC, sidechain PDC, 64f summing, parallel determinism
+    for c in graph_checks::run_graph_checks() {
+        results.push(GateResult {
+            name: c.name.to_string(),
+            passed: c.passed,
+            detail: c.detail,
+            residual_dbfs: c.residual_dbfs,
+        });
+    }
+
     let all_passed = results.iter().all(|r| r.passed);
     if json {
         let items: Vec<String> = results
@@ -381,7 +393,7 @@ fn run_verify(json: bool) -> bool {
                 .map(|v| format!("{} dBFS", format_dbfs(v)))
                 .unwrap_or_else(|| "n/a".to_string());
             println!(
-                "  [{status}] {:<28} residual={:<12} ({})",
+                "  [{status}] {:<32} residual={:<14} ({})",
                 r.name, res, r.detail
             );
         }
@@ -500,8 +512,80 @@ fn print_usage() {
            daw-cli render --output <PATH> [--input <PATH>] [--scene folk-chord|sine|impulse]\n\
                           [--sample-rate 48000] [--buffer-size 64] [--duration-secs 1.0]\n\
                           [--bit-depth 32f|24] [--blend 1.0] [--gain-db 0.0] [--time-ref 0] [--json]\n\
-           daw-cli verify [--json]"
+           daw-cli verify [--json]\n\
+           daw-cli graph-bench [--tracks 128] [--workers 0] [--buffer-size 128]\n\
+                               [--sample-rate 48000] [--duration-secs 2.0] [--json]"
     );
+}
+
+fn run_graph_bench_cmd(args: Vec<String>) -> Result<(), String> {
+    let mut tracks = 128_usize;
+    let mut workers = 0_usize;
+    let mut buffer_size = 128_usize;
+    let mut rate = SampleRate::Hz48000;
+    let mut seconds = 2.0_f64;
+    let mut json = false;
+    let mut iter = args.into_iter();
+    while let Some(flag) = iter.next() {
+        match flag.as_str() {
+            "--tracks" => {
+                tracks = next_arg(&mut iter, "--tracks")?
+                    .parse()
+                    .map_err(|_| "invalid integer for --tracks".to_string())?;
+                if tracks == 0 {
+                    return Err("--tracks must be >= 1".to_string());
+                }
+            }
+            "--workers" => {
+                workers = next_arg(&mut iter, "--workers")?
+                    .parse()
+                    .map_err(|_| "invalid integer for --workers".to_string())?;
+                if workers > 64 {
+                    return Err("--workers must be in 0..=64".to_string());
+                }
+            }
+            "--buffer-size" => {
+                buffer_size = next_arg(&mut iter, "--buffer-size")?
+                    .parse()
+                    .map_err(|_| "invalid integer for --buffer-size".to_string())?;
+                if buffer_size == 0 || buffer_size > 4096 {
+                    return Err("--buffer-size must be in 1..=4096".to_string());
+                }
+            }
+            "--sample-rate" => {
+                let hz: u32 = next_arg(&mut iter, "--sample-rate")?
+                    .parse()
+                    .map_err(|_| "invalid integer for --sample-rate".to_string())?;
+                rate = SampleRate::try_from_hz(hz).map_err(|e| e.to_string())?;
+            }
+            "--duration-secs" => {
+                seconds = next_arg(&mut iter, "--duration-secs")?
+                    .parse()
+                    .map_err(|_| "invalid float for --duration-secs".to_string())?;
+                if !(seconds > 0.0 && seconds <= 600.0) {
+                    return Err("--duration-secs must be in (0, 600]".to_string());
+                }
+            }
+            "--json" => json = true,
+            other => return Err(format!("unknown flag '{other}'")),
+        }
+    }
+    let s = graph_checks::run_graph_bench(tracks, workers, buffer_size, rate, seconds);
+    if json {
+        println!(
+            "{{\"tracks\":{},\"workers\":{},\"buffer_size\":{},\"sample_rate_hz\":{},\"nodes\":{},\"levels\":{},\"latency_samples\":{},\"seconds_rendered\":{:.3},\"wall_ms\":{:.3},\"dsp_load_percent\":{:.2},\"worker_nodes\":{},\"workgroup_joined\":{}}}",
+            s.tracks, s.workers, s.buffer_size, s.sample_rate_hz, s.nodes, s.levels,
+            s.latency_samples, s.seconds_rendered, s.wall_ms, s.dsp_load_percent,
+            s.worker_nodes, s.workgroup_joined
+        );
+    } else {
+        println!(
+            "Graph bench: {} tracks, {} nodes / {} levels, PDC latency {} spl\n  {} workers + audio thread, {} spl @ {} Hz: {:.1} ms for {:.2} s audio => DSP load {:.2}% (worker-executed nodes: {})",
+            s.tracks, s.nodes, s.levels, s.latency_samples, s.workers, s.buffer_size,
+            s.sample_rate_hz, s.wall_ms, s.seconds_rendered, s.dsp_load_percent, s.worker_nodes
+        );
+    }
+    Ok(())
 }
 
 fn main() -> ExitCode {
@@ -573,6 +657,14 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         }
+        "graph-bench" => match run_graph_bench_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                print_usage();
+                ExitCode::FAILURE
+            }
+        },
         "--help" | "-h" | "help" => {
             print_usage();
             ExitCode::SUCCESS

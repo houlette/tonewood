@@ -3,6 +3,7 @@
 //! verification utilities for Tonewood.
 
 pub mod buffer;
+pub mod delay;
 pub mod sample_rate;
 pub mod signal;
 pub mod smoothing;
@@ -10,6 +11,7 @@ pub mod verify;
 pub mod wav;
 
 pub use buffer::{MasterBusAccumulator64, PlanarAudioBuffer};
+pub use delay::DelayLine;
 pub use sample_rate::{InvalidSampleRateError, SampleRate};
 pub use signal::{write_dirac_impulse, FolkChordSynthesizer, SineGenerator};
 pub use smoothing::OnePoleSmoother;
