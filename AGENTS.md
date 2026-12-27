@@ -41,3 +41,10 @@ gh issue view <NUMBER> -R houlette/tonewood
 
 - Pick the next unblocked issue in the active Phase Milestone.
 - Create a dedicated branch `feat/issue-<NUMBER>-<slug>`, implement with tests passing every applicable gate (`gate:rtsan`, `gate:daw-cli`, `gate:ui-blueprint`), and open a PR referencing `Closes #<NUMBER>`.
+
+---
+
+## Model Selection for Claude Agents
+
+- **Sonnet:** routine coding and execution tasks.
+- **Haiku:** basic administrative work.
