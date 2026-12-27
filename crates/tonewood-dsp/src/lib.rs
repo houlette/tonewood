@@ -4,7 +4,9 @@
 
 pub mod buffer;
 pub mod click;
+pub mod cue;
 pub mod delay;
+pub mod reverb;
 pub mod sample_rate;
 pub mod signal;
 pub mod smoothing;
@@ -17,7 +19,9 @@ pub use click::{
     mix_click, ClickConfig, ClickGenerator, ClickRouting, TapTempo, MAX_BPM, MIN_BPM,
     TEMPO_HISTORY_CAPACITY,
 };
+pub use cue::tilt_gains;
 pub use delay::DelayLine;
+pub use reverb::ComfortReverb;
 pub use sample_rate::{InvalidSampleRateError, SampleRate};
 pub use signal::{write_dirac_impulse, FolkChordSynthesizer, SineGenerator};
 pub use smoothing::OnePoleSmoother;

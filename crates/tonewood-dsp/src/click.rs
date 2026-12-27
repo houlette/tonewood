@@ -7,11 +7,15 @@
 //! non-integer beat lengths over arbitrarily long sessions. Tempo changes are
 //! applied on the next beat boundary, preserving phase continuity.
 //!
+//! **Tempo intent.** [`ClickGenerator::set_bpm`] is a *live* change: it applies
+//! at the next beat, even if the transport jumps first (a loop point), and then
+//! at the first beat after the jump. [`ClickGenerator::set_song_bpm`] sets the
+//! tempo of the whole grid from origin 0 and clears the history; use it while
+//! stopped, or when loading a song.
+//!
 //! **Tempo history.** Each live change starts a new constant-tempo segment, so
 //! rewinding replays the same grid and bar accents, later changes included. A
-//! new live change after a rewind replaces the later segments. A change still
-//! pending when the transport *jumps* was made while stopped: it becomes the
-//! tempo of the whole grid from origin 0 and clears the history. The history
+//! new live change after a rewind replaces the later segments. The history
 //! holds [`TEMPO_HISTORY_CAPACITY`] segments; past that the oldest is
 //! forgotten, and positions before the oldest one kept are extrapolated from it
 //! (so only that early stretch replays differently).
@@ -162,7 +166,9 @@ impl ClickGenerator {
         self.last_onset.map(|s| (s, self.last_onset_accent))
     }
 
-    /// Requests a tempo change applied at the next beat boundary.
+    /// Live tempo change, applied at the next beat boundary. It stays pending
+    /// across a jump and applies at the next beat after it. Non-finite values
+    /// are ignored.
     #[nonblocking]
     pub fn set_bpm(&mut self, bpm: f64) {
         if bpm.is_finite() {
@@ -170,21 +176,33 @@ impl ClickGenerator {
         }
     }
 
-    /// Relocates the transport to `frame`, following the tempo history. If
-    /// this is a jump and a tempo change is pending, see the module docs.
+    /// Sets the song tempo: one grid from origin 0, discarding the tempo
+    /// history and any pending live change. Takes effect from the next
+    /// [`ClickGenerator::process`] call. Non-finite values are ignored.
+    #[nonblocking]
+    pub fn set_song_bpm(&mut self, bpm: f64) {
+        if !bpm.is_finite() {
+            return;
+        }
+        let bpm = bpm.clamp(MIN_BPM, MAX_BPM);
+        self.segments[0] = Segment {
+            origin: 0.0,
+            beat: 0,
+            spb: 60.0 * self.sr / bpm,
+        };
+        self.segments_len = 1;
+        self.segment = 0;
+        self.pending_bpm = None;
+        self.config.bpm = bpm;
+        // Relocate onto the new grid at the next block.
+        self.expected_frame = None;
+    }
+
+    /// Relocates the transport to `frame`, following the tempo history. A
+    /// pending live change stays pending.
     #[nonblocking]
     pub fn locate(&mut self, frame: u64) {
         self.remaining = 0;
-        if self.expected_frame != Some(frame) {
-            if let Some(bpm) = self.pending_bpm.take() {
-                self.segments[0] = Segment {
-                    origin: 0.0,
-                    beat: 0,
-                    spb: 60.0 * self.sr / bpm,
-                };
-                self.segments_len = 1;
-            }
-        }
         let target = frame as i64;
         self.segment = 0;
         while self.segment + 1 < self.segments_len

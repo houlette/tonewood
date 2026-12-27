@@ -73,13 +73,13 @@ fn live_change_after_rewind_replaces_later_segments() {
 }
 
 #[test]
-fn tempo_set_while_stopped_applies_to_the_whole_grid() {
+fn song_tempo_applies_to_the_whole_grid() {
     let mut g = ClickGenerator::new(ClickConfig::default());
     onsets(&mut g, 0, 64);
     g.set_bpm(140.0);
     onsets(&mut g, 64, 50_000);
-    // Stopped: change tempo, then start elsewhere.
-    g.set_bpm(100.0);
+    // Stopped: set the song tempo, then start elsewhere.
+    g.set_song_bpm(100.0);
     assert_eq!(onsets(&mut g, 230_400, 230_464), [(230_400, true)]);
     assert_eq!(
         samples(&onsets(&mut g, 0, 60_000)),
@@ -88,8 +88,38 @@ fn tempo_set_while_stopped_applies_to_the_whole_grid() {
     );
 
     let mut fresh = ClickGenerator::new(ClickConfig::default());
-    fresh.set_bpm(100.0);
+    fresh.set_song_bpm(100.0);
     assert_eq!(onsets(&mut fresh, 230_400, 230_464), [(230_400, true)]);
+}
+
+#[test]
+fn live_change_just_before_a_loop_jump_applies_after_it() {
+    let mut g = ClickGenerator::new(ClickConfig::default());
+    onsets(&mut g, 0, 40_000);
+    // Loop end at 40_000: the change is requested before the next beat.
+    g.set_bpm(60.0);
+    // Jump back into the middle of beat 0. Beat 1 keeps the old position and
+    // starts the new tempo; beat 0 keeps the old one.
+    assert_eq!(
+        samples(&onsets(&mut g, 12_000, 130_000)),
+        [24_000, 72_000, 120_000]
+    );
+    assert_eq!(
+        samples(&onsets(&mut g, 0, 80_000)),
+        [0, 24_000, 72_000],
+        "the earlier grid survives"
+    );
+}
+
+#[test]
+fn song_tempo_mid_playback_drops_a_pending_change() {
+    let mut g = ClickGenerator::new(ClickConfig::default());
+    onsets(&mut g, 0, 40_000);
+    g.set_bpm(300.0);
+    g.set_song_bpm(100.0);
+    g.set_song_bpm(f64::NAN);
+    assert_eq!(g.bpm(), 100.0);
+    assert_eq!(samples(&onsets(&mut g, 40_000, 90_000)), [57_600, 86_400]);
 }
 
 #[test]

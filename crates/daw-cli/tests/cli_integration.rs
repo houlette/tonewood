@@ -263,3 +263,48 @@ fn daw_cli_click_creates_the_output_folder() {
     assert!(path.is_file());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn daw_cli_verify_includes_monitor_and_midi_gates() {
+    let output = Command::new(env!("CARGO_BIN_EXE_daw-cli"))
+        .args(["verify", "--json"])
+        .output()
+        .expect("failed to execute daw-cli verify");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for gate in [
+        "monitor_safety_latch",
+        "headphone_cue_tilt",
+        "comfort_reverb_not_printed",
+        "hardware_direct_monitoring",
+        "midi_timing_merge",
+    ] {
+        assert!(
+            stdout.contains(&format!("\"name\":\"{gate}\",\"passed\":true")),
+            "{gate}: {stdout}"
+        );
+    }
+}
+
+#[test]
+fn daw_cli_monitor_renders_latched_mains_and_cue() {
+    let mains = tmp_path("mains");
+    let cue = tmp_path("cue");
+    let output = Command::new(env!("CARGO_BIN_EXE_daw-cli"))
+        .args(["monitor", "--mains"])
+        .arg(&mains)
+        .arg("--cue")
+        .arg(&cue)
+        .args(["--duration-secs", "1.0", "--arm-secs", "0.5"])
+        .output()
+        .expect("failed to execute daw-cli monitor");
+    assert!(output.status.success(), "{output:?}");
+    let m = read_bwf_wav(&mains).expect("mains");
+    let c = read_bwf_wav(&cue).expect("cue");
+    let _ = std::fs::remove_file(&mains);
+    let _ = std::fs::remove_file(&cue);
+    // Armed at 0.5 s: mains exactly silent from 5 ms later, cue still playing.
+    let closed = 24_000 + 240;
+    assert!(m.channels[0][..24_000].iter().any(|&s| s != 0.0));
+    assert!(m.channels[0][closed..].iter().all(|&s| s == 0.0));
+    assert!(c.channels[0][closed..].iter().any(|&s| s != 0.0));
+}
