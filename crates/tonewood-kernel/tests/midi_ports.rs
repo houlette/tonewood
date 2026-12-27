@@ -9,6 +9,7 @@ use tonewood_kernel::{
 fn source(id: i32) -> SourceInfo {
     SourceInfo {
         id,
+        endpoint: id.unsigned_abs(),
         name: format!("source {id}"),
     }
 }
@@ -150,4 +151,60 @@ fn a_vanished_port_is_reset_and_its_queue_discarded() {
     assert_eq!(events.len(), 32);
     assert!(events.iter().all(|e| e.reset && e.port == PortId(1)));
     assert!(merger.collect(anchor, 128, 64).is_empty());
+}
+
+#[test]
+fn a_failed_connect_is_not_reported_and_is_retried_on_its_port() {
+    let mut ports = PortRegistry::new(2);
+    let present = [source(1), source(2)];
+    let done = ports.sync(&present, |a| *a != connect(0, 1));
+    assert_eq!(done, [connect(1, 2)]);
+    assert_eq!(ports.connected(), [(PortId(1), source(2))]);
+    assert_eq!(ports.sync(&present, |_| false), []);
+    assert_eq!(ports.sync(&present, |_| true), [connect(0, 1)]);
+    assert_eq!(ports.sync(&present, |_| panic!("nothing to do")), []);
+
+    // One that goes before it ever connected needs no disconnect.
+    let mut ports = PortRegistry::new(1);
+    ports.sync(&[source(1)], |_| false);
+    assert_eq!(ports.sync(&[], |_| true), []);
+}
+
+#[test]
+fn a_returning_source_keeps_its_slot_from_a_newcomer() {
+    let mut ports = PortRegistry::new(1);
+    ports.sync(&[source(1)], |_| false);
+    assert_eq!(
+        ports.sync(&[source(2), source(1)], |_| true),
+        [connect(0, 1)]
+    );
+}
+
+#[test]
+fn a_changed_endpoint_reconnects_on_the_same_port() {
+    let mut ports = PortRegistry::new(3);
+    ports.reconcile(&[source(1), source(2)]);
+    let moved = SourceInfo {
+        endpoint: 99,
+        ..source(2)
+    };
+    let reconnect = PortAction::Connect {
+        port: PortId(1),
+        source: moved.clone(),
+    };
+    let present = [source(1), moved];
+    assert_eq!(
+        ports.reconcile(&present),
+        [disconnect(1, 2), reconnect.clone()]
+    );
+    assert!(ports.reconcile(&present).is_empty());
+
+    // If the reconnect fails the disconnect still stands.
+    let mut ports = PortRegistry::new(3);
+    ports.reconcile(&[source(1), source(2)]);
+    assert_eq!(
+        ports.sync(&present, |a| *a != reconnect),
+        [disconnect(1, 2)]
+    );
+    assert_eq!(ports.sync(&present, |_| true), [reconnect]);
 }

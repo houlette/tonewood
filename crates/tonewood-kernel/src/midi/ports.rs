@@ -74,6 +74,9 @@ pub type SourceId = i32;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceInfo {
     pub id: SourceId,
+    /// The system's handle (`MIDIEndpointRef`). A source that is replugged
+    /// keeps its `id` but can get a new one.
+    pub endpoint: u32,
     pub name: String,
 }
 
@@ -126,18 +129,57 @@ impl PortRegistry {
             .collect()
     }
 
+    /// Brings the ports in line with `present`, calling `perform` for each
+    /// action, and returns the actions that took effect. A connection that
+    /// `perform` reports as failed is left out and tried again next time, on
+    /// the same port. Disconnections cannot fail.
+    pub fn sync(
+        &mut self,
+        present: &[SourceInfo],
+        mut perform: impl FnMut(&PortAction) -> bool,
+    ) -> Vec<PortAction> {
+        let mut actions = self.reconcile(present);
+        actions.retain(|action| {
+            let done = perform(action);
+            match action {
+                PortAction::Connect { port, .. } => {
+                    if !done {
+                        self.connect_failed(*port);
+                    }
+                    done
+                }
+                PortAction::Disconnect { .. } => true,
+            }
+        });
+        actions
+    }
+
+    /// Marks `port` disconnected again, keeping its source.
+    fn connect_failed(&mut self, port: PortId) {
+        if let Some(Some(slot)) = self.slots.get_mut(usize::from(port.0)) {
+            slot.connected = false;
+            self.departures += 1;
+            slot.left = self.departures;
+        }
+    }
+
     /// Compares `present` with what is connected. Disconnections come first.
-    /// Sources that find no free slot are left out.
+    /// A connected source whose endpoint changed is disconnected and connected
+    /// again on its port. Sources that find no free slot are left out.
     pub fn reconcile(&mut self, present: &[SourceInfo]) -> Vec<PortAction> {
         let mut actions = Vec::new();
         for (i, slot) in (0_u8..).zip(self.slots.iter_mut()) {
             let Some(slot) = slot.as_mut().filter(|s| s.connected) else {
                 continue;
             };
-            if !present.iter().any(|p| p.id == slot.source.id) {
+            let now = present.iter().find(|p| p.id == slot.source.id);
+            if now.map_or(true, |p| p.endpoint != slot.source.endpoint) {
                 slot.connected = false;
-                self.departures += 1;
-                slot.left = self.departures;
+                // A source that only moved is not gone.
+                if now.is_none() {
+                    self.departures += 1;
+                    slot.left = self.departures;
+                }
                 actions.push(PortAction::Disconnect {
                     port: PortId(i),
                     source: slot.source.clone(),
@@ -157,7 +199,7 @@ impl PortRegistry {
                     }
                     i
                 }
-                None => match self.free_slot() {
+                None => match self.free_slot(present) {
                     Some(i) => i,
                     None => continue,
                 },
@@ -175,14 +217,19 @@ impl PortRegistry {
         actions
     }
 
-    fn free_slot(&self) -> Option<usize> {
+    /// An unused slot, or that of the absent source gone longest.
+    fn free_slot(&self, present: &[SourceInfo]) -> Option<usize> {
         if let Some(i) = self.slots.iter().position(Option::is_none) {
             return Some(i);
         }
         self.slots
             .iter()
             .enumerate()
-            .filter_map(|(i, s)| s.as_ref().filter(|s| !s.connected).map(|s| (s.left, i)))
+            .filter_map(|(i, s)| {
+                let s = s.as_ref().filter(|s| !s.connected)?;
+                let back = present.iter().any(|p| p.id == s.source.id);
+                (!back).then_some((s.left, i))
+            })
             .min()
             .map(|(_, i)| i)
     }

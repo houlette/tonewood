@@ -50,8 +50,8 @@ fn string(object: MIDIObjectRef, property: &CFString) -> Option<String> {
     Some(unsafe { CFRetained::from_raw(value) }.to_string())
 }
 
-/// Sources that are online, with their endpoints.
-fn sources() -> Vec<(MIDIEndpointRef, SourceInfo)> {
+/// Sources that are online.
+fn sources() -> Vec<SourceInfo> {
     // SAFETY: no preconditions.
     let count = unsafe { MIDIGetNumberOfSources() };
     (0..count)
@@ -69,17 +69,17 @@ fn sources() -> Vec<(MIDIEndpointRef, SourceInfo)> {
             if endpoint == 0 || integer(endpoint, offline) == Some(1) {
                 return None;
             }
-            let info = SourceInfo {
+            Some(SourceInfo {
                 id: integer(endpoint, unique_id)?,
+                endpoint,
                 name: string(endpoint, name).unwrap_or_else(|| format!("source {index}")),
-            };
-            Some((endpoint, info))
+            })
         })
         .collect()
 }
 
 pub fn midi_sources() -> Result<Vec<SourceInfo>> {
-    Ok(sources().into_iter().map(|(_, info)| info).collect())
+    Ok(sources())
 }
 
 /// Runs on CoreMIDI's receive thread: no allocation, locks or logging.
@@ -135,6 +135,27 @@ impl Slot {
         self._block = Some(block);
         Ok(())
     }
+
+    /// Whether the port now receives from `endpoint`.
+    fn connect(&mut self, client: MIDIClientRef, endpoint: MIDIEndpointRef) -> bool {
+        if self.create_port(client).is_err() {
+            return false;
+        }
+        // SAFETY: a null refcon is allowed.
+        let status = unsafe { MIDIPortConnectSource(self.port, endpoint, std::ptr::null_mut()) };
+        if status == 0 {
+            self.endpoint = endpoint;
+        }
+        status == 0
+    }
+
+    fn disconnect(&mut self) {
+        // Fails harmlessly if the endpoint has already gone.
+        // SAFETY: our port.
+        unsafe { MIDIPortDisconnectSource(self.port, self.endpoint) };
+        // No stuck notes from a device that vanished mid-note.
+        self.reset.request_reset();
+    }
 }
 
 fn run(
@@ -145,39 +166,18 @@ fn run(
 ) {
     let mut registry = PortRegistry::new(slots.len());
     while !stop.load(Ordering::Acquire) {
-        let present = sources();
-        let infos: Vec<SourceInfo> = present.iter().map(|(_, info)| info.clone()).collect();
-        for action in registry.reconcile(&infos) {
-            match &action {
-                PortAction::Connect { port, source } => {
-                    let Some(slot) = slots.get_mut(usize::from(port.0)) else {
-                        continue;
-                    };
-                    let Some(&(endpoint, _)) = present.iter().find(|(_, i)| i.id == source.id)
-                    else {
-                        continue;
-                    };
-                    if slot.create_port(client).is_err() {
-                        continue;
-                    }
-                    // SAFETY: a null refcon is allowed.
-                    let status =
-                        unsafe { MIDIPortConnectSource(slot.port, endpoint, std::ptr::null_mut()) };
-                    if status == 0 {
-                        slot.endpoint = endpoint;
-                    }
+        let done = registry.sync(&sources(), |action| match action {
+            PortAction::Connect { port, source } => slots
+                .get_mut(usize::from(port.0))
+                .is_some_and(|slot| slot.connect(client, source.endpoint)),
+            PortAction::Disconnect { port, .. } => {
+                if let Some(slot) = slots.get_mut(usize::from(port.0)) {
+                    slot.disconnect();
                 }
-                PortAction::Disconnect { port, .. } => {
-                    let Some(slot) = slots.get_mut(usize::from(port.0)) else {
-                        continue;
-                    };
-                    // Fails harmlessly if the endpoint has already gone.
-                    // SAFETY: our port.
-                    unsafe { MIDIPortDisconnectSource(slot.port, slot.endpoint) };
-                    // No stuck notes from a device that vanished mid-note.
-                    slot.reset.request_reset();
-                }
+                true
             }
+        });
+        for action in done {
             let _ = changes.send(action);
         }
         // CoreMIDI updates its view of the sources through this run loop.
