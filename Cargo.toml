@@ -4,6 +4,7 @@ members = [
     "crates/tonewood-dsp",
     "crates/tonewood-kernel",
     "crates/tonewood-ffi",
+    "crates/tonewood-macos",
     "crates/daw-cli",
 ]
 
@@ -19,6 +20,12 @@ rtsan-standalone = "0.3.0"
 libc = "0.2"
 tonewood-dsp = { path = "crates/tonewood-dsp" }
 tonewood-kernel = { path = "crates/tonewood-kernel" }
+tonewood-macos = { path = "crates/tonewood-macos" }
+objc2-core-audio = { version = "0.3.2", default-features = false, features = ["std", "AudioHardware", "objc2-core-audio-types"] }
+objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
+objc2-core-midi = { version = "0.3.2", default-features = false, features = ["std", "MIDIServices", "MIDIMessages", "objc2", "objc2-core-foundation", "block2"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFString", "CFRunLoop", "CFDate"] }
+block2 = "0.6"
 
 # Keeps debug assertions and overflow checks; the DSP-heavy tests are an order
 # of magnitude faster, under RTSan too.

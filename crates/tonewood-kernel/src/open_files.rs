@@ -22,9 +22,9 @@ pub fn raise_open_file_limit() -> io::Result<u64> {
     if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    let soft = limit.rlim_cur as u64;
+    let soft = limit.rlim_cur;
     let mut failure = None;
-    for target in candidates(soft, limit.rlim_max as u64, per_process_maximum()) {
+    for target in candidates(soft, limit.rlim_max, per_process_maximum()) {
         limit.rlim_cur = target as libc::rlim_t;
         // SAFETY: `limit` is a valid limit no higher than the hard one.
         if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) } == 0 {

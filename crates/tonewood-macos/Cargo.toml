@@ -1,0 +1,20 @@
+[package]
+name = "tonewood-macos"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "CoreAudio HAL and CoreMIDI bindings for Tonewood; other platforms report Unsupported"
+
+[dependencies]
+rtsan-standalone = { workspace = true }
+tonewood-dsp = { workspace = true }
+tonewood-kernel = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-audio = { workspace = true }
+objc2-core-audio-types = { workspace = true }
+objc2-core-midi = { workspace = true }
+objc2-core-foundation = { workspace = true }
+block2 = { workspace = true }
