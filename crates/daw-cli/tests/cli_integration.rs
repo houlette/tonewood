@@ -171,3 +171,95 @@ fn daw_cli_graph_bench_reports_128_track_graph() {
         "stdout: {stdout}"
     );
 }
+
+#[test]
+fn daw_cli_verify_includes_p1_3_streaming_gates() {
+    let bin = env!("CARGO_BIN_EXE_daw-cli");
+    let output = Command::new(bin)
+        .args(["verify", "--json"])
+        .output()
+        .expect("failed to execute daw-cli verify");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "stdout: {stdout}");
+    for name in [
+        "stream_null_f32_pcm24",
+        "stream_underrun_telemetry",
+        "stream_restart_glitch_free",
+        "bwf_capture_time_reference",
+        "click_sample_accurate",
+        "tap_tempo",
+        "memory_budget_128_streams",
+    ] {
+        let needle = format!("{{\"name\":\"{name}\",\"passed\":true");
+        assert!(stdout.contains(&needle), "missing/failed {name}: {stdout}");
+    }
+}
+
+#[test]
+fn daw_cli_click_renders_sample_accurate_grid() {
+    let bin = env!("CARGO_BIN_EXE_daw-cli");
+    let path = tmp_path("click");
+    let output = Command::new(bin)
+        .args([
+            "click",
+            "--output",
+            path.to_str().expect("utf8 path"),
+            "--bpm",
+            "120",
+            "--duration-secs",
+            "2.0",
+            "--json",
+        ])
+        .output()
+        .expect("failed to execute daw-cli click");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "stdout: {stdout}");
+    assert!(stdout.contains("\"onsets\":4"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("\"first_onsets\":[0,24000,48000,72000]"),
+        "stdout: {stdout}"
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn daw_cli_stream_bench_reports_memory_and_underruns() {
+    let bin = env!("CARGO_BIN_EXE_daw-cli");
+    let output = Command::new(bin)
+        .args([
+            "stream-bench",
+            "--streams",
+            "16",
+            "--duration-secs",
+            "0.5",
+            "--json",
+        ])
+        .output()
+        .expect("failed to execute daw-cli stream-bench");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "stdout: {stdout}");
+    assert!(stdout.contains("\"streams\":16"), "stdout: {stdout}");
+    assert!(stdout.contains("\"resident_bytes\":"), "stdout: {stdout}");
+    assert!(stdout.contains("\"underrun_frames\":"), "stdout: {stdout}");
+}
+
+#[test]
+fn daw_cli_click_creates_the_output_folder() {
+    let bin = env!("CARGO_BIN_EXE_daw-cli");
+    let dir = tmp_path("click_dir");
+    let path = dir.join("nested").join("click.wav");
+    let output = Command::new(bin)
+        .args([
+            "click",
+            "--output",
+            path.to_str().expect("utf8 path"),
+            "--duration-secs",
+            "0.1",
+        ])
+        .output()
+        .expect("failed to execute daw-cli click");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stderr: {stderr}");
+    assert!(path.is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -3,6 +3,7 @@
 //! used by the macOS Tonewood application.
 
 mod graph_checks;
+mod stream_checks;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -10,12 +11,12 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use tonewood_dsp::{
     compute_null_report, compute_peak_dbfs, compute_rms_dbfs, read_bwf_wav, write_bwf_wav,
-    write_dirac_impulse, FolkChordSynthesizer, SampleRate, SineGenerator, WavBitDepth, WavSpec,
-    DEFAULT_NULL_GATE_DBFS,
+    write_dirac_impulse, ClickConfig, FolkChordSynthesizer, SampleRate, SineGenerator, WavBitDepth,
+    WavSpec, DEFAULT_NULL_GATE_DBFS, MAX_BPM, MIN_BPM,
 };
 use tonewood_kernel::{
     build_engine, EngineCommand, EngineConfig, PARAM_MASTER_GAIN, PARAM_PARALLEL_BLEND,
-    PARAM_TRACK_GAIN,
+    PARAM_TRACK_GAIN, STREAMING_MEMORY_BUDGET_BYTES,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -351,7 +352,11 @@ fn run_verify(json: bool) -> bool {
     });
 
     // 5-8. P1.2 dynamic DAG: PDC, sidechain PDC, 64f summing, parallel determinism
-    for c in graph_checks::run_graph_checks() {
+    // 9-15. P1.3 SSD streaming, BWF capture, metronome, Tap Tempo, memory budget
+    for c in graph_checks::run_graph_checks()
+        .into_iter()
+        .chain(stream_checks::run_stream_checks())
+    {
         results.push(GateResult {
             name: c.name.to_string(),
             passed: c.passed,
@@ -514,7 +519,11 @@ fn print_usage() {
                           [--bit-depth 32f|24] [--blend 1.0] [--gain-db 0.0] [--time-ref 0] [--json]\n\
            daw-cli verify [--json]\n\
            daw-cli graph-bench [--tracks 128] [--workers 0] [--buffer-size 128]\n\
-                               [--sample-rate 48000] [--duration-secs 2.0] [--json]"
+                               [--sample-rate 48000] [--duration-secs 2.0] [--json]\n\
+           daw-cli click --output <PATH> [--bpm 120] [--beats-per-bar 4] [--sample-rate 48000]\n\
+                         [--duration-secs 8.0] [--bit-depth 32f|24] [--json]\n\
+           daw-cli stream-bench [--streams 128] [--buffer-size 128] [--sample-rate 48000]\n\
+                                [--duration-secs 3.0] [--json]"
     );
 }
 
@@ -583,6 +592,155 @@ fn run_graph_bench_cmd(args: Vec<String>) -> Result<(), String> {
             "Graph bench: {} tracks, {} nodes / {} levels, PDC latency {} spl\n  {} workers + audio thread, {} spl @ {} Hz: {:.1} ms for {:.2} s audio => DSP load {:.2}% (worker-executed nodes: {})",
             s.tracks, s.nodes, s.levels, s.latency_samples, s.workers, s.buffer_size,
             s.sample_rate_hz, s.wall_ms, s.seconds_rendered, s.dsp_load_percent, s.worker_nodes
+        );
+    }
+    Ok(())
+}
+
+fn parse_rate(iter: &mut impl Iterator<Item = String>) -> Result<SampleRate, String> {
+    let hz: u32 = next_arg(iter, "--sample-rate")?
+        .parse()
+        .map_err(|_| "invalid integer for --sample-rate".to_string())?;
+    SampleRate::try_from_hz(hz).map_err(|e| e.to_string())
+}
+
+fn parse_seconds(iter: &mut impl Iterator<Item = String>) -> Result<f64, String> {
+    let s: f64 = next_arg(iter, "--duration-secs")?
+        .parse()
+        .map_err(|_| "invalid float for --duration-secs".to_string())?;
+    if !(s > 0.0 && s <= 600.0) {
+        return Err("--duration-secs must be in (0, 600]".to_string());
+    }
+    Ok(s)
+}
+
+/// Renders the sample-accurate metronome (headphone cue bus) to a stereo BWF.
+fn run_click_cmd(args: Vec<String>) -> Result<(), String> {
+    let mut output: Option<PathBuf> = None;
+    let mut bpm = 120.0_f64;
+    let mut beats_per_bar = 4_u32;
+    let mut rate = SampleRate::Hz48000;
+    let mut seconds = 8.0_f64;
+    let mut bit_depth = WavBitDepth::Float32;
+    let mut json = false;
+    let mut iter = args.into_iter();
+    while let Some(flag) = iter.next() {
+        match flag.as_str() {
+            "--output" | "-o" => output = Some(PathBuf::from(next_arg(&mut iter, "--output")?)),
+            "--bpm" => {
+                bpm = next_arg(&mut iter, "--bpm")?
+                    .parse()
+                    .map_err(|_| "invalid float for --bpm".to_string())?;
+                if !(MIN_BPM..=MAX_BPM).contains(&bpm) {
+                    return Err(format!("--bpm must be in [{MIN_BPM}, {MAX_BPM}]"));
+                }
+            }
+            "--beats-per-bar" => {
+                beats_per_bar = next_arg(&mut iter, "--beats-per-bar")?
+                    .parse()
+                    .map_err(|_| "invalid integer for --beats-per-bar".to_string())?;
+                if beats_per_bar == 0 || beats_per_bar > 32 {
+                    return Err("--beats-per-bar must be in 1..=32".to_string());
+                }
+            }
+            "--sample-rate" => rate = parse_rate(&mut iter)?,
+            "--duration-secs" => seconds = parse_seconds(&mut iter)?,
+            "--bit-depth" => {
+                bit_depth = match next_arg(&mut iter, "--bit-depth")?.as_str() {
+                    "32f" => WavBitDepth::Float32,
+                    "24" => WavBitDepth::Pcm24,
+                    other => return Err(format!("invalid --bit-depth '{other}' (32f|24)")),
+                };
+            }
+            "--json" => json = true,
+            other => return Err(format!("unknown flag '{other}'")),
+        }
+    }
+    let output = output.ok_or_else(|| "missing required --output <PATH>".to_string())?;
+    let frames = (seconds * rate.as_f64()).round() as usize;
+    let cfg = ClickConfig {
+        sample_rate: rate,
+        bpm,
+        beats_per_bar,
+        ..ClickConfig::default()
+    };
+    let (onsets, audio) = stream_checks::render_click(cfg, frames, 64);
+    let spec = WavSpec::new(rate, 2, bit_depth);
+    if let Some(parent) = output.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create output directory: {e}"))?;
+        }
+    }
+    write_bwf_wav(&output, &spec, &[&audio, &audio]).map_err(|e| e.to_string())?;
+    let first: Vec<String> = onsets.iter().take(4).map(|o| o.to_string()).collect();
+    if json {
+        println!(
+            "{{\"output\":\"{}\",\"bpm\":{bpm},\"beats_per_bar\":{beats_per_bar},\"sample_rate_hz\":{},\"frames\":{frames},\"onsets\":{},\"first_onsets\":[{}],\"samples_per_beat\":{:.6}}}",
+            json_escape(&output.to_string_lossy()),
+            rate.as_hz(),
+            onsets.len(),
+            first.join(","),
+            60.0 * rate.as_f64() / bpm
+        );
+    } else {
+        println!(
+            "Rendered click {} ({bpm} BPM, {beats_per_bar}/bar, {} Hz, {frames} frames): {} onsets, first at [{}]",
+            output.display(),
+            rate.as_hz(),
+            onsets.len(),
+            first.join(", ")
+        );
+    }
+    Ok(())
+}
+
+fn run_stream_bench_cmd(args: Vec<String>) -> Result<(), String> {
+    let mut streams = 128_usize;
+    let mut buffer_size = 128_usize;
+    let mut rate = SampleRate::Hz48000;
+    let mut seconds = 3.0_f64;
+    let mut json = false;
+    let mut iter = args.into_iter();
+    while let Some(flag) = iter.next() {
+        match flag.as_str() {
+            "--streams" => {
+                streams = next_arg(&mut iter, "--streams")?
+                    .parse()
+                    .map_err(|_| "invalid integer for --streams".to_string())?;
+                if streams == 0 || streams > 1024 {
+                    return Err("--streams must be in 1..=1024".to_string());
+                }
+            }
+            "--buffer-size" => {
+                buffer_size = next_arg(&mut iter, "--buffer-size")?
+                    .parse()
+                    .map_err(|_| "invalid integer for --buffer-size".to_string())?;
+                if buffer_size == 0 || buffer_size > 4096 {
+                    return Err("--buffer-size must be in 1..=4096".to_string());
+                }
+            }
+            "--sample-rate" => rate = parse_rate(&mut iter)?,
+            "--duration-secs" => seconds = parse_seconds(&mut iter)?,
+            "--json" => json = true,
+            other => return Err(format!("unknown flag '{other}'")),
+        }
+    }
+    let s = stream_checks::run_stream_bench(streams, buffer_size, rate, seconds)?;
+    let mib = s.resident_bytes as f64 / (1024.0 * 1024.0);
+    if json {
+        println!(
+            "{{\"streams\":{},\"buffer_size\":{},\"sample_rate_hz\":{},\"seconds_rendered\":{:.3},\"resident_bytes\":{},\"resident_mib\":{mib:.2},\"budget_bytes\":{STREAMING_MEMORY_BUDGET_BYTES},\"underrun_frames\":{},\"underrun_events\":{},\"disk_frames_read\":{},\"avg_block_us\":{:.2},\"max_block_us\":{:.2},\"dsp_load_percent\":{:.2}}}",
+            s.streams, s.buffer_size, s.sample_rate_hz, s.seconds_rendered, s.resident_bytes,
+            s.underrun_frames, s.underrun_events, s.disk_frames_read, s.avg_block_us,
+            s.max_block_us, s.dsp_load_percent
+        );
+    } else {
+        println!(
+            "Stream bench: {} stereo SSD streams, {} spl @ {} Hz for {:.2} s (real-time paced)\n  resident {mib:.1} MiB (budget 1536 MiB) | underruns {} frames / {} events | disk read {} frames\n  render avg {:.1} us, max {:.1} us per block => DSP load {:.2}%",
+            s.streams, s.buffer_size, s.sample_rate_hz, s.seconds_rendered, s.underrun_frames,
+            s.underrun_events, s.disk_frames_read, s.avg_block_us, s.max_block_us,
+            s.dsp_load_percent
         );
     }
     Ok(())
@@ -658,6 +816,22 @@ fn main() -> ExitCode {
             }
         }
         "graph-bench" => match run_graph_bench_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                print_usage();
+                ExitCode::FAILURE
+            }
+        },
+        "click" => match run_click_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                print_usage();
+                ExitCode::FAILURE
+            }
+        },
+        "stream-bench" => match run_stream_bench_cmd(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");

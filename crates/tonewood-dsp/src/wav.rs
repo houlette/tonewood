@@ -229,6 +229,8 @@ pub fn read_bwf_wav(path: impl AsRef<Path>) -> Result<DecodedWav, WavError> {
         return Err(WavError::InvalidHeader("missing RIFF/WAVE magic"));
     }
 
+    let riff_end = 8 + u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+
     let mut offset = 12;
     let mut fmt_tag: Option<u16> = None;
     let mut channels: Option<u16> = None;
@@ -240,6 +242,11 @@ pub fn read_bwf_wav(path: impl AsRef<Path>) -> Result<DecodedWav, WavError> {
     let mut originator = String::new();
 
     while offset + 8 <= bytes.len() {
+        // Bytes past the RIFF end (audio a recording has not claimed yet) are
+        // not chunks.
+        if offset >= riff_end && fmt_tag.is_some() && data_slice.is_some() {
+            break;
+        }
         let chunk_id = &bytes[offset..offset + 4];
         let chunk_size = u32::from_le_bytes([
             bytes[offset + 4],

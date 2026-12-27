@@ -35,3 +35,5 @@ jobs:
         run: |
           cargo run --locked --release -p daw-cli -- graph-bench --tracks 128 --workers 0 --buffer-size 128
           cargo run --locked --release -p daw-cli -- graph-bench --tracks 128 --workers 2 --buffer-size 128
+      - name: Benchmark 128 SSD streams (informational)
+        run: cargo run --locked --release -p daw-cli -- stream-bench --streams 128 --buffer-size 128 --duration-secs 2.0
