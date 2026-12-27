@@ -186,8 +186,9 @@ struct Open {
     /// The audio thread was seen recording this take.
     recording_seen: bool,
     punch: Option<Punch>,
-    /// Frames and start of the last finished take.
-    finished: [u64; 2],
+    /// Frames and start of the last finished take; `None` if writing it
+    /// failed.
+    finished: Option<[u64; 2]>,
     clock: TransportClock,
     aliases_pending: bool,
     midi_events: u64,
@@ -498,7 +499,7 @@ impl Control {
             take_path: None,
             recording_seen: false,
             punch: None,
-            finished: [0; 2],
+            finished: None,
             clock: TransportClock::default(),
             aliases_pending: false,
             midi_events: 0,
@@ -587,7 +588,8 @@ impl Control {
         let Some(open) = self.open.as_mut() else {
             return not_open();
         };
-        if path.exists() {
+        // Also a link to nowhere, which creating the file would follow.
+        if path.symlink_metadata().is_ok() {
             return refused(
                 TONEWOOD_CODE_FILE_EXISTS,
                 format!("{} already exists", path.display()),
@@ -692,11 +694,16 @@ impl Control {
                 Err(e) => return record_error(&e),
             }
         }
-        if sent && !self.wait(PUNCH_WAIT, |c| c.take_path().is_none()) {
+        if !sent {
+            return ok();
+        }
+        if !self.wait(PUNCH_WAIT, |c| c.take_path().is_none()) {
             return refused(TONEWOOD_CODE_TIMEOUT, "the take is not finalized yet");
         }
-        let values = self.open.as_ref().map_or([0; 2], |o| o.finished);
-        Outcome { values, ..ok() }
+        match self.open.as_ref().and_then(|o| o.finished) {
+            Some(values) => Outcome { values, ..ok() },
+            None => refused(TONEWOOD_CODE_FILE_ERROR, "writing the take failed"),
+        }
     }
 
     fn disarm(&mut self) -> Outcome {
@@ -743,10 +750,11 @@ impl Control {
         match open.device.controller().service_capture() {
             Ok(None) => {}
             Ok(Some(layout)) => {
-                open.finished = [layout.frames, layout.spec.time_reference];
+                let values = [layout.frames, layout.spec.time_reference];
+                open.finished = Some(values);
                 open.take_path = None;
                 let outcome = Outcome {
-                    values: open.finished,
+                    values,
                     ..refused(TONEWOOD_CODE_OK, path)
                 };
                 self.emit(TONEWOOD_EVENT_TAKE_FINISHED, 0, outcome);
@@ -764,7 +772,7 @@ impl Control {
                 if let Some(file) = open.take_path.take().filter(|_| never_started) {
                     let _ = std::fs::remove_file(file);
                 }
-                open.finished = [0; 2];
+                open.finished = None;
                 // The session still counts the take as punched in.
                 if open.device.controller().punched_in() {
                     let _ = open.device.controller().punch_out();

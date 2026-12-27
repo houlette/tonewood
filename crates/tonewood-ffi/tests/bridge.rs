@@ -261,18 +261,30 @@ fn a_punch_in_the_audio_thread_has_not_seen() {
         (file, punch)
     };
 
+    // Unarmed punch-out of a punch-in still waiting for the arm: nothing ran,
+    // so the answer carries no take.
+    bridge.ok(bridge.arm(&dir.join("first.wav")));
+    record(&bridge, &mut block, 4);
+    bridge.ok(bridge.arm(&dir.join("waiting.wav")));
+    let punch = bridge.punch_in();
+    let out = bridge.punch_out();
+    bridge.code(punch, TONEWOOD_CODE_CANCELLED);
+    let out = bridge.ok(out);
+    assert_eq!((out.value0, out.value1), (0, 0));
+    bridge.ok(bridge.disarm());
+
     // Unanswered for too long: withdrawn.
     let (_, punch) = sent("late.wav", &mut block);
     bridge.code(punch, TONEWOOD_CODE_TIMEOUT);
     // The withdrawal is behind the punch-in in the queue, so the take is empty.
     let finished = bridge.wait_event_with(
-        |e| e.kind == TONEWOOD_EVENT_TAKE_FINISHED,
+        |e| e.kind == TONEWOOD_EVENT_TAKE_FINISHED && text(&e.text).ends_with("late.wav"),
         || bridge.step(&mut 0),
     );
     assert_eq!(finished.value0, 0);
     bridge.ok(bridge.disarm());
 
-    // Punched out before it started.
+    // Punched out before it started, with an earlier take to confuse it with.
     let (_, punch) = sent("cancelled.wav", &mut block);
     let out = bridge.punch_out();
     bridge.code(punch, TONEWOOD_CODE_CANCELLED);
@@ -375,6 +387,13 @@ fn refusals_report_their_reason() {
         bridge.arm(&dir.join("missing").join("a.wav")),
         TONEWOOD_CODE_FILE_ERROR,
     );
+    #[cfg(unix)]
+    {
+        let link = dir.join("link.wav");
+        std::os::unix::fs::symlink(dir.join("target.wav"), &link).expect("link");
+        bridge.code(bridge.arm(&link), TONEWOOD_CODE_FILE_EXISTS);
+        assert!(!dir.join("target.wav").exists());
+    }
     bridge.ok(bridge.arm(&dir.join("a.wav")));
     bridge.code(bridge.arm(&dir.join("b.wav")), TONEWOOD_CODE_ALREADY_ARMED);
     assert!(!dir.join("b.wav").exists());

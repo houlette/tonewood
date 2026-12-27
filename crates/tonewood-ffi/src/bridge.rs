@@ -97,6 +97,12 @@ pub struct TonewoodBridge {
     thread: Option<JoinHandle<()>>,
 }
 
+// The app calls in from any thread.
+const _: fn() = || {
+    fn shared_between_threads<T: Send + Sync>() {}
+    shared_between_threads::<TonewoodBridge>();
+};
+
 impl TonewoodBridge {
     /// `None` if the control thread could not be started.
     pub fn new(options: BridgeOptions) -> Option<Self> {
