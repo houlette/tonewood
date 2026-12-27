@@ -17,6 +17,16 @@ fn threads(name: &str) -> usize {
         .count()
 }
 
+/// Waits for exactly one of each. A new thread bears its creator's name until
+/// it has renamed itself.
+fn one_of_each() {
+    let start = Instant::now();
+    while (threads("tw-bridge"), threads("tw-sim")) != (1, 1) {
+        assert!(start.elapsed() < PATIENCE, "threads");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// A joined thread can linger in `/proc` for a moment.
 fn gone(name: &str) {
     let start = Instant::now();
@@ -32,7 +42,7 @@ fn repeated_create_and_destroy_leaves_no_thread() {
         let bridge = Bridge::paced();
         if round % 2 == 0 {
             bridge.open(&[0]);
-            assert_eq!((threads("tw-bridge"), threads("tw-sim")), (1, 1));
+            one_of_each();
             if round % 4 == 0 {
                 bridge.ok(bridge.close());
                 gone("tw-sim");
