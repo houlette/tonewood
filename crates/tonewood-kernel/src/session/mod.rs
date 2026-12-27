@@ -906,6 +906,11 @@ impl SessionController {
         matches!(self.take, Take::In { .. })
     }
 
+    /// Whether the take file is armed and was never punched in.
+    pub fn awaiting_punch_in(&self) -> bool {
+        matches!(self.take, Take::Armed { .. })
+    }
+
     /// Frames lost to a full capture ring since the session started.
     pub fn capture_dropped_frames(&self) -> u64 {
         self.writer.dropped_frames()
