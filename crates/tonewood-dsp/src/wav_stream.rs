@@ -7,8 +7,11 @@
 //! * [`decode_interleaved`] / [`encode_interleaved`] convert raw sample bytes
 //!   to and from interleaved `f32`, bit-compatible with [`crate::read_bwf_wav`]
 //!   and [`crate::write_bwf_wav`].
-//! * [`BwfStreamWriter`] appends audio incrementally and patches the RIFF /
-//!   `data` sizes and the `bext` `TimeReference` on [`BwfStreamWriter::finalize`].
+//! * [`BwfStreamWriter`] appends audio incrementally. About every second of
+//!   audio it flushes and patches the RIFF / `data` sizes and the `bext`
+//!   `TimeReference`, so an interrupted recording stays readable; about every
+//!   five seconds it also syncs the data to disk.
+//!   [`BwfStreamWriter::finalize`] writes the final values.
 
 use std::fs::File;
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
@@ -22,6 +25,11 @@ const BEXT_TIME_REF_OFFSET: usize = 338;
 const FORMAT_PCM: u16 = 0x0001;
 const FORMAT_IEEE_FLOAT: u16 = 0x0003;
 const PCM24_SCALE: f64 = 8_388_607.0;
+/// RIFF payload of a [`BwfStreamWriter`] file before any audio:
+/// `WAVE` + `bext` + `fmt ` + the `data` chunk header.
+const HEADER_RIFF_PAYLOAD: u64 = 4 + (8 + BEXT_CHUNK_SIZE as u64) + (8 + 16) + 8;
+const CHECKPOINT_SECS: u64 = 1;
+const SYNC_SECS: u64 = 5;
 
 /// Location and format of the audio payload inside a BWF/WAV file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +71,8 @@ pub fn read_bwf_layout(path: impl AsRef<Path>) -> Result<WavLayout, WavError> {
         return Err(WavError::InvalidHeader("missing RIFF/WAVE magic"));
     }
 
+    let riff_end = 8 + u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as u64;
+
     let mut offset = 12_u64;
     let mut fmt: Option<(u16, u16, SampleRate, u16)> = None;
     let mut data: Option<(u64, u64)> = None;
@@ -71,6 +81,11 @@ pub fn read_bwf_layout(path: impl AsRef<Path>) -> Result<WavLayout, WavError> {
     let mut originator = String::new();
 
     while offset + 8 <= file_len {
+        // Bytes past the RIFF end (audio a recording has not claimed yet) are
+        // not chunks.
+        if offset >= riff_end && fmt.is_some() && data.is_some() {
+            break;
+        }
         let mut ch = [0_u8; 8];
         read_exact_at(&mut file, offset, &mut ch)?;
         let size = u32::from_le_bytes([ch[4], ch[5], ch[6], ch[7]]) as u64;
@@ -190,12 +205,32 @@ pub struct BwfStreamWriter {
     spec: WavSpec,
     data_bytes: u64,
     scratch: Vec<u8>,
+    /// Largest RIFF payload allowed (the 32-bit size field).
+    riff_limit: u64,
+    checkpointed_frames: u64,
+    synced_frames: u64,
+    /// Makes `finalize`'s flush fail after writing this much of the buffer.
+    #[cfg(test)]
+    fail_flush_after: Option<usize>,
 }
 
 /// Byte offset of the `bext` `TimeReference` field in files written by
 /// [`BwfStreamWriter`] and [`crate::write_bwf_wav`].
 const FILE_TIME_REF_OFFSET: u64 = 12 + 8 + BEXT_TIME_REF_OFFSET as u64;
 const FILE_DATA_SIZE_OFFSET: u64 = 12 + 8 + BEXT_CHUNK_SIZE as u64 + 8 + 16 + 4;
+const FILE_DATA_OFFSET: u64 = FILE_DATA_SIZE_OFFSET + 4;
+
+/// Patches the header fields that depend on the recording so far. The `data`
+/// size goes first so the RIFF size never claims audio `data` does not.
+fn patch_header(f: &mut File, data_bytes: u64, time_reference: u64) -> std::io::Result<()> {
+    f.seek(SeekFrom::Start(FILE_TIME_REF_OFFSET))?;
+    f.write_all(&time_reference.to_le_bytes())?;
+    f.seek(SeekFrom::Start(FILE_DATA_SIZE_OFFSET))?;
+    f.write_all(&(data_bytes as u32).to_le_bytes())?;
+    let riff_payload = HEADER_RIFF_PAYLOAD + data_bytes + data_bytes % 2;
+    f.seek(SeekFrom::Start(4))?;
+    f.write_all(&(riff_payload as u32).to_le_bytes())
+}
 
 impl BwfStreamWriter {
     /// Creates the file and writes a complete header with zero-length data.
@@ -209,7 +244,7 @@ impl BwfStreamWriter {
         let hz = spec.sample_rate.as_hz();
 
         file.write_all(b"RIFF")?;
-        file.write_all(&0_u32.to_le_bytes())?; // patched in finalize
+        file.write_all(&(HEADER_RIFF_PAYLOAD as u32).to_le_bytes())?;
         file.write_all(b"WAVE")?;
 
         let mut bext = [0_u8; BEXT_CHUNK_SIZE];
@@ -238,7 +273,8 @@ impl BwfStreamWriter {
         file.write_all(&spec.bit_depth.bits_per_sample().to_le_bytes())?;
 
         file.write_all(b"data")?;
-        file.write_all(&0_u32.to_le_bytes())?; // patched in finalize
+        file.write_all(&0_u32.to_le_bytes())?; // patched as audio arrives
+        file.flush()?;
 
         Ok(Self {
             file,
@@ -246,6 +282,11 @@ impl BwfStreamWriter {
             spec: spec.clone(),
             data_bytes: 0,
             scratch: Vec::with_capacity(64 * 1024),
+            riff_limit: u32::MAX as u64,
+            checkpointed_frames: 0,
+            synced_frames: 0,
+            #[cfg(test)]
+            fail_flush_after: None,
         })
     }
 
@@ -263,8 +304,9 @@ impl BwfStreamWriter {
             / (self.spec.channels as u64 * self.spec.bit_depth.bytes_per_sample() as u64)
     }
 
-    /// Sets the `bext` `TimeReference` written on finalize (e.g. once the
-    /// audio thread reports the exact punch-in transport frame).
+    /// Sets the `bext` `TimeReference` written by the next checkpoint or
+    /// finalize (e.g. once the audio thread reports the exact punch-in
+    /// transport frame).
     pub fn set_time_reference(&mut self, time_reference: u64) {
         self.spec.time_reference = time_reference;
     }
@@ -277,42 +319,70 @@ impl BwfStreamWriter {
         self.scratch.clear();
         encode_interleaved(samples, self.spec.bit_depth, &mut self.scratch);
         let new_total = self.data_bytes + self.scratch.len() as u64;
-        // RIFF payload = 4 + bext(610) + fmt(24) + data(8 + n + pad)
-        if 4 + 610 + 24 + 8 + new_total + 1 > u32::MAX as u64 {
+        if HEADER_RIFF_PAYLOAD + new_total + 1 > self.riff_limit {
             return Err(WavError::UnsupportedFormat(
                 "capture exceeds 4 GiB RIFF limit".to_string(),
             ));
         }
         self.file.write_all(&self.scratch)?;
         self.data_bytes = new_total;
+
+        let frames = self.frames_written();
+        let hz = self.spec.sample_rate.as_hz() as u64;
+        if frames - self.checkpointed_frames >= CHECKPOINT_SECS * hz {
+            self.checkpoint()?;
+            if frames - self.synced_frames >= SYNC_SECS * hz {
+                self.file.get_ref().sync_data()?;
+                self.synced_frames = frames;
+            }
+        }
         Ok(())
     }
 
-    /// Pads, patches sizes and `TimeReference`, flushes and closes the file.
-    pub fn finalize(mut self) -> Result<WavLayout, WavError> {
-        let pad = self.data_bytes % 2;
-        if pad == 1 {
-            self.file.write_all(&[0])?;
-        }
-        let riff_payload = 4 + (8 + BEXT_CHUNK_SIZE as u64) + (8 + 16) + 8 + self.data_bytes + pad;
+    /// Flushes the audio written so far, then patches the header to claim it,
+    /// leaving a readable file should recording never be finalized.
+    pub fn checkpoint(&mut self) -> Result<(), WavError> {
         self.file.flush()?;
-        let mut f = self
-            .file
-            .into_inner()
-            .map_err(|e| WavError::Io(e.into_error()))?;
-        f.seek(SeekFrom::Start(4))?;
-        f.write_all(&(riff_payload as u32).to_le_bytes())?;
-        f.seek(SeekFrom::Start(FILE_TIME_REF_OFFSET))?;
-        f.write_all(&self.spec.time_reference.to_le_bytes())?;
-        f.seek(SeekFrom::Start(FILE_DATA_SIZE_OFFSET))?;
-        f.write_all(&(self.data_bytes as u32).to_le_bytes())?;
-        f.sync_all()?;
+        let f = self.file.get_mut();
+        patch_header(f, self.data_bytes, self.spec.time_reference)?;
+        f.seek(SeekFrom::Start(FILE_DATA_OFFSET + self.data_bytes))?;
+        self.checkpointed_frames = self.frames_written();
+        Ok(())
+    }
+
+    fn flush_buffer(&mut self) -> std::io::Result<()> {
+        #[cfg(test)]
+        if let Some(n) = self.fail_flush_after {
+            let n = n.min(self.file.buffer().len());
+            let partial = self.file.buffer()[..n].to_vec();
+            self.file.get_mut().write_all(&partial)?;
+            return Err(std::io::Error::other("injected flush failure"));
+        }
+        self.file.flush()
+    }
+
+    /// Pads, patches sizes and `TimeReference`, flushes and closes the file.
+    ///
+    /// If flushing fails (e.g. disk full) the header is still patched to the
+    /// whole frames that did reach the disk, and the error is returned.
+    pub fn finalize(mut self) -> Result<WavLayout, WavError> {
+        let flushed = self.flush_buffer();
+        // Drops whatever could not be flushed instead of retrying it.
+        let (mut f, _unflushed) = self.file.into_parts();
         let frame_bytes = self.spec.channels as u64 * self.spec.bit_depth.bytes_per_sample() as u64;
+        let on_disk = f.metadata()?.len().saturating_sub(FILE_DATA_OFFSET);
+        let data_bytes = self.data_bytes.min(on_disk) / frame_bytes * frame_bytes;
+        // Writes the pad byte and cuts off any partial frame.
+        let sized = f.set_len(FILE_DATA_OFFSET + data_bytes + data_bytes % 2);
+        patch_header(&mut f, data_bytes, self.spec.time_reference)?;
+        flushed?;
+        sized?;
+        f.sync_all()?;
         Ok(WavLayout {
             spec: self.spec,
-            data_offset: FILE_DATA_SIZE_OFFSET + 4,
-            data_len: self.data_bytes,
-            frames: self.data_bytes / frame_bytes,
+            data_offset: FILE_DATA_OFFSET,
+            data_len: data_bytes,
+            frames: data_bytes / frame_bytes,
         })
     }
 }
@@ -388,5 +458,44 @@ mod tests {
                 assert_eq!(dec.channels[1][f], expect[2 * f + 1]);
             }
         }
+    }
+
+    #[test]
+    fn riff_limit_rejects_the_write_and_finalizes_what_fits() {
+        let path = tmp("limit");
+        let spec = WavSpec::new(SampleRate::Hz48000, 2, WavBitDepth::Float32);
+        let mut w = BwfStreamWriter::create(&path, &spec).unwrap();
+        w.riff_limit = HEADER_RIFF_PAYLOAD + 100 * 8 + 1;
+        w.write_interleaved(&[0.25; 200]).unwrap();
+        let error = w.write_interleaved(&[0.5; 2]).unwrap_err();
+        assert!(error.to_string().contains("4 GiB"));
+        w.set_time_reference(42);
+        assert_eq!(w.finalize().unwrap().frames, 100);
+        let decoded = read_bwf_wav(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(decoded.channels[0], vec![0.25; 100]);
+        assert_eq!(decoded.spec.time_reference, 42);
+    }
+
+    #[test]
+    fn failed_flush_still_patches_the_header_to_whole_frames_on_disk() {
+        let path = tmp("flush");
+        let spec = WavSpec::new(SampleRate::Hz48000, 2, WavBitDepth::Float32);
+        let mut w = BwfStreamWriter::create(&path, &spec).unwrap();
+        w.set_time_reference(99);
+        w.write_interleaved(&[0.25; 200]).unwrap();
+        w.fail_flush_after = Some(10 * 8 + 5); // ten frames and a bit
+        let error = w.finalize().unwrap_err();
+        assert!(error.to_string().contains("injected flush failure"));
+        let layout = read_bwf_layout(&path).unwrap();
+        assert_eq!(layout.frames, 10);
+        assert_eq!(layout.spec.time_reference, 99);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().len(),
+            layout.data_offset + 80
+        );
+        let decoded = read_bwf_wav(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(decoded.channels[1], vec![0.25; 10]);
     }
 }

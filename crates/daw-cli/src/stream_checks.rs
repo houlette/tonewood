@@ -223,7 +223,9 @@ fn capture_once(depth: WavBitDepth, punch: u64) -> Result<(f64, u64, u64), Strin
         .arm(&path, &WavSpec::new(rate, 2, depth))
         .map_err(|e| e.to_string())?;
     let disk = std::thread::spawn(move || writer.run_until_finished());
-    tap.punch_in(punch);
+    if !tap.punch_in(punch) {
+        return Err("punch-in refused".to_string());
+    }
     let mut pos = 0;
     while pos < frames {
         let n = BLOCK.min(frames - pos);
