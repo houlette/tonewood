@@ -92,6 +92,8 @@ pub const TONEWOOD_CODE_INTERNAL: i32 = 26;
 /// The open device's kinds or roles were relabelled since it was opened. Close
 /// and reopen it.
 pub const TONEWOOD_CODE_ALIASES_PENDING: i32 = 27;
+/// Saving would replace a file this bridge has not loaded. Load it first.
+pub const TONEWOOD_CODE_ALIAS_NOT_LOADED: i32 = 28;
 
 /// `TonewoodStatus.state`.
 pub const TONEWOOD_STATE_CLOSED: u32 = 0;

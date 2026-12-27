@@ -147,6 +147,9 @@
 // and reopen it.
 #define TONEWOOD_CODE_ALIASES_PENDING 27
 
+// Saving would replace a file this bridge has not loaded. Load it first.
+#define TONEWOOD_CODE_ALIAS_NOT_LOADED 28
+
 // `TonewoodStatus.state`.
 #define TONEWOOD_STATE_CLOSED 0
 
@@ -507,14 +510,17 @@ uint64_t tonewood_set_output_alias(const struct TonewoodBridge *bridge,
                                    uint32_t role);
 
 // Replaces the alias table with the file's; a missing file is an empty table.
-// Do this before editing, or saving drops what the file held. Changed
+// Do this before editing: it is what allows saving back to the file. Changed
 // kinds or roles of an open device wait, as for `tonewood_set_input_alias`.
 //
 // # Safety
 // `bridge` must be null or live and `path` null or a C string.
 uint64_t tonewood_load_aliases(const struct TonewoodBridge *bridge, const char *path);
 
-// Atomically writes the alias table. A corrupt or newer file is not replaced.
+// Atomically writes the alias table. An existing file is replaced only if it
+// is the one this bridge last loaded or saved, compared by canonical path
+// (`TONEWOOD_CODE_ALIAS_NOT_LOADED` otherwise). A corrupt or newer file is
+// not replaced either.
 //
 // # Safety
 // `bridge` must be null or live and `path` null or a C string.

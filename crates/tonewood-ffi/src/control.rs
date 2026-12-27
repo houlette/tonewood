@@ -218,6 +218,9 @@ pub(crate) struct Control {
     /// Set while opening or closing.
     passing: Option<u32>,
     aliases: IoAliases,
+    /// Canonical path of the file last loaded or saved, if it existed: the only
+    /// existing file that may be replaced.
+    alias_file: Option<PathBuf>,
     lists: Lists,
     sequence: u64,
 }
@@ -230,6 +233,7 @@ impl Control {
             open: None,
             passing: None,
             aliases: IoAliases::new(),
+            alias_file: None,
             lists: Lists::default(),
             sequence: 0,
         }
@@ -366,17 +370,15 @@ impl Control {
                     .set_output(&uid, channel, OutputAlias { name, role });
                 self.aliases_changed(Some(&uid))
             }
-            Command::LoadAliases(path) => match IoAliases::load(path) {
+            Command::LoadAliases(path) => match IoAliases::load(&path) {
                 Ok(aliases) => {
                     self.aliases = aliases;
+                    self.alias_file = path.canonicalize().ok();
                     self.aliases_changed(None)
                 }
                 Err(e) => refused(TONEWOOD_CODE_ALIAS_FILE, e),
             },
-            Command::SaveAliases(path) => match self.aliases.save(path) {
-                Ok(()) => ok(),
-                Err(e) => refused(TONEWOOD_CODE_ALIAS_FILE, e),
-            },
+            Command::SaveAliases(path) => self.save_aliases(path),
             Command::Panic => panic!("requested by a test"),
         };
         // So that the status is current when the app sees the answer.
@@ -603,6 +605,26 @@ impl Control {
 
     fn aliases_pending(&self) -> bool {
         self.open.as_ref().is_some_and(|o| o.aliases_pending)
+    }
+
+    fn save_aliases(&mut self, path: PathBuf) -> Outcome {
+        // The table replaces the whole file, so it must hold what the file did.
+        // A missing file has nothing to lose.
+        let unread = path.symlink_metadata().is_ok()
+            && (self.alias_file.is_none() || path.canonicalize().ok() != self.alias_file);
+        if unread {
+            return refused(
+                TONEWOOD_CODE_ALIAS_NOT_LOADED,
+                format!("load {} before saving over it", path.display()),
+            );
+        }
+        match self.aliases.save(&path) {
+            Ok(()) => {
+                self.alias_file = path.canonicalize().ok();
+                ok()
+            }
+            Err(e) => refused(TONEWOOD_CODE_ALIAS_FILE, e),
+        }
     }
 
     fn arm(&mut self, path: PathBuf) -> Outcome {

@@ -486,6 +486,12 @@ fn load(bridge: &Bridge, file: &std::path::Path) -> TonewoodEvent {
     bridge.ok(unsafe { tonewood_load_aliases(bridge.ptr, file.as_ptr()) })
 }
 
+fn save(bridge: &Bridge, file: &std::path::Path) -> u64 {
+    let file = path(file);
+    // SAFETY: live bridge and string.
+    unsafe { tonewood_save_aliases(bridge.ptr, file.as_ptr()) }
+}
+
 fn monitor(bridge: &Bridge, on: u32) -> u64 {
     // SAFETY: live bridge.
     unsafe { tonewood_set_monitored(bridge.ptr, 0, on) }
@@ -626,6 +632,41 @@ fn loaded_labels_are_held_to_the_same_rule() {
     load(&bridge, &line);
     assert_eq!(bridge.status().aliases_pending, 0);
     bridge.ok(bridge.arm(&dir.join("take.wav")));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn saving_never_replaces_labels_that_were_not_loaded() {
+    let dir = temp("save_guard");
+    let file = dir.join("aliases.txt");
+    labels(&file, "mic", "Vocal");
+    let old = std::fs::read(&file).expect("read");
+    let bridge = Bridge::manual();
+    bridge.ok(bridge.input_alias(3, TONEWOOD_INPUT_LINE));
+    bridge.code(save(&bridge, &file), TONEWOOD_CODE_ALIAS_NOT_LOADED);
+    assert_eq!(std::fs::read(&file).expect("read"), old);
+
+    load(&bridge, &file);
+    bridge.ok(bridge.input_alias(3, TONEWOOD_INPUT_LINE));
+    // Another spelling of the same path is the same file.
+    bridge.ok(save(&bridge, &dir.join(".").join("aliases.txt")));
+    let saved = std::fs::read_to_string(&file).expect("read");
+    assert!(saved.contains("0 mic \"Vocal\""), "{saved}");
+    assert!(saved.contains("3 line \"in\""), "{saved}");
+    bridge.ok(save(&bridge, &file));
+
+    // A new file may be written, after which it is the one that was saved.
+    let copy = dir.join("copy.txt");
+    bridge.ok(save(&bridge, &copy));
+    bridge.ok(save(&bridge, &copy));
+    bridge.code(save(&bridge, &file), TONEWOOD_CODE_ALIAS_NOT_LOADED);
+
+    // Loading a missing file empties the table, so nothing may be replaced.
+    load(&bridge, &file);
+    load(&bridge, &dir.join("missing.txt"));
+    let kept = std::fs::read(&file).expect("read");
+    bridge.code(save(&bridge, &file), TONEWOOD_CODE_ALIAS_NOT_LOADED);
+    assert_eq!(std::fs::read(&file).expect("read"), kept);
     let _ = std::fs::remove_dir_all(dir);
 }
 
