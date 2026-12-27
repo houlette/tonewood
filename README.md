@@ -2,7 +2,7 @@
 
 **A musician-first native macOS Digital Audio Workstation (DAW)** for solo folk-rock and Americana production—built to capture multi-part vocal harmonies, layered acoustic and electric guitars, live V-Drums, piano, Wurlitzer, and Hammond B3 organ without spreadsheet track sprawl or 1970s patchbay routing.
 
-> **Status:** Phase 1 in progress — Rust workspace (`tonewood-dsp`, `tonewood-kernel`, `tonewood-ffi`, `daw-cli`), lock-free queues, RTSan gate, and headless `daw-cli` verifier bootstrapped in PR for `#1` (`[P1.1]`).
+> **Status:** Phase 1 in progress — P1.1 (Rust workspace, lock-free queues, RTSan gate, headless `daw-cli`) merged; P1.2 (dynamic RCU-swapped audio DAG, automatic PDC, parallel scheduler) in review for `#2`.
 
 ---
 
@@ -57,14 +57,26 @@ cargo test --workspace --all-targets
 # Run with Clang/LLVM RealtimeSanitizer (RTSan) enabled (includes negative check)
 RTSAN_ENABLE=1 cargo test --workspace --all-targets
 
-# Run automated headless DSP verification suite (< -130 dBFS null gates)
+# Run automated headless DSP verification suite (< -130 dBFS null gates,
+# Dirac-impulse PDC 0-sample drift, sidechain PDC, 1000-track 64f summing,
+# serial-vs-parallel bit identity)
 cargo run -p daw-cli -- verify
 
 # Render a deterministic Open-G Broadcast WAV (BWF) offline
 cargo run -p daw-cli -- render --output test-renders/folk.wav --scene folk-chord --sample-rate 48000 --duration-secs 1.0 --bit-depth 32f
+
+# Benchmark the dynamic audio DAG (128 Band Part lanes, 3 DSP workers + audio thread)
+cargo run --release -p daw-cli -- graph-bench --tracks 128 --workers 3 --buffer-size 128
 ```
 
-Run `./scripts/verify-p1-1.sh` to execute formatting, Clippy (`-D warnings`), tests, RTSan, Apple Silicon `aarch64-apple-darwin` target check, and `daw-cli verify` in one command.
+Run `./scripts/verify-p1-2.sh` to execute formatting, Clippy (`-D warnings`), tests, RTSan, Apple Silicon `aarch64-apple-darwin` target check, `daw-cli verify`, and the 128-track graph bench in one command.
+
+### Audio graph architecture (P1.2)
+
+- **`GraphSpec` → `CompiledGraph`** (`tonewood-kernel/src/graph.rs`): arbitrary Band Parts, sub-lanes, group buses, parallel splits and sidechains with no hard track cap. Compilation (off the audio thread) detects cycles, assigns topological levels, and inserts pre-allocated compensation delays on every edge for automatic sample-accurate PDC.
+- **32f / 64f precision:** inserts run at 32-bit float; `GroupBus` and `MasterOutput` sum at 64-bit double.
+- **RCU pointer swap** (`rcu.rs`): new graphs are published as `Box` pointers over a lock-free SPSC queue, swapped in at block start, and the old graph is returned on a retire queue and freed off the audio thread.
+- **Parallel scheduler** (`scheduler.rs`): nodes within a level are claimed by pre-spawned workers through a single lock-free CAS word; the audio thread participates and only spins (no locks/syscalls). On macOS, workers join the CoreAudio IO `os_workgroup_t` (wired to the HAL in P1.4).
 
 ---
 

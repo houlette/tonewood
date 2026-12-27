@@ -186,6 +186,26 @@ impl MasterBusAccumulator64 {
         self.data[ch * self.max_frames + frame] += mixed * master_gain_f64;
     }
 
+    /// Returns the double-precision summing lane for `ch` truncated to `frames`.
+    #[inline]
+    #[nonblocking]
+    pub fn channel_f64(&self, ch: usize, frames: usize) -> &[f64] {
+        debug_assert!(ch < self.num_channels);
+        let n = frames.min(self.max_frames);
+        let start = ch * self.max_frames;
+        &self.data[start..start + n]
+    }
+
+    /// Returns the mutable double-precision summing lane for `ch`.
+    #[inline]
+    #[nonblocking]
+    pub fn channel_f64_mut(&mut self, ch: usize, frames: usize) -> &mut [f64] {
+        debug_assert!(ch < self.num_channels);
+        let n = frames.min(self.max_frames);
+        let start = ch * self.max_frames;
+        &mut self.data[start..start + n]
+    }
+
     /// Reads an accumulated sample in double precision.
     #[inline]
     #[nonblocking]
