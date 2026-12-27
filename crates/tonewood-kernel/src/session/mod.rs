@@ -25,6 +25,7 @@
 mod callback;
 mod fault;
 mod hal;
+mod meters;
 mod probe;
 
 use std::fmt;
@@ -40,6 +41,7 @@ use tonewood_dsp::{
 pub use callback::CallbackCell;
 pub use fault::{device_change, DeviceState, Fault, FaultCell, Watchdog};
 pub use hal::{HalBuffer, SessionCallback};
+pub use meters::PeakMeters;
 pub use probe::{detect_ping, ping_signal, Detection, PING_LEN};
 
 use crate::capture::{capture_channel, CaptureConfig, CaptureStatus, CaptureTap, CaptureWriter};
@@ -56,6 +58,7 @@ use crate::monitor::{
 use crate::queue::{spsc_channel, SpscConsumer, SpscProducer};
 use crate::sample_ring::{sample_ring, SampleRingConsumer, SampleRingProducer};
 use crate::scheduler::WorkgroupHandle;
+use crate::seqlock::SeqCell;
 use crate::streaming::StreamVoice;
 use fault::SleepDetector;
 use probe::Tone;
@@ -83,6 +86,9 @@ pub struct SessionConfig {
     pub workgroup: Option<WorkgroupHandle>,
     /// Longest ping window.
     pub ping_frames: usize,
+    /// Raw input and final output peaks. Shared so that a reader can outlive
+    /// the session.
+    pub meters: Arc<PeakMeters>,
 }
 
 impl SessionConfig {
@@ -97,6 +103,7 @@ impl SessionConfig {
             worker_threads: 0,
             workgroup: None,
             ping_frames: sample_rate.as_hz() as usize / 2,
+            meters: Arc::default(),
         }
     }
 }
@@ -202,8 +209,19 @@ enum Command {
     StopProbe,
 }
 
+/// The transport position and the host time it was valid at, read as one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TransportClock {
+    /// Transport frame of the first sample of a block.
+    pub frame: u64,
+    /// [`BlockTime::host_ns`] of that block.
+    pub host_ns: u64,
+    pub playing: bool,
+}
+
 #[derive(Debug, Default)]
 struct Shared {
+    clock: SeqCell<3>,
     position: AtomicU64,
     playing: AtomicBool,
     recording: AtomicBool,
@@ -257,6 +275,7 @@ pub struct SessionAudio {
     ping_ring: SampleRingProducer,
     ping_frames: usize,
     sleep: SleepDetector,
+    meters: Arc<PeakMeters>,
     playing: bool,
     position: u64,
     /// Sample clock of the device since the session started.
@@ -438,6 +457,7 @@ pub fn build_session(
         ping_ring: ping_tx,
         ping_frames: config.ping_frames.max(PING_LEN),
         sleep: SleepDetector::default(),
+        meters: config.meters,
         playing: false,
         position: 0,
         device_frames: 0,
@@ -481,6 +501,10 @@ impl SessionAudio {
         }
         self.apply_commands();
         self.watch_inputs(inputs, frames);
+        self.meters.inputs(inputs, frames);
+        self.shared
+            .clock
+            .write([self.position, time.host_ns, u64::from(self.playing)]);
 
         let mut start = 0;
         while start < frames {
@@ -493,6 +517,7 @@ impl SessionAudio {
                 rest.fill(0.0);
             }
         }
+        self.meters.outputs(outputs, frames);
         self.faults.ran();
         self.publish();
     }
@@ -853,6 +878,37 @@ impl SessionController {
             midi_dropped: self.shared.midi_dropped.load(Ordering::Relaxed),
             workgroup_threads: self.shared.workgroup_threads.load(Ordering::Relaxed) as usize,
         }
+    }
+
+    /// The last block's transport clock; `None` if the audio thread was
+    /// writing it for the whole time.
+    pub fn transport_clock(&self) -> Option<TransportClock> {
+        let [frame, host_ns, playing] = self.shared.clock.read()?;
+        Some(TransportClock {
+            frame,
+            host_ns,
+            playing: playing != 0,
+        })
+    }
+
+    /// Whether a take is armed, punched in, or punched out and not disarmed,
+    /// or the inputs are armed for the latch test.
+    pub fn armed(&self) -> bool {
+        self.take != Take::Disarmed
+            || self
+                .monitor
+                .settings()
+                .is_some_and(|s| s.inputs.iter().any(|i| i.armed))
+    }
+
+    /// Whether punch-in was sent and punch-out was not.
+    pub fn punched_in(&self) -> bool {
+        matches!(self.take, Take::In { .. })
+    }
+
+    /// Frames lost to a full capture ring since the session started.
+    pub fn capture_dropped_frames(&self) -> u64 {
+        self.writer.dropped_frames()
     }
 
     /// Shared with device listeners, which raise faults on it.

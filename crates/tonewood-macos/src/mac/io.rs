@@ -300,6 +300,7 @@ impl HardwareSession {
             capture_inputs: config.capture_inputs,
             chunk_frames: (buffer as usize).clamp(16, 4096),
             worker_threads: config.worker_threads,
+            meters: config.meters,
             // SAFETY: released only after the scheduler is gone (see `stop`).
             workgroup: workgroup
                 .as_ref()

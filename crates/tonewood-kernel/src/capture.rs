@@ -368,6 +368,11 @@ impl CaptureWriter {
         Ok(())
     }
 
+    /// Frames the tap could not queue, over every take.
+    pub fn dropped_frames(&self) -> u64 {
+        self.shared.dropped_frames.load(Ordering::Relaxed)
+    }
+
     /// Drains captured audio to disk; finalizes after punch-out.
     ///
     /// On a write error the take is finalized as far as it reached the disk,
