@@ -6,19 +6,27 @@
 //! - Dynamic audio DAG with automatic sample-accurate PDC (`graph`)
 //! - Lock-free RCU pointer swapping of compiled graphs (`rcu`)
 //! - Level-parallel real-time scheduler with macOS AudioWorkgroup join (`scheduler`)
+//! - Direct-from-disk SSD streaming with underrun telemetry (`streaming`)
+//! - Real-time 24-bit / 32f Broadcast WAV capture (`capture`)
 
 pub mod alloc_guard;
 pub mod cache_padded;
+pub mod capture;
 pub mod engine;
 pub mod graph;
 pub mod graph_engine;
 pub mod params;
 pub mod queue;
 pub mod rcu;
+pub mod sample_ring;
 pub mod scheduler;
+pub mod streaming;
 
 pub use alloc_guard::{assert_zero_allocations, count_allocations, AllocStats, CountingAllocator};
 pub use cache_padded::CachePadded;
+pub use capture::{
+    capture_channel, CaptureConfig, CaptureStatus, CaptureTap, CaptureTelemetry, CaptureWriter,
+};
 pub use engine::{
     build_engine, EngineCommand, EngineConfig, KernelController, KernelEngine, MeterSnapshot,
     DEFAULT_COMMAND_QUEUE_CAPACITY, DEFAULT_MAX_CHANNELS, DEFAULT_METER_QUEUE_CAPACITY,
@@ -38,4 +46,10 @@ pub use queue::{
     mpsc_channel, spsc_channel, MpscConsumer, MpscProducer, SpscConsumer, SpscProducer,
 };
 pub use rcu::{swap_channel, SwapPublisher, SwapReceiver, DEFAULT_SWAP_CAPACITY};
+pub use sample_ring::{sample_ring, SampleRingConsumer, SampleRingProducer};
 pub use scheduler::{ParallelScheduler, SchedulerConfig, WorkgroupHandle};
+pub use streaming::{
+    open_stream, DiskStreamer, DiskThread, DiskVoice, StreamConfig, StreamError, StreamTelemetry,
+    StreamTelemetryHandle, StreamVoice, MAX_PRELOAD_BYTES, MIN_PRELOAD_BYTES,
+    STREAMING_MEMORY_BUDGET_BYTES,
+};

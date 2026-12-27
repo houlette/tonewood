@@ -2,7 +2,7 @@
 
 **A musician-first native macOS Digital Audio Workstation (DAW)** for solo folk-rock and Americana production—built to capture multi-part vocal harmonies, layered acoustic and electric guitars, live V-Drums, piano, Wurlitzer, and Hammond B3 organ without spreadsheet track sprawl or 1970s patchbay routing.
 
-> **Status:** Phase 1 in progress — P1.1 (Rust workspace, lock-free queues, RTSan gate, headless `daw-cli`) merged; P1.2 (dynamic RCU-swapped audio DAG, automatic PDC, parallel scheduler) in review for `#2`.
+> **Status:** Phase 1 in progress — P1.1 (Rust workspace, lock-free queues, RTSan gate, headless `daw-cli`) and P1.2 (dynamic RCU-swapped audio DAG, automatic PDC, parallel scheduler) merged; P1.3 (direct-from-disk SSD streaming, BWF capture, sample-accurate click & Tap Tempo) in review for `#3`.
 
 ---
 
@@ -59,7 +59,8 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 
 # Run automated headless DSP verification suite (< -130 dBFS null gates,
 # Dirac-impulse PDC 0-sample drift, sidechain PDC, 1000-track 64f summing,
-# serial-vs-parallel bit identity)
+# serial-vs-parallel bit identity, SSD streaming null / underrun / restart,
+# BWF capture TimeReference, click accuracy, Tap Tempo, 128-stream RAM budget)
 cargo run -p daw-cli -- verify
 
 # Render a deterministic Open-G Broadcast WAV (BWF) offline
@@ -67,9 +68,15 @@ cargo run -p daw-cli -- render --output test-renders/folk.wav --scene folk-chord
 
 # Benchmark the dynamic audio DAG (128 Band Part lanes, 3 DSP workers + audio thread)
 cargo run --release -p daw-cli -- graph-bench --tracks 128 --workers 3 --buffer-size 128
+
+# Stream 128 stereo clips from SSD in real time (reports RAM, underruns, DSP load)
+cargo run --release -p daw-cli -- stream-bench --streams 128 --buffer-size 128
+
+# Render the sample-accurate metronome (headphone cue bus) to a BWF
+cargo run --release -p daw-cli -- click --output test-renders/click.wav --bpm 97 --sample-rate 44100
 ```
 
-Run `./scripts/verify-p1-2.sh` to execute formatting, Clippy (`-D warnings`), tests, RTSan, Apple Silicon `aarch64-apple-darwin` target check, `daw-cli verify`, and the 128-track graph bench in one command.
+Run `./scripts/verify-p1-3.sh` to execute formatting, Clippy (`-D warnings`), tests, RTSan, Apple Silicon `aarch64-apple-darwin` target check, `daw-cli verify`, the 128-track graph bench and the 128-stream SSD bench in one command.
 
 ### Audio graph architecture (P1.2)
 
@@ -77,6 +84,13 @@ Run `./scripts/verify-p1-2.sh` to execute formatting, Clippy (`-D warnings`), te
 - **32f / 64f precision:** inserts run at 32-bit float; `GroupBus` and `MasterOutput` sum at 64-bit double.
 - **RCU pointer swap** (`rcu.rs`): new graphs are published as `Box` pointers over a lock-free SPSC queue, swapped in at block start, and the old graph is returned on a retire queue and freed off the audio thread.
 - **Parallel scheduler** (`scheduler.rs`): nodes within a level are claimed by pre-spawned workers through a single lock-free CAS word; the audio thread participates and only spins (no locks/syscalls). On macOS, workers join the CoreAudio IO `os_workgroup_t` (wired to the HAL in P1.4).
+
+### Streaming, capture & click architecture (P1.3)
+
+- **Direct-from-disk SSD streaming** (`tonewood-kernel/src/streaming.rs`): each clip keeps only a 64–128 KB decoded transient head in RAM (96 KB default); a background `DiskStreamer` thread tops up a per-voice lock-free `f32` ring (`sample_ring.rs`). 128 stereo streams use ≈ 40 MiB resident, far inside the 1.5 GB budget.
+- **Underruns** output silence, are counted in `StreamTelemetry`, and the missed samples are discarded when they arrive so the voice never drifts off the timeline. **Restart from top** uses a lock-free request → ack → drained handshake covered by the resident head (glitch-free).
+- **BWF capture** (`capture.rs`, `tonewood-dsp/src/wav_stream.rs`): the audio-thread `CaptureTap` interleaves armed inputs into a lock-free ring; a `CaptureWriter` thread streams 24-bit PCM or 32-bit float Broadcast WAV to a pre-created file and stamps the punch-in frame as the `bext` `TimeReference`. Overflow drops are counted, never blocking.
+- **Metronome** (`tonewood-dsp/src/click.rs`): beat `k` lands at `ceil(origin + k · samples_per_beat)` (no accumulation ⇒ zero drift over hours at non-integer tempos), tempo changes on the next beat, bar accents, cue-only routing by default (mains stay silent). `TapTempo` averages up to 8 taps and resets after 2 s.
 
 ---
 

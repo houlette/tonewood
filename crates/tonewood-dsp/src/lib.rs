@@ -3,14 +3,17 @@
 //! verification utilities for Tonewood.
 
 pub mod buffer;
+pub mod click;
 pub mod delay;
 pub mod sample_rate;
 pub mod signal;
 pub mod smoothing;
 pub mod verify;
 pub mod wav;
+pub mod wav_stream;
 
 pub use buffer::{MasterBusAccumulator64, PlanarAudioBuffer};
+pub use click::{mix_click, ClickConfig, ClickGenerator, ClickRouting, TapTempo, MAX_BPM, MIN_BPM};
 pub use delay::DelayLine;
 pub use sample_rate::{InvalidSampleRateError, SampleRate};
 pub use signal::{write_dirac_impulse, FolkChordSynthesizer, SineGenerator};
@@ -19,3 +22,6 @@ pub use verify::{
     compute_null_report, compute_peak_dbfs, compute_rms_dbfs, NullReport, DEFAULT_NULL_GATE_DBFS,
 };
 pub use wav::{read_bwf_wav, write_bwf_wav, DecodedWav, WavBitDepth, WavError, WavSpec};
+pub use wav_stream::{
+    decode_interleaved, encode_interleaved, read_bwf_layout, BwfStreamWriter, WavLayout,
+};
