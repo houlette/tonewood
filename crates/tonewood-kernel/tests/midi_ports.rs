@@ -76,15 +76,22 @@ fn event_lists_are_walked_packet_by_packet() {
         1,
         0x10fa_0000,
     ];
-    let mut seen = Vec::new();
+    // The visitor runs in the real-time context, so it must not allocate.
+    let mut seen = Vec::with_capacity(4);
     // SAFETY: a well-formed, 4-byte aligned list.
-    unsafe { for_each_event_packet(list.as_ptr(), |t, w| seen.push((t, w.to_vec()))) };
+    unsafe {
+        for_each_event_packet(list.as_ptr(), |t, w| {
+            let mut words = [0; 2];
+            words[..w.len()].copy_from_slice(w);
+            seen.push((t, words, w.len()));
+        });
+    }
     assert_eq!(
         seen,
         [
-            (0x0000_0001_0000_0005, vec![0x2090_3c64, 0x10f8_0000]),
-            (0, vec![]),
-            (7, vec![0x10fa_0000]),
+            (0x0000_0001_0000_0005, [0x2090_3c64, 0x10f8_0000], 2),
+            (0, [0, 0], 0),
+            (7, [0x10fa_0000, 0], 1),
         ]
     );
     let bad: [u32; 5] = [1, 9, 0, 0, 65];
