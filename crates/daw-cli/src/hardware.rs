@@ -705,7 +705,7 @@ fn record_cmd(args: &[String]) -> Result<(), String> {
         .arm(&file, &spec)
         .map_err(|e| e.to_string())?;
     let mut refusal = None;
-    wait(
+    let waited = wait(
         &mut session,
         "punch-in",
         Duration::from_secs(2),
@@ -717,9 +717,11 @@ fn record_cmd(args: &[String]) -> Result<(), String> {
                 true
             }
         },
-    )?;
-    if let Some(e) = refusal {
-        return Err(e);
+    );
+    if let Err(e) = waited.and_then(|()| refusal.map_or(Ok(()), Err)) {
+        // Removes the empty take file.
+        let _ = session.controller().disarm();
+        return Err(format!("punch-in failed: {e}"));
     }
     println!("Recording {secs} s... (speakers are muted if a mic is armed)");
     let start = Instant::now();
