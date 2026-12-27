@@ -1,0 +1,16 @@
+[package]
+name = "tonewood-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Lock-free C ABI bridge between Tonewood's Rust audio kernel and macOS SwiftUI/AppKit/Metal shell"
+
+[lib]
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+[dependencies]
+rtsan-standalone = { workspace = true }
+tonewood-dsp = { workspace = true }
+tonewood-kernel = { workspace = true }

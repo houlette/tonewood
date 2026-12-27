@@ -1,0 +1,12 @@
+[package]
+name = "tonewood-kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Lock-free SPSC/MPSC queues, atomic parameter bank, real-time engine kernel, and RTSan/allocation gates for Tonewood"
+
+[dependencies]
+rtsan-standalone = { workspace = true }
+tonewood-dsp = { workspace = true }

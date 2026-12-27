@@ -1,0 +1,16 @@
+[package]
+name = "daw-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Headless deterministic CLI renderer and DSP verification harness for Tonewood"
+
+[[bin]]
+name = "daw-cli"
+path = "src/main.rs"
+
+[dependencies]
+tonewood-dsp = { workspace = true }
+tonewood-kernel = { workspace = true }
