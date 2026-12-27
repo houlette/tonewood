@@ -1022,14 +1022,21 @@ impl SessionController {
         frames: u64,
     ) -> Result<(), SessionError> {
         let outputs = self.output_mask(outputs)?;
-        self.send(Command::Tone {
+        // Set before sending: afterwards it could overwrite the audio thread's
+        // "finished".
+        let was_on = self.shared.tone_on.swap(true, Ordering::AcqRel);
+        let sent = self.send(Command::Tone {
             outputs,
             hz,
             amplitude: amplitude.clamp(0.0, MAX_PROBE_LEVEL),
             frames,
-        })?;
-        self.shared.tone_on.store(true, Ordering::Release);
-        Ok(())
+        });
+        // Only ever clear it here, so an earlier tone that has just finished
+        // stays finished.
+        if sent.is_err() && !was_on {
+            self.shared.tone_on.store(false, Ordering::Release);
+        }
+        sent.map(drop)
     }
 
     pub fn tone_playing(&self) -> bool {
