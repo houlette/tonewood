@@ -16,13 +16,21 @@ const LIMITED: &str = "TONEWOOD_FILE_LIMITED";
 fn a_full_disk_fails_the_punch_out() {
     if std::env::var_os(LIMITED).is_none() {
         // With SIGXFSZ ignored, writing past the limit returns an error.
-        let status = Command::new("sh")
+        // Captured, so that the limit does not apply to where output goes.
+        let output = Command::new("sh")
             .args(["-c", "trap '' XFSZ; ulimit -f 16; exec \"$0\""])
             .arg(std::env::current_exe().expect("this test"))
             .env(LIMITED, "1")
-            .status()
+            .output()
             .expect("run again");
-        assert!(status.success());
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        assert!(
+            output.status.success(),
+            "{}\n{}{}",
+            output.status,
+            text(&output.stdout),
+            text(&output.stderr)
+        );
         return;
     }
     let dir = temp("disk");
