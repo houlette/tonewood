@@ -1,0 +1,561 @@
+/*
+ * The C ABI of the Tonewood engine. See crates/tonewood-ffi/src/lib.rs for the
+ * threading rules.
+ *
+ * Generated: do not edit. Regenerate with
+ *   TONEWOOD_WRITE_HEADER=1 cargo test -p tonewood-ffi --test c_abi
+ */
+
+
+#ifndef TONEWOOD_H
+#define TONEWOOD_H
+
+#include <stdint.h>
+
+// UID of the simulated device. It records nothing real.
+#define TONEWOOD_SIMULATED_UID "tonewood-simulated"
+
+// Changes whenever a struct, constant or function here changes incompatibly.
+#define TONEWOOD_ABI_VERSION 1
+
+// Channels a status reports meters for; also the most a device can use.
+#define TONEWOOD_MAX_CHANNELS 64
+
+// Array sizes of the strings written to the caller, terminator included.
+#define TONEWOOD_UID_LEN 256
+
+#define TONEWOOD_NAME_LEN 128
+
+#define TONEWOOD_TEXT_LEN 256
+
+// Longest strings accepted from the caller, in bytes without the terminator.
+#define TONEWOOD_UID_MAX 255
+
+#define TONEWOOD_NAME_MAX 127
+
+#define TONEWOOD_PATH_MAX 1023
+
+// `tonewood_bridge_create` flag: list and allow the simulated device.
+#define TONEWOOD_CREATE_SIMULATED 1
+
+// `tonewood_bridge_create` flag: the simulated device's inputs carry its
+// outputs of the block before, instead of silence.
+#define TONEWOOD_CREATE_SIMULATED_LOOPBACK 2
+
+// Function return codes.
+#define TONEWOOD_OK 0
+
+// A pointer argument was null.
+#define TONEWOOD_ERR_NULL -1
+
+// The list changed since the generation was read; take a new snapshot.
+#define TONEWOOD_ERR_STALE -2
+
+// The index is past the end of the list.
+#define TONEWOOD_ERR_RANGE -3
+
+// Nothing consistent could be read this time; keep the last value.
+#define TONEWOOD_ERR_BUSY -4
+
+// A bug was caught at the boundary.
+#define TONEWOOD_ERR_INTERNAL -5
+
+// `TonewoodEvent.kind`: the outcome of the request `request_id`. Every
+// accepted request gets exactly one.
+#define TONEWOOD_EVENT_RESULT 1
+
+// A take file was finalized: `value0` frames starting at transport frame
+// `value1`, `text` its path.
+#define TONEWOOD_EVENT_TAKE_FINISHED 2
+
+// Writing a take failed (`code`, `text`). What reached the disk is kept.
+#define TONEWOOD_EVENT_TAKE_ERROR 3
+
+// The session stopped for good; `value0` is the fault code. Close or open.
+#define TONEWOOD_EVENT_FAULT 4
+
+// The device list was rebuilt.
+#define TONEWOOD_EVENT_DEVICES_CHANGED 5
+
+// A MIDI source (`value0`) connected (`value1` = 1) or disconnected (0).
+#define TONEWOOD_EVENT_MIDI_CHANGED 6
+
+// The bridge itself stopped. Nothing further will be answered.
+#define TONEWOOD_EVENT_BRIDGE_FAILED 7
+
+// `TonewoodEvent.code`.
+#define TONEWOOD_CODE_OK 0
+
+#define TONEWOOD_CODE_NOT_OPEN 1
+
+#define TONEWOOD_CODE_ALREADY_OPEN 2
+
+#define TONEWOOD_CODE_NO_SUCH_DEVICE 3
+
+#define TONEWOOD_CODE_NOT_DUPLEX 4
+
+#define TONEWOOD_CODE_UNSUPPORTED_RATE 5
+
+#define TONEWOOD_CODE_UNSUPPORTED_FORMAT 6
+
+#define TONEWOOD_CODE_TIMEOUT 7
+
+#define TONEWOOD_CODE_DEVICE_ERROR 8
+
+// Audio hardware needs macOS.
+#define TONEWOOD_CODE_UNSUPPORTED 9
+
+#define TONEWOOD_CODE_CHANNEL_OUT_OF_RANGE 10
+
+// Try again: a queue was full, or a punch-in is already waiting.
+#define TONEWOOD_CODE_BUSY 11
+
+#define TONEWOOD_CODE_FAULTED 12
+
+#define TONEWOOD_CODE_NO_CAPTURE_INPUTS 13
+
+#define TONEWOOD_CODE_NOT_ARMED 14
+
+#define TONEWOOD_CODE_ALREADY_ARMED 15
+
+#define TONEWOOD_CODE_NOT_APPLIED 16
+
+// A microphone is armed and the speakers are not fully muted.
+#define TONEWOOD_CODE_NOT_MUTED 17
+
+#define TONEWOOD_CODE_RECORDING 18
+
+#define TONEWOOD_CODE_REFUSED 19
+
+#define TONEWOOD_CODE_FILE_ERROR 20
+
+// The take file already exists; it is never overwritten.
+#define TONEWOOD_CODE_FILE_EXISTS 21
+
+#define TONEWOOD_CODE_MONITOR_ERROR 22
+
+// A punch-in was cancelled by punch-out, disarm or close.
+#define TONEWOOD_CODE_CANCELLED 23
+
+#define TONEWOOD_CODE_ALIAS_FILE 24
+
+#define TONEWOOD_CODE_SESSION_ERROR 25
+
+#define TONEWOOD_CODE_INTERNAL 26
+
+// `TonewoodStatus.state`.
+#define TONEWOOD_STATE_CLOSED 0
+
+#define TONEWOOD_STATE_OPENING 1
+
+#define TONEWOOD_STATE_OPEN 2
+
+#define TONEWOOD_STATE_CLOSING 3
+
+#define TONEWOOD_STATE_FAULTED 4
+
+#define TONEWOOD_STATE_BRIDGE_FAILED 5
+
+// `TonewoodStatus.fault`.
+#define TONEWOOD_FAULT_NONE 0
+
+#define TONEWOOD_FAULT_DEVICE_REMOVED 1
+
+#define TONEWOOD_FAULT_SAMPLE_RATE_CHANGED 2
+
+#define TONEWOOD_FAULT_BUFFER_SIZE_CHANGED 3
+
+#define TONEWOOD_FAULT_STREAM_CONFIG_CHANGED 4
+
+#define TONEWOOD_FAULT_FORMAT_CHANGED 5
+
+#define TONEWOOD_FAULT_SLEPT 6
+
+#define TONEWOOD_FAULT_IO_STOPPED 7
+
+#define TONEWOOD_FAULT_STALLED 8
+
+#define TONEWOOD_FAULT_CALLBACK_PANICKED 9
+
+// `TonewoodStatus.latch_reason`: why the speakers are (not) muted.
+#define TONEWOOD_LATCH_NO_CONFIGURATION 0
+
+#define TONEWOOD_LATCH_MIC_ARMED 1
+
+#define TONEWOOD_LATCH_UNKNOWN_INPUT_ARMED 2
+
+#define TONEWOOD_LATCH_RELEASE_HOLD 3
+
+#define TONEWOOD_LATCH_FADING_IN 4
+
+#define TONEWOOD_LATCH_OPEN 5
+
+// Input kinds. Unknown is treated like a microphone.
+#define TONEWOOD_INPUT_MIC 0
+
+#define TONEWOOD_INPUT_INSTRUMENT 1
+
+#define TONEWOOD_INPUT_LINE 2
+
+#define TONEWOOD_INPUT_DIGITAL 3
+
+#define TONEWOOD_INPUT_UNKNOWN 4
+
+// Output roles. Only Headphones is left alone by the safety latch.
+#define TONEWOOD_OUTPUT_MAINS 0
+
+#define TONEWOOD_OUTPUT_HEADPHONES 1
+
+#define TONEWOOD_OUTPUT_OTHER 2
+
+#define TONEWOOD_OUTPUT_UNKNOWN 3
+
+#define TONEWOOD_MONITOR_SOFTWARE 0
+
+#define TONEWOOD_MONITOR_HARDWARE_DIRECT 1
+
+// `TonewoodDevice.sample_rates` bits.
+#define TONEWOOD_RATE_44100 1
+
+#define TONEWOOD_RATE_48000 2
+
+#define TONEWOOD_RATE_88200 4
+
+#define TONEWOOD_RATE_96000 8
+
+// `TonewoodAlias.direction`.
+#define TONEWOOD_ALIAS_INPUT 0
+
+#define TONEWOOD_ALIAS_OUTPUT 1
+
+// One engine and its control thread. Every method may be called from any
+// thread; dropping it stops audio, finalizes a take and joins the thread.
+typedef struct TonewoodBridge TonewoodBridge;
+
+// The engine's state, copied out whole. The meters are the exception: each is
+// the peak since the previous `tonewood_status` call, whoever made it.
+typedef struct TonewoodStatus {
+  // Counts publications; unchanged means nothing new.
+  uint64_t sequence;
+  // Transport frame at the start of the last audio block...
+  uint64_t transport_frame;
+  // ...and when that block's input was captured, on the clock of
+  // `tonewood_host_time_ns`. While playing, the frame at time `t` is
+  // `transport_frame + (t - transport_host_ns) * sample_rate_hz / 1e9`,
+  // heard later by the output latency.
+  uint64_t transport_host_ns;
+  uint64_t callbacks;
+  // Recorded frames lost since the session opened.
+  uint64_t capture_dropped_frames;
+  // Events lost because the app did not poll, since the bridge was created.
+  uint64_t events_dropped;
+  // MIDI events received since the session opened, and those lost.
+  uint64_t midi_events;
+  uint64_t midi_dropped;
+  // Current generation of the device, MIDI and alias lists.
+  uint64_t snapshot_generation;
+  uint32_t state;
+  uint32_t fault;
+  uint32_t sample_rate_hz;
+  uint32_t buffer_frames;
+  uint32_t input_channels;
+  uint32_t output_channels;
+  // Audio dropouts reported by the device.
+  uint32_t overloads;
+  uint32_t latch_reason;
+  // Each 0 or 1.
+  uint8_t playing;
+  uint8_t recording;
+  uint8_t armed;
+  uint8_t latch_engaged;
+  // Every output that is not headphones is at exactly zero.
+  uint8_t fully_muted;
+  // A mic is armed under hardware direct monitoring, which software cannot
+  // mute. Warn the user.
+  uint8_t hardware_direct_mic_risk;
+  // The open device is the simulated one.
+  uint8_t simulated;
+  uint8_t punch_in_pending;
+  // Alias edits wait for the next open; the old kinds and roles are still in
+  // force.
+  uint8_t aliases_pending;
+  uint8_t reserved[7];
+  float input_peak[TONEWOOD_MAX_CHANNELS];
+  float output_peak[TONEWOOD_MAX_CHANNELS];
+} TonewoodStatus;
+
+typedef struct TonewoodEvent {
+  // The request this answers; 0 if it answers none.
+  uint64_t request_id;
+  uint64_t value0;
+  uint64_t value1;
+  uint32_t kind;
+  int32_t code;
+  // UTF-8, NUL-terminated.
+  char text[TONEWOOD_TEXT_LEN];
+} TonewoodEvent;
+
+// Sizes of the lists at one generation.
+typedef struct TonewoodSnapshot {
+  uint64_t generation;
+  uint32_t device_count;
+  uint32_t midi_port_count;
+  uint32_t alias_count;
+  uint32_t reserved;
+} TonewoodSnapshot;
+
+typedef struct TonewoodDevice {
+  char uid[TONEWOOD_UID_LEN];
+  char name[TONEWOOD_NAME_LEN];
+  uint32_t input_channels;
+  uint32_t output_channels;
+  // `TONEWOOD_RATE_*` bits.
+  uint32_t sample_rates;
+  uint32_t min_buffer_frames;
+  uint32_t max_buffer_frames;
+  uint32_t sample_rate_hz;
+  uint32_t buffer_frames;
+  // Not real hardware: nothing recorded from it is a performance.
+  uint32_t simulated;
+} TonewoodDevice;
+
+typedef struct TonewoodMidiPort {
+  // The system's permanent identifier of the source.
+  int32_t source_id;
+  // Port slot while a session is open, else -1.
+  int32_t port;
+  uint32_t connected;
+  char name[TONEWOOD_NAME_LEN];
+} TonewoodMidiPort;
+
+// A user's label for one channel of one device.
+typedef struct TonewoodAlias {
+  char device_uid[TONEWOOD_UID_LEN];
+  char name[TONEWOOD_NAME_LEN];
+  uint32_t direction;
+  // 0-based.
+  uint32_t channel;
+  // `TONEWOOD_INPUT_*` or `TONEWOOD_OUTPUT_*` by direction.
+  uint32_t kind_or_role;
+} TonewoodAlias;
+
+#ifdef __cplusplus
+extern "C" {
+#endif // __cplusplus
+
+uint32_t tonewood_abi_version(void);
+
+// The clock of `TonewoodStatus.transport_host_ns`.
+uint64_t tonewood_host_time_ns(void);
+
+// `flags` is zero or `TONEWOOD_CREATE_*` bits. Returns null for unknown bits
+// or if no thread could be started. Device enumeration happens afterwards;
+// wait for `TONEWOOD_EVENT_DEVICES_CHANGED`.
+struct TonewoodBridge *tonewood_bridge_create(uint32_t flags);
+
+// Stops audio, finalizes a take being recorded and joins the control thread.
+// Waits for a device that is still opening.
+//
+// # Safety
+// `bridge` must be null or from `tonewood_bridge_create`, not destroyed
+// before, with no other call on it running or to come.
+int32_t tonewood_bridge_destroy(struct TonewoodBridge *bridge);
+
+// Opens a device. `capture_inputs` are the 0-based input channels a take
+// records, in file order; null is allowed if `capture_count` is 0.
+//
+// # Safety
+// `bridge` must be null or live, `uid` null or a C string, and
+// `capture_inputs` readable for `capture_count` elements.
+uint64_t tonewood_open_device(const struct TonewoodBridge *bridge,
+                              const char *uid,
+                              uint32_t sample_rate_hz,
+                              uint32_t buffer_frames,
+                              const uint32_t *capture_inputs,
+                              uint32_t capture_count);
+
+// Stops audio, finalizing a take being recorded.
+//
+// # Safety
+// `bridge` must be null or live.
+uint64_t tonewood_close_device(const struct TonewoodBridge *bridge);
+
+// Starts the transport.
+//
+// # Safety
+// `bridge` must be null or live.
+uint64_t tonewood_play(const struct TonewoodBridge *bridge);
+
+// Stops the transport.
+//
+// # Safety
+// `bridge` must be null or live.
+uint64_t tonewood_stop(const struct TonewoodBridge *bridge);
+
+// Moves the transport to `frame`.
+//
+// # Safety
+// `bridge` must be null or live.
+uint64_t tonewood_locate(const struct TonewoodBridge *bridge, uint64_t frame);
+
+// The click's tempo; refused unless finite and positive, then clamped to the
+// engine's range.
+//
+// # Safety
+// `bridge` must be null or live.
+uint64_t tonewood_set_bpm(const struct TonewoodBridge *bridge, double bpm);
+
+// Creates the take file at `path`, which must not exist, and record-arms the
+// capture inputs.
+//
+// # Safety
+// `bridge` must be null or live and `path` null or a C string.
+uint64_t tonewood_arm(const struct TonewoodBridge *bridge, const char *path);
+
+// Starts the armed take. If a microphone is armed, waits up to 2 s for the
+// speakers to mute; punch-out, disarm and close cancel the wait.
+//
+// # Safety
+// `bridge` must be null or live.
+uint64_t tonewood_punch_in(const struct TonewoodBridge *bridge);
+
+// Ends the take. Answered once its file is finalized, with `value0` frames
+// starting at frame `value1`.
+//
+// # Safety
+// `bridge` must be null or live.
+uint64_t tonewood_punch_out(const struct TonewoodBridge *bridge);
+
+// Disarms the capture inputs; refused while recording. An armed take that was
+// never punched in has its file removed.
+//
+// # Safety
+// `bridge` must be null or live.
+uint64_t tonewood_disarm(const struct TonewoodBridge *bridge);
+
+// Software monitoring of one input channel; `on` is 0 or 1.
+//
+// # Safety
+// `bridge` must be null or live.
+uint64_t tonewood_set_monitored(const struct TonewoodBridge *bridge, uint32_t channel, uint32_t on);
+
+// `mode` is a `TONEWOOD_MONITOR_*` value.
+//
+// # Safety
+// `bridge` must be null or live.
+uint64_t tonewood_set_monitoring_mode(const struct TonewoodBridge *bridge, uint32_t mode);
+
+// Where the click goes. `to_mains` and `to_cue` are 0 or 1; gains are linear.
+//
+// # Safety
+// `bridge` must be null or live.
+uint64_t tonewood_set_click_routing(const struct TonewoodBridge *bridge,
+                                    uint32_t to_mains,
+                                    uint32_t to_cue,
+                                    float mains_gain,
+                                    float cue_gain);
+
+// "More Me (-1) <-> More Band (+1)".
+//
+// # Safety
+// `bridge` must be null or live.
+uint64_t tonewood_set_tilt(const struct TonewoodBridge *bridge, float tilt);
+
+// Headphone-only Comfort Reverb, 0 to 1.
+//
+// # Safety
+// `bridge` must be null or live.
+uint64_t tonewood_set_reverb_level(const struct TonewoodBridge *bridge, float level);
+
+// Rebuilds the device and MIDI port lists.
+//
+// # Safety
+// `bridge` must be null or live.
+uint64_t tonewood_refresh_devices(const struct TonewoodBridge *bridge);
+
+// Names a 0-based input channel and says what is plugged in. A device that is
+// open keeps its old kinds until reopened (`TonewoodStatus.aliases_pending`).
+//
+// # Safety
+// `bridge` must be null or live; `uid` and `name` null or C strings.
+uint64_t tonewood_set_input_alias(const struct TonewoodBridge *bridge,
+                                  const char *uid,
+                                  uint32_t channel,
+                                  const char *name,
+                                  uint32_t kind);
+
+// Names a 0-based output channel and says where it goes.
+//
+// # Safety
+// `bridge` must be null or live; `uid` and `name` null or C strings.
+uint64_t tonewood_set_output_alias(const struct TonewoodBridge *bridge,
+                                   const char *uid,
+                                   uint32_t channel,
+                                   const char *name,
+                                   uint32_t role);
+
+// Replaces the alias table with the file's; a missing file is an empty table.
+// Do this before editing, or saving drops what the file held.
+//
+// # Safety
+// `bridge` must be null or live and `path` null or a C string.
+uint64_t tonewood_load_aliases(const struct TonewoodBridge *bridge, const char *path);
+
+// Atomically writes the alias table. A corrupt or newer file is not replaced.
+//
+// # Safety
+// `bridge` must be null or live and `path` null or a C string.
+uint64_t tonewood_save_aliases(const struct TonewoodBridge *bridge, const char *path);
+
+// Copies the current status. Lock-free; meant to be called every frame.
+// Returns `TONEWOOD_OK`, or a negative code leaving `out` untouched.
+//
+// # Safety
+// `bridge` must be null or live and `out` null or writable.
+int32_t tonewood_status(const struct TonewoodBridge *bridge, struct TonewoodStatus *out);
+
+// Takes the oldest event. Returns 1 if `out` was written, 0 if there is none,
+// or a negative code.
+//
+// # Safety
+// `bridge` must be null or live and `out` null or writable.
+int32_t tonewood_poll_event(const struct TonewoodBridge *bridge, struct TonewoodEvent *out);
+
+// The current generation of the lists and their sizes.
+//
+// # Safety
+// `bridge` must be null or live and `out` null or writable.
+int32_t tonewood_snapshot(const struct TonewoodBridge *bridge, struct TonewoodSnapshot *out);
+
+// Device `index` of the lists at `generation`.
+//
+// # Safety
+// `bridge` must be null or live and `out` null or writable.
+int32_t tonewood_device_at(const struct TonewoodBridge *bridge,
+                           uint64_t generation,
+                           uint32_t index,
+                           struct TonewoodDevice *out);
+
+// MIDI port `index` of the lists at `generation`.
+//
+// # Safety
+// `bridge` must be null or live and `out` null or writable.
+int32_t tonewood_midi_port_at(const struct TonewoodBridge *bridge,
+                              uint64_t generation,
+                              uint32_t index,
+                              struct TonewoodMidiPort *out);
+
+// Alias `index` of the lists at `generation`.
+//
+// # Safety
+// `bridge` must be null or live and `out` null or writable.
+int32_t tonewood_alias_at(const struct TonewoodBridge *bridge,
+                          uint64_t generation,
+                          uint32_t index,
+                          struct TonewoodAlias *out);
+
+#ifdef __cplusplus
+}  // extern "C"
+#endif  // __cplusplus
+
+#endif  /* TONEWOOD_H */

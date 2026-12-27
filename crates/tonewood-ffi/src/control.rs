@@ -1,0 +1,1054 @@
+//! The control thread: the only owner of the device, the session controller
+//! and MIDI. The session's own rules decide what is allowed; this only carries
+//! commands to them and their answers back.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, PoisonError};
+use std::time::{Duration, Instant};
+
+use tonewood_dsp::{ClickRouting, SampleRate, WavBitDepth, WavError, WavSpec};
+use tonewood_kernel::session::{
+    Fault, RecordError, SessionController, SessionError, TransportClock,
+};
+use tonewood_kernel::{
+    midi_input, InputAlias, IoAliases, LatchReason, MonitorError, OutputAlias, PortAction,
+    SourceInfo, MAX_MIDI_PORTS,
+};
+use tonewood_macos::{Error, HardwareConfig, HardwareSession, MidiHub};
+
+use crate::bridge::{empty_status, BridgeOptions, Command, Shared};
+use crate::publish::{event, Lists};
+use crate::sim::{self, SimConfig, SimDevice};
+use crate::types::*;
+
+const TICK: Duration = Duration::from_millis(3);
+/// How often a hardware device is examined for changes it did not announce.
+const DEVICE_POLL: Duration = Duration::from_millis(50);
+/// How long a punch-in waits for the mute, and a punch-out for the file.
+const PUNCH_WAIT: Duration = Duration::from_secs(2);
+/// How long closing waits for the audio thread before stopping the device.
+const CLOSE_WAIT: Duration = Duration::from_millis(500);
+
+/// A request's outcome: code, values and text.
+struct Outcome {
+    code: i32,
+    values: [u64; 2],
+    text: String,
+}
+
+fn ok() -> Outcome {
+    refused(TONEWOOD_CODE_OK, "")
+}
+
+fn refused(code: i32, text: impl ToString) -> Outcome {
+    Outcome {
+        code,
+        values: [0; 2],
+        text: text.to_string(),
+    }
+}
+
+fn not_open() -> Outcome {
+    refused(TONEWOOD_CODE_NOT_OPEN, "no device is open")
+}
+
+fn monitor_code(error: MonitorError) -> i32 {
+    match error {
+        MonitorError::Busy => TONEWOOD_CODE_BUSY,
+        MonitorError::ChannelOutOfRange => TONEWOOD_CODE_CHANNEL_OUT_OF_RANGE,
+        _ => TONEWOOD_CODE_MONITOR_ERROR,
+    }
+}
+
+fn session_error(error: &SessionError) -> Outcome {
+    let code = match error {
+        SessionError::ChannelOutOfRange => TONEWOOD_CODE_CHANNEL_OUT_OF_RANGE,
+        SessionError::Busy => TONEWOOD_CODE_BUSY,
+        SessionError::Monitor(e) => monitor_code(*e),
+        SessionError::TooManyVoices | SessionError::Graph(_) => TONEWOOD_CODE_SESSION_ERROR,
+    };
+    refused(code, error)
+}
+
+fn record_error(error: &RecordError) -> Outcome {
+    let code = match error {
+        RecordError::Faulted(_) => TONEWOOD_CODE_FAULTED,
+        RecordError::NoCaptureInputs => TONEWOOD_CODE_NO_CAPTURE_INPUTS,
+        RecordError::NotArmed => TONEWOOD_CODE_NOT_ARMED,
+        RecordError::AlreadyArmed => TONEWOOD_CODE_ALREADY_ARMED,
+        RecordError::NotApplied => TONEWOOD_CODE_NOT_APPLIED,
+        RecordError::NotMuted => TONEWOOD_CODE_NOT_MUTED,
+        RecordError::Recording => TONEWOOD_CODE_RECORDING,
+        RecordError::Refused => TONEWOOD_CODE_REFUSED,
+        RecordError::Busy => TONEWOOD_CODE_BUSY,
+        RecordError::Monitor(e) => monitor_code(*e),
+        RecordError::Wav(_) => TONEWOOD_CODE_FILE_ERROR,
+    };
+    refused(code, error)
+}
+
+fn open_error(error: &Error) -> Outcome {
+    let code = match error {
+        Error::Unsupported => TONEWOOD_CODE_UNSUPPORTED,
+        Error::NoSuchDevice(_) => TONEWOOD_CODE_NO_SUCH_DEVICE,
+        Error::NotDuplex => TONEWOOD_CODE_NOT_DUPLEX,
+        Error::UnsupportedRate(_) => TONEWOOD_CODE_UNSUPPORTED_RATE,
+        Error::UnsupportedFormat => TONEWOOD_CODE_UNSUPPORTED_FORMAT,
+        Error::Timeout(_) => TONEWOOD_CODE_TIMEOUT,
+        Error::Os { .. } => TONEWOOD_CODE_DEVICE_ERROR,
+        Error::Session(e) => return session_error(e),
+    };
+    refused(code, error)
+}
+
+fn fault_code(fault: Fault) -> u32 {
+    match fault {
+        Fault::DeviceRemoved => TONEWOOD_FAULT_DEVICE_REMOVED,
+        Fault::SampleRateChanged => TONEWOOD_FAULT_SAMPLE_RATE_CHANGED,
+        Fault::BufferSizeChanged => TONEWOOD_FAULT_BUFFER_SIZE_CHANGED,
+        Fault::StreamConfigChanged => TONEWOOD_FAULT_STREAM_CONFIG_CHANGED,
+        Fault::FormatChanged => TONEWOOD_FAULT_FORMAT_CHANGED,
+        Fault::Slept => TONEWOOD_FAULT_SLEPT,
+        Fault::IoStopped => TONEWOOD_FAULT_IO_STOPPED,
+        Fault::Stalled => TONEWOOD_FAULT_STALLED,
+        Fault::CallbackPanicked => TONEWOOD_FAULT_CALLBACK_PANICKED,
+    }
+}
+
+fn latch_code(reason: LatchReason) -> u32 {
+    match reason {
+        LatchReason::NoConfiguration => TONEWOOD_LATCH_NO_CONFIGURATION,
+        LatchReason::MicArmed => TONEWOOD_LATCH_MIC_ARMED,
+        LatchReason::UnknownInputArmed => TONEWOOD_LATCH_UNKNOWN_INPUT_ARMED,
+        LatchReason::ReleaseHold => TONEWOOD_LATCH_RELEASE_HOLD,
+        LatchReason::FadingIn => TONEWOOD_LATCH_FADING_IN,
+        LatchReason::Open => TONEWOOD_LATCH_OPEN,
+    }
+}
+
+enum Device {
+    Simulated(Box<SimDevice>),
+    Hardware(Box<HardwareSession>),
+}
+
+impl Device {
+    fn controller(&mut self) -> &mut SessionController {
+        match self {
+            Device::Simulated(d) => &mut d.controller,
+            Device::Hardware(d) => d.controller(),
+        }
+    }
+
+    fn poll(&mut self) -> Option<Fault> {
+        match self {
+            Device::Simulated(d) => {
+                let fault = d.controller.faults().get();
+                if fault.is_some() {
+                    d.stop();
+                }
+                fault
+            }
+            Device::Hardware(d) => d.poll(),
+        }
+    }
+
+    /// No audio runs after this; a take being recorded is punched out.
+    fn stop(&mut self) {
+        match self {
+            Device::Simulated(d) => d.stop(),
+            Device::Hardware(d) => d.stop(),
+        }
+    }
+}
+
+/// A punch-in that has not been answered yet.
+struct Punch {
+    id: u64,
+    deadline: Instant,
+    /// The session accepted it; the audio thread has not confirmed it.
+    sent: bool,
+}
+
+struct Open {
+    device: Device,
+    midi: Option<MidiHub>,
+    uid: String,
+    rate_hz: u32,
+    buffer_frames: u32,
+    inputs: u32,
+    outputs: u32,
+    capture_channels: usize,
+    fault: Option<Fault>,
+    /// The take file not yet finalized or removed.
+    take_path: Option<PathBuf>,
+    /// The audio thread was seen recording this take.
+    recording_seen: bool,
+    punch: Option<Punch>,
+    /// Frames and start of the last finished take.
+    finished: [u64; 2],
+    clock: TransportClock,
+    aliases_pending: bool,
+    midi_events: u64,
+    polled: Instant,
+}
+
+pub(crate) struct Control {
+    shared: Arc<Shared>,
+    options: BridgeOptions,
+    open: Option<Open>,
+    /// Set while opening or closing.
+    passing: Option<u32>,
+    aliases: IoAliases,
+    lists: Lists,
+    sequence: u64,
+}
+
+impl Control {
+    pub(crate) fn new(shared: Arc<Shared>, options: BridgeOptions) -> Self {
+        Self {
+            shared,
+            options,
+            open: None,
+            passing: None,
+            aliases: IoAliases::new(),
+            lists: Lists::default(),
+            sequence: 0,
+        }
+    }
+
+    fn stopping(&self) -> bool {
+        self.shared.stop.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn run(&mut self, commands: &Receiver<(u64, Command)>) {
+        if let Err(e) = self.refresh() {
+            self.emit(TONEWOOD_EVENT_DEVICES_CHANGED, 0, e);
+        }
+        self.publish();
+        while !self.stopping() {
+            match commands.recv_timeout(TICK) {
+                Ok((id, command)) => {
+                    // A bounded batch, so that a busy app cannot starve a take.
+                    self.handle(id, command);
+                    for _ in 0..crate::bridge::COMMAND_QUEUE {
+                        if self.stopping() {
+                            break;
+                        }
+                        let Ok((id, command)) = commands.try_recv() else {
+                            break;
+                        };
+                        self.handle(id, command);
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+            self.tick();
+        }
+        // Edits to the user's labels must not be lost to a quit.
+        while let Ok((id, command)) = commands.try_recv() {
+            if matches!(
+                command,
+                Command::InputAlias { .. }
+                    | Command::OutputAlias { .. }
+                    | Command::LoadAliases(_)
+                    | Command::SaveAliases(_)
+            ) {
+                self.handle(id, command);
+            }
+        }
+        self.shut_down();
+    }
+
+    pub(crate) fn shut_down(&mut self) {
+        self.close();
+        self.publish();
+    }
+
+    fn emit(&self, kind: u32, id: u64, outcome: Outcome) {
+        self.shared
+            .events
+            .push(event(kind, id, outcome.code, outcome.values, &outcome.text));
+    }
+
+    fn reply(&self, id: u64, outcome: Outcome) {
+        self.emit(TONEWOOD_EVENT_RESULT, id, outcome);
+    }
+
+    fn handle(&mut self, id: u64, command: Command) {
+        let outcome = match command {
+            Command::Open {
+                uid,
+                rate_hz,
+                buffer_frames,
+                capture_inputs,
+            } => self.open(uid, rate_hz, buffer_frames, capture_inputs),
+            Command::Close if self.open.is_some() => {
+                self.close();
+                ok()
+            }
+            Command::Close => not_open(),
+            Command::Play => self.live(|c| c.play()),
+            Command::Stop => self.live(|c| c.stop()),
+            Command::Locate(frame) => self.live(|c| c.locate(frame)),
+            Command::Bpm(bpm) => self.live(|c| c.set_bpm(bpm)),
+            Command::Arm(path) => self.arm(path),
+            Command::PunchIn => match self.punch_in(id) {
+                Some(outcome) => outcome,
+                None => return,
+            },
+            Command::PunchOut => self.punch_out(),
+            Command::Disarm => self.disarm(),
+            Command::Monitored { channel, on } => self.live(|c| c.set_monitored(channel, on)),
+            Command::Mode(mode) => self.live(|c| c.set_mode(mode)),
+            Command::Click {
+                to_mains,
+                to_cue,
+                mains_gain,
+                cue_gain,
+            } => self.live(|c| {
+                c.set_click_routing(ClickRouting {
+                    to_cue,
+                    to_mains,
+                    cue_gain,
+                    mains_gain,
+                })
+            }),
+            Command::Tilt(tilt) => self.live(|c| {
+                c.set_tilt(tilt);
+                Ok(())
+            }),
+            Command::Reverb(level) => self.live(|c| {
+                c.set_reverb_level(level);
+                Ok(())
+            }),
+            Command::Refresh => match self.refresh() {
+                Ok(()) => ok(),
+                Err(e) => e,
+            },
+            Command::InputAlias {
+                uid,
+                channel,
+                name,
+                kind,
+            } => {
+                self.aliases
+                    .set_input(&uid, channel, InputAlias { name, kind });
+                self.aliases_changed(Some(&uid))
+            }
+            Command::OutputAlias {
+                uid,
+                channel,
+                name,
+                role,
+            } => {
+                self.aliases
+                    .set_output(&uid, channel, OutputAlias { name, role });
+                self.aliases_changed(Some(&uid))
+            }
+            Command::LoadAliases(path) => match IoAliases::load(path) {
+                Ok(aliases) => {
+                    self.aliases = aliases;
+                    self.aliases_changed(None)
+                }
+                Err(e) => refused(TONEWOOD_CODE_ALIAS_FILE, e),
+            },
+            Command::SaveAliases(path) => match self.aliases.save(path) {
+                Ok(()) => ok(),
+                Err(e) => refused(TONEWOOD_CODE_ALIAS_FILE, e),
+            },
+            Command::Panic => panic!("requested by a test"),
+        };
+        // So that the status is current when the app sees the answer.
+        self.publish();
+        self.reply(id, outcome);
+    }
+
+    /// Runs `f` on a session that is making sound.
+    fn live(
+        &mut self,
+        f: impl FnOnce(&mut SessionController) -> Result<(), SessionError>,
+    ) -> Outcome {
+        let Some(open) = self.open.as_mut() else {
+            return not_open();
+        };
+        if let Some(fault) = open.fault {
+            return refused(TONEWOOD_CODE_FAULTED, fault);
+        }
+        match f(open.device.controller()) {
+            Ok(()) => ok(),
+            Err(e) => session_error(&e),
+        }
+    }
+
+    fn open(
+        &mut self,
+        uid: String,
+        rate_hz: u32,
+        buffer_frames: u32,
+        capture_inputs: Vec<usize>,
+    ) -> Outcome {
+        match &self.open {
+            Some(open) if open.fault.is_none() => {
+                return refused(TONEWOOD_CODE_ALREADY_OPEN, "close the open device first");
+            }
+            Some(_) => self.close(),
+            None => {}
+        }
+        let Ok(rate) = SampleRate::try_from_hz(rate_hz) else {
+            return open_error(&Error::UnsupportedRate(rate_hz));
+        };
+        self.passing = Some(TONEWOOD_STATE_OPENING);
+        self.publish();
+        let opened = self.open_device(uid, rate, buffer_frames, capture_inputs);
+        self.passing = None;
+        match opened {
+            Ok((open, midi_note)) => {
+                let values = [u64::from(open.rate_hz), u64::from(open.buffer_frames)];
+                self.open = Some(open);
+                Outcome {
+                    values,
+                    ..refused(TONEWOOD_CODE_OK, midi_note)
+                }
+            }
+            Err(outcome) => outcome,
+        }
+    }
+
+    fn open_device(
+        &mut self,
+        uid: String,
+        rate: SampleRate,
+        buffer_frames: u32,
+        capture_inputs: Vec<usize>,
+    ) -> Result<(Open, String), Outcome> {
+        let capture_channels = capture_inputs.len();
+        let meters = Arc::clone(&self.shared.meters);
+        let mut midi = None;
+        let mut midi_note = String::new();
+        let (device, buffer_frames, inputs, outputs) = if uid == TONEWOOD_SIMULATED_UID {
+            let Some(options) = self.options.simulated else {
+                return Err(open_error(&Error::NoSuchDevice(uid)));
+            };
+            let config = SimConfig {
+                rate,
+                buffer_frames,
+                capture_inputs,
+                aliases: &self.aliases,
+                meters,
+            };
+            let (device, buffer) =
+                SimDevice::open(config, options).map_err(|e| session_error(&e))?;
+            *self
+                .shared
+                .sim
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&device.audio));
+            (
+                Device::Simulated(Box::new(device)),
+                buffer,
+                sim::INPUTS as u32,
+                sim::OUTPUTS as u32,
+            )
+        } else {
+            let (ports, merger) = midi_input(MAX_MIDI_PORTS, 1_024, 4_096, rate.as_hz());
+            let mut config = HardwareConfig {
+                sample_rate: rate,
+                buffer_frames,
+                capture_inputs,
+                aliases: self.aliases.clone(),
+                meters,
+                ..HardwareConfig::new(uid.clone())
+            };
+            // Audio is still worth having if MIDI cannot start.
+            match MidiHub::start(ports) {
+                Ok(hub) => {
+                    midi = Some(hub);
+                    config.midi = Some(merger);
+                }
+                Err(Error::Unsupported) => {}
+                Err(e) => midi_note = format!("opened without MIDI: {e}"),
+            }
+            let device = HardwareSession::open(config).map_err(|e| open_error(&e))?;
+            let info = device.info();
+            let shape = (
+                info.buffer_frames,
+                info.input_channels,
+                info.output_channels,
+            );
+            (
+                Device::Hardware(Box::new(device)),
+                shape.0,
+                shape.1,
+                shape.2,
+            )
+        };
+        let open = Open {
+            device,
+            midi,
+            uid,
+            rate_hz: rate.as_hz(),
+            buffer_frames,
+            inputs,
+            outputs,
+            capture_channels,
+            fault: None,
+            take_path: None,
+            recording_seen: false,
+            punch: None,
+            finished: [0; 2],
+            clock: TransportClock::default(),
+            aliases_pending: false,
+            midi_events: 0,
+            polled: Instant::now(),
+        };
+        Ok((open, midi_note))
+    }
+
+    /// Stops audio and finishes any take.
+    fn close(&mut self) {
+        if self.open.is_none() {
+            return;
+        }
+        self.passing = Some(TONEWOOD_STATE_CLOSING);
+        self.publish();
+        self.cancel_punch_in(TONEWOOD_CODE_CANCELLED, "the device was closed");
+        if let Some(open) = self.open.as_mut() {
+            let controller = open.device.controller();
+            if open.fault.is_none() && open.take_path.is_some() && !controller.awaiting_punch_in() {
+                // Best effort: stopping the device punches out in any case.
+                if controller.punched_in() {
+                    let _ = controller.punch_out();
+                }
+                self.wait(CLOSE_WAIT, |c| c.take_path().is_none());
+            }
+        }
+        self.end_audio();
+        let had_midi = self.open.take().is_some_and(|o| o.midi.is_some());
+        if had_midi {
+            for port in &mut self.lists.midi_ports {
+                port.port = -1;
+            }
+            self.publish_lists();
+        }
+        *self
+            .shared
+            .sim
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        // Clears what the last blocks left in the meters.
+        for ch in 0..TONEWOOD_MAX_CHANNELS {
+            self.shared.meters.take_input(ch);
+            self.shared.meters.take_output(ch);
+        }
+        self.passing = None;
+    }
+
+    /// Stops the device, keeping the session object, and settles the take.
+    fn end_audio(&mut self) {
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        // An armed take with nothing in it: remove the empty file.
+        if open.take_path.is_some()
+            && open.device.controller().awaiting_punch_in()
+            && open.device.controller().disarm().is_ok()
+        {
+            open.take_path = None;
+        }
+        open.device.stop();
+        self.service();
+    }
+
+    fn take_path(&self) -> Option<&Path> {
+        self.open.as_ref()?.take_path.as_deref()
+    }
+
+    /// Keeps the take moving until `done` or the time is up.
+    fn wait(&mut self, limit: Duration, done: impl Fn(&Self) -> bool) -> bool {
+        let start = Instant::now();
+        loop {
+            self.service();
+            self.drain_midi();
+            self.publish();
+            if done(self) {
+                return true;
+            }
+            if start.elapsed() > limit {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn arm(&mut self, path: PathBuf) -> Outcome {
+        let Some(open) = self.open.as_mut() else {
+            return not_open();
+        };
+        if path.exists() {
+            return refused(
+                TONEWOOD_CODE_FILE_EXISTS,
+                format!("{} already exists", path.display()),
+            );
+        }
+        let Ok(rate) = SampleRate::try_from_hz(open.rate_hz) else {
+            return open_error(&Error::UnsupportedRate(open.rate_hz));
+        };
+        let spec = WavSpec::new(rate, open.capture_channels as u16, WavBitDepth::Float32);
+        match open.device.controller().arm(&path, &spec) {
+            Ok(()) => {
+                open.take_path = Some(path);
+                open.recording_seen = false;
+                ok()
+            }
+            Err(e) => record_error(&e),
+        }
+    }
+
+    /// `None` when the answer will come later.
+    fn punch_in(&mut self, id: u64) -> Option<Outcome> {
+        let Some(open) = self.open.as_mut() else {
+            return Some(not_open());
+        };
+        if open.punch.is_some() {
+            return Some(refused(TONEWOOD_CODE_BUSY, "a punch-in is already waiting"));
+        }
+        open.punch = Some(Punch {
+            id,
+            deadline: Instant::now() + PUNCH_WAIT,
+            sent: false,
+        });
+        self.progress_punch();
+        None
+    }
+
+    /// Retries a punch-in until the arm and the mute are in force, then waits
+    /// for the audio thread to start the take.
+    fn progress_punch(&mut self) {
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        let Some(punch) = open.punch.as_mut() else {
+            return;
+        };
+        let late = Instant::now() > punch.deadline;
+        let controller = open.device.controller();
+        let outcome = if !punch.sent {
+            match controller.punch_in() {
+                Ok(()) => {
+                    punch.sent = true;
+                    None
+                }
+                Err(RecordError::NotApplied | RecordError::NotMuted) if !late => None,
+                Err(e) => Some(record_error(&e)),
+            }
+        } else if controller.status().recording {
+            open.recording_seen = true;
+            Some(ok())
+        } else if late {
+            // Withdraw it, so it cannot start unannounced.
+            let _ = controller.punch_out();
+            Some(refused(
+                TONEWOOD_CODE_TIMEOUT,
+                "the audio thread did not start the take",
+            ))
+        } else {
+            None
+        };
+        if let Some(outcome) = outcome {
+            let id = punch.id;
+            open.punch = None;
+            self.publish();
+            self.reply(id, outcome);
+        }
+    }
+
+    /// Answers a waiting punch-in and withdraws it from the session. `Some` if
+    /// there was one, `true` if a punch-out went to the audio thread.
+    fn cancel_punch_in(&mut self, code: i32, why: &str) -> Option<bool> {
+        let open = self.open.as_mut()?;
+        let punch = open.punch.take()?;
+        let withdrawn = punch.sent && open.device.controller().punch_out().is_ok();
+        self.reply(punch.id, refused(code, why));
+        Some(withdrawn)
+    }
+
+    fn punch_out(&mut self) -> Outcome {
+        if self.open.is_none() {
+            return not_open();
+        }
+        let cancelled = self.cancel_punch_in(TONEWOOD_CODE_CANCELLED, "punched out");
+        let Some(open) = self.open.as_mut() else {
+            return not_open();
+        };
+        let mut sent = cancelled == Some(true);
+        if !sent {
+            match open.device.controller().punch_out() {
+                Ok(()) => sent = true,
+                // Cancelling the wait was all there was to do.
+                Err(_) if cancelled.is_some() => {}
+                Err(e) => return record_error(&e),
+            }
+        }
+        if sent && !self.wait(PUNCH_WAIT, |c| c.take_path().is_none()) {
+            return refused(TONEWOOD_CODE_TIMEOUT, "the take is not finalized yet");
+        }
+        let values = self.open.as_ref().map_or([0; 2], |o| o.finished);
+        Outcome { values, ..ok() }
+    }
+
+    fn disarm(&mut self) -> Outcome {
+        let cancelled = self.cancel_punch_in(TONEWOOD_CODE_CANCELLED, "disarmed");
+        if cancelled == Some(true) {
+            self.wait(PUNCH_WAIT, |c| c.take_path().is_none());
+        }
+        let Some(open) = self.open.as_mut() else {
+            return not_open();
+        };
+        let start = Instant::now();
+        loop {
+            let controller = open.device.controller();
+            let unused = controller.awaiting_punch_in();
+            match controller.disarm() {
+                Ok(()) => {
+                    // The session removes an unused take's file.
+                    if unused {
+                        open.take_path = None;
+                    }
+                    return ok();
+                }
+                // The file can be finished just before the audio thread
+                // reports the punch-out done.
+                Err(RecordError::Recording)
+                    if !controller.punched_in() && start.elapsed() < CLOSE_WAIT =>
+                {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(e) => return record_error(&e),
+            }
+        }
+    }
+
+    /// Writes captured audio to disk and reports what became of the take.
+    fn service(&mut self) {
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        let path = open
+            .take_path
+            .as_ref()
+            .map_or_else(String::new, |p| p.display().to_string());
+        match open.device.controller().service_capture() {
+            Ok(None) => {}
+            Ok(Some(layout)) => {
+                open.finished = [layout.frames, layout.spec.time_reference];
+                open.take_path = None;
+                let outcome = Outcome {
+                    values: open.finished,
+                    ..refused(TONEWOOD_CODE_OK, path)
+                };
+                self.emit(TONEWOOD_EVENT_TAKE_FINISHED, 0, outcome);
+            }
+            Err(RecordError::Refused) => {
+                if let Some(punch) = open.punch.take() {
+                    self.reply(punch.id, record_error(&RecordError::Refused));
+                }
+            }
+            Err(e) => {
+                // The device stopped before the audio thread saw the
+                // punch-in: nothing was lost, only an empty file is left.
+                let never_started = !open.recording_seen
+                    && matches!(e, RecordError::Wav(WavError::InvalidHeader(_)));
+                if let Some(file) = open.take_path.take().filter(|_| never_started) {
+                    let _ = std::fs::remove_file(file);
+                }
+                open.finished = [0; 2];
+                // The session still counts the take as punched in.
+                if open.device.controller().punched_in() {
+                    let _ = open.device.controller().punch_out();
+                }
+                if !never_started {
+                    let outcome = Outcome {
+                        text: format!("{e}: {path}"),
+                        ..record_error(&e)
+                    };
+                    self.emit(TONEWOOD_EVENT_TAKE_ERROR, 0, outcome);
+                }
+            }
+        }
+    }
+
+    fn on_fault(&mut self, fault: Fault) {
+        if let Some(open) = self.open.as_mut() {
+            open.fault = Some(fault);
+        }
+        self.cancel_punch_in(TONEWOOD_CODE_FAULTED, "the session stopped");
+        self.end_audio();
+        self.publish();
+        let outcome = Outcome {
+            values: [u64::from(fault_code(fault)), 0],
+            ..refused(TONEWOOD_CODE_FAULTED, fault)
+        };
+        self.emit(TONEWOOD_EVENT_FAULT, 0, outcome);
+    }
+
+    fn drain_midi(&mut self) {
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        while open.device.controller().next_midi_event().is_some() {
+            open.midi_events += 1;
+        }
+        let changes: Vec<PortAction> = match &open.midi {
+            Some(hub) => std::iter::from_fn(|| hub.next_change()).collect(),
+            None => return,
+        };
+        for change in changes {
+            let (port, source, connected) = match change {
+                PortAction::Connect { port, source } => (port, source, true),
+                PortAction::Disconnect { port, source } => (port, source, false),
+            };
+            self.set_midi_port(&source, i32::from(port.0), connected);
+            self.publish_lists();
+            let outcome = Outcome {
+                values: [source.id as u64, u64::from(connected)],
+                ..refused(TONEWOOD_CODE_OK, &source.name)
+            };
+            self.emit(TONEWOOD_EVENT_MIDI_CHANGED, 0, outcome);
+        }
+    }
+
+    fn set_midi_port(&mut self, source: &SourceInfo, port: i32, connected: bool) {
+        let entry = TonewoodMidiPort {
+            source_id: source.id,
+            port,
+            connected: u32::from(connected),
+            name: fixed(&source.name),
+        };
+        match self
+            .lists
+            .midi_ports
+            .iter_mut()
+            .find(|p| p.source_id == source.id)
+        {
+            Some(existing) => *existing = entry,
+            None => self.lists.midi_ports.push(entry),
+        }
+    }
+
+    fn tick(&mut self) {
+        let fault = match self.open.as_mut() {
+            Some(open) if open.fault.is_none() => {
+                let due = matches!(open.device, Device::Simulated(_))
+                    || open.polled.elapsed() >= DEVICE_POLL;
+                if due {
+                    open.polled = Instant::now();
+                    open.device.poll()
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some(fault) = fault {
+            self.on_fault(fault);
+        }
+        self.service();
+        self.progress_punch();
+        self.drain_midi();
+        self.publish();
+    }
+
+    fn publish(&mut self) {
+        self.sequence += 1;
+        let mut status = empty_status();
+        status.sequence = self.sequence;
+        status.snapshot_generation = self.lists.generation;
+        if let Some(open) = self.open.as_mut() {
+            let punch_pending = open.punch.is_some();
+            let controller = open.device.controller();
+            let session = controller.status();
+            if let Some(clock) = controller.transport_clock() {
+                open.clock = clock;
+            }
+            let faulted = open.fault.is_some();
+            status.state = if faulted {
+                TONEWOOD_STATE_FAULTED
+            } else {
+                TONEWOOD_STATE_OPEN
+            };
+            status.fault = open.fault.map_or(TONEWOOD_FAULT_NONE, fault_code);
+            status.transport_frame = open.clock.frame;
+            status.transport_host_ns = open.clock.host_ns;
+            status.callbacks = session.callbacks;
+            status.capture_dropped_frames = controller.capture_dropped_frames();
+            status.midi_events = open.midi_events;
+            status.midi_dropped = session.midi_dropped;
+            status.sample_rate_hz = open.rate_hz;
+            status.buffer_frames = open.buffer_frames;
+            status.input_channels = open.inputs;
+            status.output_channels = open.outputs;
+            status.overloads = session.overloads;
+            status.latch_reason = latch_code(session.monitor.reason);
+            // From the same read as the frame and its time.
+            status.playing = u8::from(open.clock.playing && !faulted);
+            status.recording = u8::from(session.recording && !faulted);
+            status.armed = u8::from(controller.armed());
+            status.latch_engaged = u8::from(session.monitor.engaged);
+            // A stopped device is silent whatever the last block reported.
+            status.fully_muted = u8::from(session.monitor.fully_muted || faulted);
+            status.hardware_direct_mic_risk = u8::from(session.monitor.hardware_direct_mic_risk);
+            status.simulated = u8::from(matches!(open.device, Device::Simulated(_)));
+            status.punch_in_pending = u8::from(punch_pending);
+            status.aliases_pending = u8::from(open.aliases_pending);
+        }
+        if let Some(state) = self.passing {
+            status.state = state;
+        }
+        self.shared.status.publish(status);
+    }
+
+    fn publish_lists(&mut self) {
+        self.lists.generation += 1;
+        self.shared.lists.set(self.lists.clone());
+    }
+
+    /// Rebuilds the device and MIDI lists.
+    fn refresh(&mut self) -> Result<(), Outcome> {
+        let mut failed = None;
+        let mut devices = Vec::new();
+        match tonewood_macos::devices() {
+            Ok(found) => {
+                devices.extend(found.iter().map(|d| {
+                    let rates = d.sample_rates.iter().fold(0, |bits, &hz| {
+                        bits | match hz {
+                            44_100 => TONEWOOD_RATE_44100,
+                            48_000 => TONEWOOD_RATE_48000,
+                            88_200 => TONEWOOD_RATE_88200,
+                            96_000 => TONEWOOD_RATE_96000,
+                            _ => 0,
+                        }
+                    });
+                    TonewoodDevice {
+                        uid: fixed(&d.uid),
+                        name: fixed(&d.name),
+                        input_channels: d.input_channels,
+                        output_channels: d.output_channels,
+                        sample_rates: rates,
+                        min_buffer_frames: d.buffer_range.0,
+                        max_buffer_frames: d.buffer_range.1,
+                        sample_rate_hz: d.sample_rate,
+                        buffer_frames: d.buffer_frames,
+                        simulated: 0,
+                    }
+                }));
+            }
+            Err(Error::Unsupported) => {}
+            Err(e) => failed = Some(open_error(&e)),
+        }
+        if self.options.simulated.is_some() {
+            devices.push(TonewoodDevice {
+                uid: fixed(TONEWOOD_SIMULATED_UID),
+                name: fixed("Simulated device (records nothing real)"),
+                input_channels: sim::INPUTS as u32,
+                output_channels: sim::OUTPUTS as u32,
+                sample_rates: TONEWOOD_RATE_44100
+                    | TONEWOOD_RATE_48000
+                    | TONEWOOD_RATE_88200
+                    | TONEWOOD_RATE_96000,
+                min_buffer_frames: sim::BUFFER_RANGE.0,
+                max_buffer_frames: sim::BUFFER_RANGE.1,
+                sample_rate_hz: 48_000,
+                buffer_frames: 64,
+                simulated: 1,
+            });
+        }
+        self.lists.devices = devices;
+        // While MIDI runs, its changes keep the list current.
+        if !self.open.as_ref().is_some_and(|o| o.midi.is_some()) {
+            self.lists.midi_ports.clear();
+            match tonewood_macos::midi_sources() {
+                Ok(sources) => {
+                    for source in sources {
+                        self.set_midi_port(&source, -1, true);
+                    }
+                }
+                Err(Error::Unsupported) => {}
+                Err(e) => failed = Some(open_error(&e)),
+            }
+        }
+        self.publish_lists();
+        self.emit(TONEWOOD_EVENT_DEVICES_CHANGED, 0, ok());
+        failed.map_or(Ok(()), Err)
+    }
+
+    /// Republishes the alias list. `uid` is the device edited, if only one.
+    fn aliases_changed(&mut self, uid: Option<&str>) -> Outcome {
+        self.lists.aliases = self
+            .aliases
+            .inputs()
+            .map(|(uid, channel, a)| {
+                alias(
+                    uid,
+                    channel,
+                    &a.name,
+                    TONEWOOD_ALIAS_INPUT,
+                    input_word(a.kind),
+                )
+            })
+            .chain(self.aliases.outputs().map(|(uid, channel, a)| {
+                alias(
+                    uid,
+                    channel,
+                    &a.name,
+                    TONEWOOD_ALIAS_OUTPUT,
+                    output_word(a.role),
+                )
+            }))
+            .collect();
+        self.publish_lists();
+        match self.open.as_mut() {
+            Some(open) if uid.map_or(true, |uid| uid == open.uid) => {
+                open.aliases_pending = true;
+                Outcome {
+                    values: [1, 0],
+                    ..refused(TONEWOOD_CODE_OK, "applies when the device is next opened")
+                }
+            }
+            _ => ok(),
+        }
+    }
+}
+
+fn alias(uid: &str, channel: u32, name: &str, direction: u32, word: u32) -> TonewoodAlias {
+    TonewoodAlias {
+        device_uid: fixed(uid),
+        name: fixed(name),
+        direction,
+        channel,
+        kind_or_role: word,
+    }
+}
+
+fn input_word(kind: tonewood_kernel::InputKind) -> u32 {
+    use tonewood_kernel::InputKind::*;
+    match kind {
+        Mic => TONEWOOD_INPUT_MIC,
+        Instrument => TONEWOOD_INPUT_INSTRUMENT,
+        Line => TONEWOOD_INPUT_LINE,
+        Digital => TONEWOOD_INPUT_DIGITAL,
+        Unknown => TONEWOOD_INPUT_UNKNOWN,
+    }
+}
+
+fn output_word(role: tonewood_kernel::OutputRole) -> u32 {
+    use tonewood_kernel::OutputRole::*;
+    match role {
+        Mains => TONEWOOD_OUTPUT_MAINS,
+        Headphones => TONEWOOD_OUTPUT_HEADPHONES,
+        Other => TONEWOOD_OUTPUT_OTHER,
+        Unknown => TONEWOOD_OUTPUT_UNKNOWN,
+    }
+}

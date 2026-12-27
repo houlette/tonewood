@@ -26,6 +26,8 @@ objc2-core-audio-types = { version = "0.3.2", default-features = false, features
 objc2-core-midi = { version = "0.3.2", default-features = false, features = ["std", "MIDIServices", "MIDIMessages", "objc2", "objc2-core-foundation", "block2"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFString", "CFRunLoop", "CFDate"] }
 block2 = "0.6"
+# Generates and checks the C header; tests only.
+cbindgen = { version = "0.29", default-features = false }
 
 # Keeps debug assertions and overflow checks; the DSP-heavy tests are an order
 # of magnitude faster, under RTSan too.
