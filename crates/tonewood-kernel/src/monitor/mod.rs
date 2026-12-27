@@ -706,6 +706,18 @@ impl MonitorEngine {
         }
     }
 
+    /// Revision of the configuration the last block used.
+    #[nonblocking]
+    pub(crate) fn applied_now(&self) -> u64 {
+        self.snapshot.revision
+    }
+
+    /// Whether non-headphone outputs were at zero at the end of the last block.
+    #[nonblocking]
+    pub(crate) fn muted_now(&self) -> bool {
+        self.latch.fully_muted()
+    }
+
     /// Reacts to a new snapshot before any of it is heard.
     #[nonblocking]
     fn apply_snapshot(&mut self) {

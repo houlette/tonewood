@@ -11,6 +11,7 @@
 //! - Monitor Feedback Safety Latch and headphone cue (`monitor`)
 //! - Persistent user-named I/O aliases (`aliases`)
 //! - MIDI parsing and sample-accurate multi-port merging (`midi`)
+//! - The hardware session: one audio callback and its controller (`session`)
 
 pub mod aliases;
 pub mod alloc_guard;
@@ -26,6 +27,7 @@ pub mod queue;
 pub mod rcu;
 pub mod sample_ring;
 pub mod scheduler;
+pub mod session;
 pub mod streaming;
 
 pub use aliases::{
