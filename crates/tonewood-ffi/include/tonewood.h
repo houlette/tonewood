@@ -143,6 +143,10 @@
 
 #define TONEWOOD_CODE_INTERNAL 26
 
+// The open device's kinds or roles were relabelled since it was opened. Close
+// and reopen it.
+#define TONEWOOD_CODE_ALIASES_PENDING 27
+
 // `TonewoodStatus.state`.
 #define TONEWOOD_STATE_CLOSED 0
 
@@ -276,8 +280,9 @@ typedef struct TonewoodStatus {
   // The open device is the simulated one.
   uint8_t simulated;
   uint8_t punch_in_pending;
-  // Alias edits wait for the next open; the old kinds and roles are still in
-  // force.
+  // The labels give a channel of the open device another kind or role than
+  // the one in force, which lasts until the next open. Arm, punch-in and
+  // turning monitoring on are refused meanwhile. Names don't count.
   uint8_t aliases_pending;
   uint8_t reserved[7];
   float input_peak[TONEWOOD_MAX_CHANNELS];
@@ -473,8 +478,14 @@ uint64_t tonewood_set_reverb_level(const struct TonewoodBridge *bridge, float le
 // `bridge` must be null or live.
 uint64_t tonewood_refresh_devices(const struct TonewoodBridge *bridge);
 
-// Names a 0-based input channel and says what is plugged in. A device that is
-// open keeps its old kinds until reopened (`TonewoodStatus.aliases_pending`).
+// Names a 0-based input channel and says what is plugged in.
+//
+// A device that is open keeps the kind it was opened with. While the new one
+// differs (`TonewoodStatus.aliases_pending`, result `value0` = 1), arm,
+// punch-in and turning monitoring on answer
+// `TONEWOOD_CODE_ALIASES_PENDING`, and a waiting punch-in is cancelled with
+// it; a take already recording, monitoring already on, punch-out, disarm and
+// stop are unaffected. Reopen the device, or change the label back.
 //
 // # Safety
 // `bridge` must be null or live; `uid` and `name` null or C strings.
@@ -484,7 +495,8 @@ uint64_t tonewood_set_input_alias(const struct TonewoodBridge *bridge,
                                   const char *name,
                                   uint32_t kind);
 
-// Names a 0-based output channel and says where it goes.
+// Names a 0-based output channel and says where it goes. A new role on an
+// open device waits for the next open, as for `tonewood_set_input_alias`.
 //
 // # Safety
 // `bridge` must be null or live; `uid` and `name` null or C strings.
@@ -495,7 +507,8 @@ uint64_t tonewood_set_output_alias(const struct TonewoodBridge *bridge,
                                    uint32_t role);
 
 // Replaces the alias table with the file's; a missing file is an empty table.
-// Do this before editing, or saving drops what the file held.
+// Do this before editing, or saving drops what the file held. Changed
+// kinds or roles of an open device wait, as for `tonewood_set_input_alias`.
 //
 // # Safety
 // `bridge` must be null or live and `path` null or a C string.

@@ -89,6 +89,9 @@ pub const TONEWOOD_CODE_CANCELLED: i32 = 23;
 pub const TONEWOOD_CODE_ALIAS_FILE: i32 = 24;
 pub const TONEWOOD_CODE_SESSION_ERROR: i32 = 25;
 pub const TONEWOOD_CODE_INTERNAL: i32 = 26;
+/// The open device's kinds or roles were relabelled since it was opened. Close
+/// and reopen it.
+pub const TONEWOOD_CODE_ALIASES_PENDING: i32 = 27;
 
 /// `TonewoodStatus.state`.
 pub const TONEWOOD_STATE_CLOSED: u32 = 0;
@@ -190,8 +193,9 @@ pub struct TonewoodStatus {
     /// The open device is the simulated one.
     pub simulated: u8,
     pub punch_in_pending: u8,
-    /// Alias edits wait for the next open; the old kinds and roles are still in
-    /// force.
+    /// The labels give a channel of the open device another kind or role than
+    /// the one in force, which lasts until the next open. Arm, punch-in and
+    /// turning monitoring on are refused meanwhile. Names don't count.
     pub aliases_pending: u8,
     pub reserved: [u8; 7],
     pub input_peak: [f32; TONEWOOD_MAX_CHANNELS],

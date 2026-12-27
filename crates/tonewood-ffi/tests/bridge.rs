@@ -469,6 +469,166 @@ fn aliases_are_listed_saved_and_applied_at_the_next_open() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// An alias file for the simulated device: `kind` on input 0, headphones on
+/// outputs 10 and 11.
+fn labels(file: &std::path::Path, kind: &str, name: &str) {
+    let uid = TONEWOOD_SIMULATED_UID;
+    let table = format!(
+        "tonewood-io-aliases v1\ninput \"{uid}\" 0 {kind} \"{name}\"\n\
+         output \"{uid}\" 10 headphones \"L\"\noutput \"{uid}\" 11 headphones \"R\"\nend 3\n"
+    );
+    std::fs::write(file, table).expect("alias file");
+}
+
+fn load(bridge: &Bridge, file: &std::path::Path) -> TonewoodEvent {
+    let file = path(file);
+    // SAFETY: live bridge and string.
+    bridge.ok(unsafe { tonewood_load_aliases(bridge.ptr, file.as_ptr()) })
+}
+
+fn monitor(bridge: &Bridge, on: u32) -> u64 {
+    // SAFETY: live bridge.
+    unsafe { tonewood_set_monitored(bridge.ptr, 0, on) }
+}
+
+#[test]
+fn relabelling_an_open_device_blocks_recording_until_reopened() {
+    let dir = temp("relabel");
+    let bridge = Bridge::manual();
+    bridge.label(TONEWOOD_INPUT_LINE);
+    bridge.open(&[0]);
+    let file = dir.join("take.wav");
+
+    // A new name, or a channel the device does not have, changes nothing.
+    assert_eq!(
+        bridge.ok(bridge.input_alias(0, TONEWOOD_INPUT_LINE)).value0,
+        0
+    );
+    assert_eq!(
+        bridge.ok(bridge.input_alias(20, TONEWOOD_INPUT_MIC)).value0,
+        0
+    );
+    assert_eq!(bridge.status().aliases_pending, 0);
+    bridge.ok(bridge.arm(&file));
+    bridge.ok(bridge.disarm());
+
+    let mut block = 0;
+    for input in [true, false] {
+        let change = if input {
+            bridge.input_alias(0, TONEWOOD_INPUT_MIC)
+        } else {
+            bridge.output_alias(10, TONEWOOD_OUTPUT_MAINS)
+        };
+        assert_eq!(bridge.ok(change).value0, 1);
+        assert_eq!(bridge.status().aliases_pending, 1);
+        for refused in [bridge.arm(&file), bridge.punch_in(), monitor(&bridge, 1)] {
+            bridge.code(refused, TONEWOOD_CODE_ALIASES_PENDING);
+        }
+        assert!(!file.exists());
+        // Nothing drains the monitor queue until a block runs.
+        bridge.step(&mut block);
+        for allowed in [monitor(&bridge, 0), bridge.stop(), bridge.disarm()] {
+            bridge.ok(allowed);
+        }
+        bridge.step(&mut block);
+        bridge.ok(if input {
+            bridge.input_alias(0, TONEWOOD_INPUT_LINE)
+        } else {
+            bridge.output_alias(10, TONEWOOD_OUTPUT_HEADPHONES)
+        });
+        assert_eq!(bridge.status().aliases_pending, 0);
+        bridge.ok(bridge.arm(&file));
+        bridge.ok(bridge.disarm());
+    }
+
+    // Reopening takes the new kind into force: now arming mutes.
+    bridge.ok(bridge.input_alias(0, TONEWOOD_INPUT_MIC));
+    bridge.ok(bridge.close());
+    bridge.open(&[0]);
+    assert_eq!(bridge.status().aliases_pending, 0);
+    bridge.ok(bridge.arm(&file));
+    let punched = bridge.stepped(bridge.punch_in(), &mut block);
+    assert_eq!(punched.code, TONEWOOD_CODE_OK, "{}", text(&punched.text));
+    let status = bridge.status();
+    assert_eq!(status.fully_muted, 1);
+    assert_eq!(status.latch_reason, TONEWOOD_LATCH_MIC_ARMED);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn relabelling_cancels_a_waiting_punch_in_but_not_a_take() {
+    let dir = temp("relabel_take");
+    let bridge = Bridge::manual();
+    bridge.label(TONEWOOD_INPUT_LINE);
+    bridge.open(&[0]);
+    let mut block = 0;
+
+    // Waiting for the arm to be applied, then waiting for the audio thread.
+    for (name, applied) in [("unsent.wav", false), ("sent.wav", true)] {
+        bridge.ok(bridge.arm(&dir.join(name)));
+        if applied {
+            bridge.step(&mut block);
+        }
+        let punch = bridge.punch_in();
+        bridge.wait_status("pending", |s| s.punch_in_pending == 1);
+        let edit = bridge.input_alias(0, TONEWOOD_INPUT_MIC);
+        bridge.code(punch, TONEWOOD_CODE_ALIASES_PENDING);
+        bridge.ok(edit);
+        let disarm = bridge.stepped(bridge.disarm(), &mut block);
+        assert_eq!(disarm.code, TONEWOOD_CODE_OK, "{}", text(&disarm.text));
+        bridge.step(&mut block);
+        let status = bridge.wait_status("idle", |s| s.armed == 0);
+        assert_eq!((status.recording, status.punch_in_pending), (0, 0));
+        bridge.ok(bridge.input_alias(0, TONEWOOD_INPUT_LINE));
+    }
+
+    bridge.ok(bridge.arm(&dir.join("rolling.wav")));
+    let punched = bridge.stepped(bridge.punch_in(), &mut block);
+    assert_eq!(punched.code, TONEWOOD_CODE_OK);
+    bridge.ok(bridge.input_alias(0, TONEWOOD_INPUT_MIC));
+    bridge.step(&mut block);
+    let status = bridge.status();
+    assert_eq!((status.recording, status.aliases_pending), (1, 1));
+    let out = bridge.stepped(bridge.punch_out(), &mut block);
+    assert_eq!(out.code, TONEWOOD_CODE_OK);
+    assert!(out.value0 > 0);
+    bridge.ok(bridge.disarm());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn loaded_labels_are_held_to_the_same_rule() {
+    let dir = temp("relabel_load");
+    let (line, renamed, mic) = (dir.join("line"), dir.join("renamed"), dir.join("mic"));
+    labels(&line, "line", "DI");
+    labels(&renamed, "line", "Bass DI");
+    labels(&mic, "mic", "Vocal");
+    let bridge = Bridge::manual();
+    load(&bridge, &line);
+    bridge.open(&[0]);
+    assert_eq!(load(&bridge, &renamed).value0, 0);
+    assert_eq!(bridge.status().aliases_pending, 0);
+
+    bridge.ok(bridge.arm(&dir.join("take.wav")));
+    let punch = bridge.punch_in();
+    let loaded = {
+        let file = path(&mic);
+        // SAFETY: live bridge and string.
+        unsafe { tonewood_load_aliases(bridge.ptr, file.as_ptr()) }
+    };
+    bridge.code(punch, TONEWOOD_CODE_ALIASES_PENDING);
+    assert_eq!(bridge.ok(loaded).value0, 1);
+    bridge.ok(bridge.disarm());
+    bridge.code(
+        bridge.arm(&dir.join("take.wav")),
+        TONEWOOD_CODE_ALIASES_PENDING,
+    );
+    load(&bridge, &line);
+    assert_eq!(bridge.status().aliases_pending, 0);
+    bridge.ok(bridge.arm(&dir.join("take.wav")));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn a_fault_ends_the_take_and_only_a_new_session_recovers() {
     let dir = temp("fault");

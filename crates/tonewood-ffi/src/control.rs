@@ -13,8 +13,8 @@ use tonewood_kernel::session::{
     Fault, RecordError, SessionController, SessionError, TransportClock,
 };
 use tonewood_kernel::{
-    midi_input, InputAlias, IoAliases, LatchReason, MonitorError, OutputAlias, PortAction,
-    SourceInfo, MAX_MIDI_PORTS,
+    midi_input, InputAlias, IoAliases, LatchReason, MonitorError, MonitorSettings, OutputAlias,
+    PortAction, SourceInfo, MAX_MIDI_PORTS,
 };
 use tonewood_macos::{Error, HardwareConfig, HardwareSession, MidiHub};
 
@@ -52,6 +52,22 @@ fn refused(code: i32, text: impl ToString) -> Outcome {
 
 fn not_open() -> Outcome {
     refused(TONEWOOD_CODE_NOT_OPEN, "no device is open")
+}
+
+fn reopen_first() -> Outcome {
+    refused(
+        TONEWOOD_CODE_ALIASES_PENDING,
+        "the input or output labels changed; close and reopen the device",
+    )
+}
+
+/// Whether the table gives any channel another kind or role than the session
+/// was built with.
+fn labels_differ(aliases: &IoAliases, uid: &str, in_force: &MonitorSettings) -> bool {
+    let mut inputs = (0..).zip(&in_force.inputs);
+    let mut outputs = (0..).zip(&in_force.outputs);
+    inputs.any(|(ch, input)| aliases.input_kind(uid, ch) != input.kind)
+        || outputs.any(|(ch, &role)| aliases.output_role(uid, ch) != role)
 }
 
 fn monitor_code(error: MonitorError) -> i32 {
@@ -302,6 +318,7 @@ impl Control {
             },
             Command::PunchOut => self.punch_out(),
             Command::Disarm => self.disarm(),
+            Command::Monitored { on: true, .. } if self.aliases_pending() => reopen_first(),
             Command::Monitored { channel, on } => self.live(|c| c.set_monitored(channel, on)),
             Command::Mode(mode) => self.live(|c| c.set_mode(mode)),
             Command::Click {
@@ -584,7 +601,14 @@ impl Control {
         }
     }
 
+    fn aliases_pending(&self) -> bool {
+        self.open.as_ref().is_some_and(|o| o.aliases_pending)
+    }
+
     fn arm(&mut self, path: PathBuf) -> Outcome {
+        if self.aliases_pending() {
+            return reopen_first();
+        }
         let Some(open) = self.open.as_mut() else {
             return not_open();
         };
@@ -611,6 +635,9 @@ impl Control {
 
     /// `None` when the answer will come later.
     fn punch_in(&mut self, id: u64) -> Option<Outcome> {
+        if self.aliases_pending() {
+            return Some(reopen_first());
+        }
         let Some(open) = self.open.as_mut() else {
             return Some(not_open());
         };
@@ -1017,15 +1044,30 @@ impl Control {
             }))
             .collect();
         self.publish_lists();
-        match self.open.as_mut() {
-            Some(open) if uid.map_or(true, |uid| uid == open.uid) => {
-                open.aliases_pending = true;
-                Outcome {
-                    values: [1, 0],
-                    ..refused(TONEWOOD_CODE_OK, "applies when the device is next opened")
-                }
-            }
-            _ => ok(),
+        let Some(open) = self.open.as_mut() else {
+            return ok();
+        };
+        let controller = open.device.controller();
+        let pending = controller
+            .settings()
+            .is_some_and(|s| labels_differ(&self.aliases, &open.uid, s));
+        let recording = controller.status().recording;
+        open.aliases_pending = pending;
+        if !pending {
+            return ok();
+        }
+        let concerns_open = uid.map_or(true, |uid| uid == open.uid);
+        // A take already rolling carries on.
+        if !recording {
+            let why = reopen_first();
+            self.cancel_punch_in(why.code, &why.text);
+        }
+        if !concerns_open {
+            return ok();
+        }
+        Outcome {
+            values: [1, 0],
+            ..refused(TONEWOOD_CODE_OK, "applies when the device is next opened")
         }
     }
 }
