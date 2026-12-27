@@ -54,8 +54,8 @@ pub use midi::{
 };
 pub use monitor::{
     build_monitor, InputKind, InputState, LatchReason, MonitorBlock, MonitorConfig,
-    MonitorController, MonitorEngine, MonitorError, MonitorSettings, MonitorStatus, MonitoringMode,
-    OutputRole, MAX_MONITOR_CHANNELS,
+    MonitorController, MonitorEngine, MonitorError, MonitorProbe, MonitorSettings, MonitorStatus,
+    MonitoringMode, OutputRole, HEADPHONE_CEILING, MAX_MONITOR_CHANNELS, MAX_PROBE_LEVEL,
 };
 pub use params::{
     AtomicF32, ParamId, ParamSmootherBank, ParameterBank, DEFAULT_PARAM_COUNT,
