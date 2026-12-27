@@ -322,3 +322,48 @@ fn memory_budget_for_128_streams() {
     assert!(voice.head_frames() * 2 * 4 <= MAX_PRELOAD_BYTES);
     let _ = std::fs::remove_file(&path);
 }
+
+#[test]
+fn restart_is_glitch_free_when_blocks_outgrow_the_preload_size() {
+    for (channels, block) in [(28_usize, 1024_usize), (8, 4096)] {
+        let frames = block * 12;
+        let sig: Vec<Vec<f32>> = (0..channels)
+            .map(|c| (0..frames).map(|i| (i * channels + c) as f32).collect())
+            .collect();
+        let refs: Vec<&[f32]> = sig.iter().map(|c| c.as_slice()).collect();
+        let path = temp_path("wide");
+        let spec = WavSpec::new(RATE, channels as u16, WavBitDepth::Float32);
+        write_bwf_wav(&path, &spec, &refs).expect("write clip");
+        let cfg = StreamConfig {
+            max_block_frames: block,
+            ..StreamConfig::default()
+        };
+        let (mut voice, mut disk) = open_stream(&path, cfg).expect("open");
+        assert!(voice.head_frames() >= 2 * block);
+        assert_eq!(
+            voice.resident_bytes() + disk.resident_bytes(),
+            cfg.resident_bytes_per_voice(channels)
+        );
+
+        let mut out = vec![vec![0.0_f32; frames]; channels];
+        for pass in 0..2 {
+            voice.play_from_start();
+            let blocks = if pass == 0 { 6 } else { 12 };
+            for b in 0..blocks {
+                disk.fill().expect("fill");
+                let mut slices: Vec<&mut [f32]> = out
+                    .iter_mut()
+                    .map(|c| &mut c[b * block..(b + 1) * block])
+                    .collect();
+                voice.render(&mut slices, block);
+            }
+        }
+        assert_eq!(
+            voice.telemetry().snapshot().underrun_frames,
+            0,
+            "{channels} ch at {block}"
+        );
+        assert_eq!(out, sig, "{channels} ch at {block}");
+        let _ = std::fs::remove_file(&path);
+    }
+}

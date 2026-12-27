@@ -1,7 +1,9 @@
 //! Direct-from-disk SSD streaming engine (Spec Section 3, "24 GB Unified
 //! Memory Budget").
 //!
-//! Each clip/voice keeps only a 64–128 KB transient *head* resident in RAM.
+//! Each clip/voice keeps only a transient *head* resident in RAM: 64–128 KB,
+//! or two maximum-size audio blocks where that is larger (many channels or big
+//! blocks).
 //! The tail is streamed from disk by a non-real-time [`DiskStreamer`] into a
 //! per-voice lock-free [`crate::sample_ring`]. The audio thread
 //! ([`StreamVoice::render`]) never touches the file system, allocates, or
@@ -13,7 +15,9 @@
 //! * **Restart from the top** uses a three-step atomic handshake
 //!   (request → disk rewinds & acks → audio drains stale tail & confirms);
 //!   the resident head covers the handshake latency so restarts are
-//!   glitch-free.
+//!   glitch-free. The audio thread confirms during its first block, so that
+//!   block must come wholly from the head; the second gives a background disk
+//!   thread a block period to refill before the tail is needed.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -38,6 +42,8 @@ pub const STREAMING_MEMORY_BUDGET_BYTES: u64 = 1536 * 1024 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamConfig {
     /// Resident head size in bytes of decoded `f32` (clamped to 64–128 KB).
+    /// The head is raised beyond this when needed to hold two blocks of
+    /// `max_block_frames`.
     pub preload_bytes: usize,
     /// Tail ring capacity in frames.
     pub ring_frames: usize,
@@ -59,15 +65,19 @@ impl Default for StreamConfig {
 }
 
 impl StreamConfig {
+    /// Head length for a clip long enough to need all of it.
+    fn head_frames(&self, channels: usize) -> usize {
+        let preload = self
+            .preload_bytes
+            .clamp(MIN_PRELOAD_BYTES, MAX_PRELOAD_BYTES);
+        (preload / (channels * 4)).max(2 * self.max_block_frames)
+    }
+
     /// Resident bytes for one voice with `channels` channels (head + ring +
     /// audio scratch + disk read buffers).
     pub fn resident_bytes_per_voice(&self, channels: usize) -> u64 {
         let ch = channels.max(1);
-        let head_frames = self
-            .preload_bytes
-            .clamp(MIN_PRELOAD_BYTES, MAX_PRELOAD_BYTES)
-            / (ch * 4);
-        let head = head_frames * ch * 4;
+        let head = self.head_frames(ch) * ch * 4;
         let ring = (self.ring_frames * ch).max(2).next_power_of_two() * 4;
         let scratch = self.max_block_frames * ch * 4;
         let disk_bufs = self.read_chunk_frames * ch * (4 + 4);
@@ -193,10 +203,7 @@ pub fn open_stream(
     let layout = read_bwf_layout(path)?;
     let ch = layout.spec.channels as usize;
     let frame_bytes = layout.frame_bytes();
-    let preload = config
-        .preload_bytes
-        .clamp(MIN_PRELOAD_BYTES, MAX_PRELOAD_BYTES);
-    let head_frames = ((preload / (ch * 4)) as u64).min(layout.frames) as usize;
+    let head_frames = (config.head_frames(ch) as u64).min(layout.frames) as usize;
 
     let mut file = File::open(path)?;
     let mut head_bytes = vec![0_u8; head_frames * frame_bytes];
