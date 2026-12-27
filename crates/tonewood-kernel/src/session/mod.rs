@@ -840,6 +840,14 @@ impl SessionController {
             .map_err(SessionError::Monitor)
     }
 
+    /// Takes every input out of the software mix in one update, so a full
+    /// queue delays all of them or none.
+    pub fn stop_monitoring(&mut self) -> Result<(), SessionError> {
+        self.monitor
+            .update(|s| s.inputs.iter_mut().for_each(|i| i.monitored = false))
+            .map_err(SessionError::Monitor)
+    }
+
     pub fn set_mode(&mut self, mode: MonitoringMode) -> Result<(), SessionError> {
         self.monitor.set_mode(mode).map_err(SessionError::Monitor)
     }

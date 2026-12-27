@@ -366,12 +366,15 @@ fn output_role(role: u32) -> Option<OutputRole> {
 
 /// Names a 0-based input channel and says what is plugged in.
 ///
-/// A device that is open keeps the kind it was opened with. While the new one
-/// differs (`TonewoodStatus.aliases_pending`, result `value0` = 1), arm,
+/// A device that is open keeps the kind it was opened with. When the new one
+/// differs (`TonewoodStatus.aliases_pending`, result `value0` = 1), software
+/// monitoring of every input is switched off, also during a take, and stays
+/// off until turned on again, even if the label is changed back. Meanwhile arm,
 /// punch-in and turning monitoring on answer
 /// `TONEWOOD_CODE_ALIASES_PENDING`, and a waiting punch-in is cancelled with
-/// it; a take already recording, monitoring already on, punch-out, disarm and
-/// stop are unaffected. Reopen the device, or change the label back.
+/// it; a take already recording, punch-out, disarm and stop are unaffected.
+/// Playback and click keep their routing. Reopen the device, or change the
+/// label back.
 ///
 /// # Safety
 /// `bridge` must be null or live; `uid` and `name` null or C strings.
@@ -400,7 +403,8 @@ pub unsafe extern "C" fn tonewood_set_input_alias(
 }
 
 /// Names a 0-based output channel and says where it goes. A new role on an
-/// open device waits for the next open, as for `tonewood_set_input_alias`.
+/// open device waits for the next open and switches software monitoring off,
+/// as for `tonewood_set_input_alias`.
 ///
 /// # Safety
 /// `bridge` must be null or live; `uid` and `name` null or C strings.

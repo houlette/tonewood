@@ -207,6 +207,8 @@ struct Open {
     finished: Option<[u64; 2]>,
     clock: TransportClock,
     aliases_pending: bool,
+    /// Monitoring has to go off and the session has not taken the update yet.
+    unmonitor: bool,
     midi_events: u64,
     polled: Instant,
 }
@@ -323,6 +325,10 @@ impl Control {
             Command::PunchOut => self.punch_out(),
             Command::Disarm => self.disarm(),
             Command::Monitored { on: true, .. } if self.aliases_pending() => reopen_first(),
+            // Else a retry could later undo what this turns on.
+            Command::Monitored { on: true, .. } if !self.unmonitor() => {
+                refused(TONEWOOD_CODE_BUSY, "monitoring is still being switched off")
+            }
             Command::Monitored { channel, on } => self.live(|c| c.set_monitored(channel, on)),
             Command::Mode(mode) => self.live(|c| c.set_mode(mode)),
             Command::Click {
@@ -521,6 +527,7 @@ impl Control {
             finished: None,
             clock: TransportClock::default(),
             aliases_pending: false,
+            unmonitor: false,
             midi_events: 0,
             polled: Instant::now(),
         };
@@ -605,6 +612,17 @@ impl Control {
 
     fn aliases_pending(&self) -> bool {
         self.open.as_ref().is_some_and(|o| o.aliases_pending)
+    }
+
+    /// Applies an owed monitoring-off; `false` while it is still owed.
+    fn unmonitor(&mut self) -> bool {
+        let Some(open) = self.open.as_mut() else {
+            return true;
+        };
+        if open.unmonitor && open.device.controller().stop_monitoring().is_ok() {
+            open.unmonitor = false;
+        }
+        !open.unmonitor
     }
 
     fn save_aliases(&mut self, path: PathBuf) -> Outcome {
@@ -914,6 +932,7 @@ impl Control {
         }
         self.service();
         self.progress_punch();
+        self.unmonitor();
         self.drain_midi();
         self.publish();
     }
@@ -1079,6 +1098,10 @@ impl Control {
             return ok();
         }
         let concerns_open = uid.map_or(true, |uid| uid == open.uid);
+        // The session still routes by the old labels, so nothing live may stay
+        // in the mix. Changing the label back does not turn it on again.
+        open.unmonitor = true;
+        self.unmonitor();
         // A take already rolling carries on.
         if !recording {
             let why = reopen_first();
@@ -1089,7 +1112,10 @@ impl Control {
         }
         Outcome {
             values: [1, 0],
-            ..refused(TONEWOOD_CODE_OK, "applies when the device is next opened")
+            ..refused(
+                TONEWOOD_CODE_OK,
+                "applies when the device is next opened; software monitoring is off",
+            )
         }
     }
 }

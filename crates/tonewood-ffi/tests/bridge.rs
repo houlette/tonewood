@@ -602,6 +602,129 @@ fn relabelling_cancels_a_waiting_punch_in_but_not_a_take() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A Line input 0 monitored into Mains outputs 0 and 1 and the headphones,
+/// running until both are audible.
+fn monitored_line(block: &mut u64) -> Bridge {
+    let bridge = Bridge::manual();
+    bridge.label(TONEWOOD_INPUT_LINE);
+    bridge.ok(bridge.output_alias(0, TONEWOOD_OUTPUT_MAINS));
+    bridge.ok(bridge.output_alias(1, TONEWOOD_OUTPUT_MAINS));
+    bridge.open(&[0]);
+    bridge.ok(monitor(&bridge, 1));
+    hear(&bridge, block);
+    bridge
+}
+
+fn hear(bridge: &Bridge, block: &mut u64) {
+    let start = Instant::now();
+    loop {
+        bridge.step(block);
+        let status = bridge.status();
+        if status.output_peak[0] > 0.0 && status.output_peak[10] > 0.0 {
+            return;
+        }
+        assert!(start.elapsed() < PATIENCE, "never heard the input");
+    }
+}
+
+/// The input still arrives but, once the gains have run down, reaches no
+/// output at all. The transport is stopped, so nothing else plays.
+fn assert_silent(bridge: &Bridge, block: &mut u64) {
+    for _ in 0..50 {
+        bridge.step(block);
+    }
+    bridge.status();
+    for _ in 0..50 {
+        bridge.step(block);
+    }
+    let status = bridge.status();
+    assert!(status.input_peak[0] > 0.0);
+    for (ch, &peak) in status.output_peak.iter().enumerate() {
+        assert_eq!(peak, 0.0, "output {ch}");
+    }
+}
+
+#[test]
+fn relabelling_takes_monitoring_off_the_speakers() {
+    let mut block = 0;
+    for input in [true, false] {
+        let bridge = monitored_line(&mut block);
+        let request = if input {
+            bridge.input_alias(0, TONEWOOD_INPUT_MIC)
+        } else {
+            bridge.output_alias(10, TONEWOOD_OUTPUT_MAINS)
+        };
+        let edit = bridge.ok(request);
+        assert_eq!(edit.value0, 1);
+        assert!(text(&edit.text).contains("monitoring is off"));
+        assert_silent(&bridge, &mut block);
+
+        // The old label again does not bring it back; asking does.
+        bridge.ok(if input {
+            bridge.input_alias(0, TONEWOOD_INPUT_LINE)
+        } else {
+            bridge.output_alias(10, TONEWOOD_OUTPUT_HEADPHONES)
+        });
+        assert_eq!(bridge.status().aliases_pending, 0);
+        assert_silent(&bridge, &mut block);
+        bridge.ok(monitor(&bridge, 1));
+        hear(&bridge, &mut block);
+    }
+}
+
+#[test]
+fn monitoring_off_is_retried_until_the_session_takes_it() {
+    let mut block = 0;
+    let bridge = monitored_line(&mut block);
+    // With no block running, repeats fill the monitor queue.
+    let start = Instant::now();
+    while bridge.result(monitor(&bridge, 1)).code != TONEWOOD_CODE_BUSY {
+        assert!(start.elapsed() < PATIENCE, "the queue never filled");
+    }
+    bridge.ok(bridge.input_alias(0, TONEWOOD_INPUT_MIC));
+    bridge.ok(bridge.input_alias(0, TONEWOOD_INPUT_LINE));
+    // Still owed, so turning it on now would be undone.
+    bridge.code(monitor(&bridge, 1), TONEWOOD_CODE_BUSY);
+    // Blocks drain the queue; the control thread then retries on its own.
+    let start = Instant::now();
+    loop {
+        bridge.status();
+        bridge.step(&mut block);
+        if bridge.status().output_peak[0] == 0.0 {
+            break;
+        }
+        assert!(start.elapsed() < PATIENCE, "never switched off");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_silent(&bridge, &mut block);
+}
+
+#[test]
+fn a_take_survives_monitoring_being_switched_off() {
+    let dir = temp("relabel_monitor");
+    let file = dir.join("take.wav");
+    let mut block = 0;
+    let bridge = monitored_line(&mut block);
+    bridge.ok(bridge.arm(&file));
+    let punched = bridge.stepped(bridge.punch_in(), &mut block);
+    assert_eq!(punched.code, TONEWOOD_CODE_OK);
+    for _ in 0..20 {
+        bridge.step(&mut block);
+    }
+    bridge.ok(bridge.input_alias(0, TONEWOOD_INPUT_MIC));
+    assert_silent(&bridge, &mut block);
+    assert_eq!(bridge.status().recording, 1);
+    let out = bridge.stepped(bridge.punch_out(), &mut block);
+    assert_eq!(out.code, TONEWOOD_CODE_OK);
+    assert!(out.value0 >= 120 * 128, "{}", out.value0);
+    bridge.wait_event(TONEWOOD_EVENT_TAKE_FINISHED);
+    let wav = read_bwf_wav(&file).expect("take");
+    assert_eq!(wav.channels[0].len() as u64, out.value0);
+    assert_ramp(&wav.channels[0]);
+    assert_eq!(bridge.status().capture_dropped_frames, 0);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn loaded_labels_are_held_to_the_same_rule() {
     let dir = temp("relabel_load");
