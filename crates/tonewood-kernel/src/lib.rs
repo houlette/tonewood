@@ -10,6 +10,7 @@
 //! - Real-time 24-bit / 32f Broadcast WAV capture (`capture`)
 //! - Monitor Feedback Safety Latch and headphone cue (`monitor`)
 //! - Persistent user-named I/O aliases (`aliases`)
+//! - MIDI parsing and sample-accurate multi-port merging (`midi`)
 
 pub mod aliases;
 pub mod alloc_guard;
@@ -18,6 +19,7 @@ pub mod capture;
 pub mod engine;
 pub mod graph;
 pub mod graph_engine;
+pub mod midi;
 pub mod monitor;
 pub mod params;
 pub mod queue;
@@ -45,6 +47,10 @@ pub use graph::{
 };
 pub use graph_engine::{
     build_graph_engine, GraphController, GraphEngine, GraphEngineConfig, GraphPublishError,
+};
+pub use midi::{
+    decode_ump_word, midi_input, BlockMidiEvent, ClockAnchor, MidiEvent, MidiMerger, MidiMessage,
+    MidiPortInput, MidiStreamParser, PortId, UmpDecoder, DEFAULT_BLOCK_EVENTS, MAX_MIDI_PORTS,
 };
 pub use monitor::{
     build_monitor, InputKind, InputState, LatchReason, MonitorBlock, MonitorConfig,
