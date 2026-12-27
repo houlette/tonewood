@@ -2,7 +2,7 @@
 
 **A musician-first native macOS Digital Audio Workstation (DAW)** for solo folk-rock and Americana production—built to capture multi-part vocal harmonies, layered acoustic and electric guitars, live V-Drums, piano, Wurlitzer, and Hammond B3 organ without spreadsheet track sprawl or 1970s patchbay routing.
 
-> **Status:** Phase 1 in progress — P1.1 (Rust workspace, lock-free queues, RTSan gate, headless `daw-cli`) and P1.2 (dynamic RCU-swapped audio DAG, automatic PDC, parallel scheduler) merged; P1.3 (direct-from-disk SSD streaming, BWF capture, sample-accurate click & Tap Tempo) merged; P1.4 (monitoring, CoreAudio and CoreMIDI) implemented, hardware testing pending for `#4`.
+> **Status:** Phase 1 in progress — P1.1 (Rust workspace, lock-free queues, RTSan gate, headless `daw-cli`) and P1.2 (dynamic RCU-swapped audio DAG, automatic PDC, parallel scheduler) merged; P1.3 (direct-from-disk SSD streaming, BWF capture, sample-accurate click & Tap Tempo) merged; P1.4 (monitoring, CoreAudio and CoreMIDI) implemented, hardware testing pending for `#4`. P2.1 (`#5`) has its Rust half, the C bridge for the app; **there is no Swift app or UI yet**.
 
 ---
 
@@ -37,7 +37,7 @@ No `Bus 1–32`, no `Aux Return` tracks, no pre/post-fader send slots, no sidech
 
 - **Target Hardware:** Mac with **M5 Apple Silicon** and **24 GB unified memory** (`arm64` native macOS)
 - **Real-Time Audio & DSP Kernel:** **Rust** (NEON SIMD + Apple Accelerate `vDSP` FFI, `AudioWorkgroup` P-core scheduling, lock-free RCU DAG, direct-from-disk SSD streaming)
-- **Native UI & Graphics:** **SwiftUI** + **AppKit & Metal (`CAMetalLayer`)** at 120 Hz ProMotion, XPC out-of-process AUv2/AUv3/CLAP/VST3 hosting, bridged to Rust via lock-free C ABI
+- **Native UI & Graphics:** **SwiftUI** + **AppKit & Metal (`CAMetalLayer`)** at 120 Hz ProMotion, XPC out-of-process AUv2/AUv3/CLAP/VST3 hosting, bridged to Rust via a C ABI with lock-free state readback
 - **Budgets:** `<= 5.0 ms` round-trip at `48 kHz / 64 samples`, `128+` simultaneous `32f` streams (`64f` summing) under `< 40%` M5 CPU and `< 1.5 GB` resident RAM
 
 ### Reference Hardware Peripherals
@@ -81,7 +81,7 @@ cargo run --release -p daw-cli -- click --output test-renders/click.wav --bpm 97
 cargo run --release -p daw-cli -- monitor --mains test-renders/mains.wav --cue test-renders/cue.wav
 ```
 
-Run `./scripts/verify-p1-4.sh` to execute formatting, Clippy (`-D warnings`), tests, RTSan, Clippy for the `aarch64-apple-darwin` target, `daw-cli verify`, the 128-track graph bench, the 128-stream SSD bench and a monitor render in one command.
+Run `./scripts/verify-p2-1.sh` to execute formatting, Clippy (`-D warnings`), tests, RTSan, Clippy for the `aarch64-apple-darwin` target, `daw-cli verify`, the 128-track graph bench, the 128-stream SSD bench and a monitor render in one command.
 
 ### Audio graph architecture (P1.2)
 
@@ -111,6 +111,16 @@ The CoreAudio and CoreMIDI bindings are type-checked for Apple Silicon but **hav
 - **Headphone cue:** "More Me <-> More Band" attenuate-only tilt and a headphone-only Comfort Reverb that is never recorded. In hardware-direct mode the software cue omits the dry input.
 - **I/O aliases** (`aliases.rs`): versioned text file, replaced atomically. The MOTU UltraLite-mk3 Hybrid name template assumes a channel order that is **unverified on hardware**, so all its kinds and roles are Unknown until confirmed.
 - **MIDI** (`midi`): MIDI 1.0 byte-stream and UMP channel voice parsing, one lock-free ring per port, time-ordered merge with sample offsets; a port that overflows is reset (sustain off, all notes off).
+
+### App bridge (P2.1, Rust side)
+
+`tonewood-ffi` is the C ABI the SwiftUI/AppKit/Metal app will use; [`include/tonewood.h`](crates/tonewood-ffi/include/tonewood.h) and `module.modulemap` let Swift `import Tonewood`. **No Swift app exists yet, and the macOS path (CoreAudio through the bridge, linking, Swift import) has not been run on a Mac or on hardware.**
+
+- **One control thread** owns the device, session and MIDI. The app queues commands (each returns a request id, answered by exactly one result event), polls events, and copies a tear-free status struct every frame: state, latch, playhead with its host time, peak meters. No call waits for the control thread except destroy. The app never processes audio.
+- **Safety** stays with the session: the bridge only retries a punch-in while the speakers are muting. Alias and role edits to an open device are saved but apply at the next open, and the status says so.
+- **Events** that are never polled are eventually dropped and counted. Read meters and events from one place each, since reading consumes them.
+- **Simulated device** (`tonewood-simulated`): listed only when asked for at creation and marked as simulated, for tests, previews and Linux. Its inputs are silent, or loop its outputs back.
+- The header is generated: `TONEWOOD_WRITE_HEADER=1 cargo test -p tonewood-ffi --test c_abi` rewrites it, and the same test fails if it is stale.
 
 ---
 
