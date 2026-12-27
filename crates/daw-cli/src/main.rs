@@ -666,6 +666,12 @@ fn run_click_cmd(args: Vec<String>) -> Result<(), String> {
     };
     let (onsets, audio) = stream_checks::render_click(cfg, frames, 64);
     let spec = WavSpec::new(rate, 2, bit_depth);
+    if let Some(parent) = output.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create output directory: {e}"))?;
+        }
+    }
     write_bwf_wav(&output, &spec, &[&audio, &audio]).map_err(|e| e.to_string())?;
     let first: Vec<String> = onsets.iter().take(4).map(|o| o.to_string()).collect();
     if json {

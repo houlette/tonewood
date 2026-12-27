@@ -242,3 +242,24 @@ fn daw_cli_stream_bench_reports_memory_and_underruns() {
     assert!(stdout.contains("\"resident_bytes\":"), "stdout: {stdout}");
     assert!(stdout.contains("\"underrun_frames\":"), "stdout: {stdout}");
 }
+
+#[test]
+fn daw_cli_click_creates_the_output_folder() {
+    let bin = env!("CARGO_BIN_EXE_daw-cli");
+    let dir = tmp_path("click_dir");
+    let path = dir.join("nested").join("click.wav");
+    let output = Command::new(bin)
+        .args([
+            "click",
+            "--output",
+            path.to_str().expect("utf8 path"),
+            "--duration-secs",
+            "0.1",
+        ])
+        .output()
+        .expect("failed to execute daw-cli click");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stderr: {stderr}");
+    assert!(path.is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
