@@ -18,8 +18,8 @@ Songs stay organized around expandable **Band Part Containers** rather than doze
 - **Drums** (Named kit groove grid, native Roland TD-27KV CC4/CC16/choke profile, 28-channel USB stem sub-lanes)
 
 ### Four Single-Keystroke Lenses (`Cmd+1` to `Cmd+4`)
-1. **`Cmd+1` Write (Songbook View):** Song sections, bar-locked Chord & Lyric sheet, Capo transposition helper, Ideas Scratchpad, non-linear Section Jam Variations, and Chord-Aware Scratch Bandmate.
-2. **`Cmd+2` Track (8-Foot Performer View):** Across-the-room high-contrast Lyric & Chord Teleprompter, peripheral-vision input headroom halo, take/auto-punch counter, and zero small mixer widgets.
+1. **`Cmd+1` Write (Songbook View):** Song sections, whole-song Chord & Lyric sheet, Capo transposition helper, Ideas Scratchpad, non-linear Section Jam Variations, and Chord-Aware Scratch Bandmate.
+2. **`Cmd+2` Track (8-Foot Performer View):** Across-the-room high-contrast Lyric & Chord Teleprompter, input level bars, unmistakable red "Recording" state with bar and take numbers, and zero small mixer widgets.
 3. **`Cmd+3` Sculpt (Context-Morphing Split View):** Compact 6-Part timeline above; lower precision editor automatically morphs for Vocals (Swipe-to-Comp + offline surgical note-blob pitch repair), Drums (TD-27 kit grid + CC4/CC16), Keys (CC64 piano roll + B3 drawbars), or Guitars/Bass (transient warp + Master Human Pocket).
 4. **`Cmd+4` Stage & Master:** Interactive 2D Spatial Soundstage Canvas (L/R pan + Studio Room depth), Band Part faders, Mix Snapshots, ITU-R BS.1770-4 LUFS/True-Peak metering, and Auto-LUFS-matched Reference A/B Deck.
 
