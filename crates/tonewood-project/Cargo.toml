@@ -1,0 +1,13 @@
+[package]
+name = "tonewood-project"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "The .songproj song bundle: model, edits, crash-proof saving and persistent undo for Tonewood"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+tonewood-dsp = { workspace = true }

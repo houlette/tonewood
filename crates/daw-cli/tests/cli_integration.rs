@@ -308,3 +308,34 @@ fn daw_cli_monitor_renders_latched_mains_and_cue() {
     assert!(m.channels[0][closed..].iter().all(|&s| s == 0.0));
     assert!(c.channels[0][closed..].iter().any(|&s| s != 0.0));
 }
+
+#[test]
+fn daw_cli_project_new_info_check() {
+    let bin = env!("CARGO_BIN_EXE_daw-cli");
+    let song = tmp_path("project").with_extension("songproj");
+    let song_arg = song.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(bin).args(args).output().expect("daw-cli");
+        let text = [out.stdout, out.stderr].concat();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&text).into_owned(),
+        )
+    };
+    let (ok, text) = run(&["project", "new", song_arg, "--title", "River Song"]);
+    assert!(ok, "{text}");
+    let (ok, text) = run(&["project", "info", song_arg]);
+    assert!(ok && text.contains("River Song"), "{text}");
+    assert!(text.contains("Acoustic Guitars"), "{text}");
+    let (ok, text) = run(&["project", "check", song_arg]);
+    assert!(ok && text.contains("is sound"), "{text}");
+    let (ok, _) = run(&["project", "new", song_arg]);
+    assert!(!ok, "never replaces a song");
+
+    std::fs::write(song.join("journal/edits.log"), "nonsense\n").unwrap();
+    let (ok, text) = run(&["project", "check", song_arg]);
+    assert!(!ok && text.contains("problem:"), "{text}");
+    std::fs::remove_dir_all(&song).unwrap();
+    let (ok, text) = run(&["project", "check", song_arg]);
+    assert!(!ok && text.contains("error:"), "{text}");
+}

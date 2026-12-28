@@ -4,6 +4,8 @@
 
 mod graph_checks;
 mod monitor_checks;
+mod project_checks;
+mod project_cmd;
 mod stream_checks;
 
 use std::path::PathBuf;
@@ -355,10 +357,13 @@ fn run_verify(json: bool) -> bool {
     // 5-8. P1.2 dynamic DAG: PDC, sidechain PDC, 64f summing, parallel determinism
     // 9-15. P1.3 SSD streaming, BWF capture, metronome, Tap Tempo, memory budget
     // 16-20. P1.4 safety latch, cue tilt, unprinted reverb, CueMix mode, MIDI
+    // 21-24. P2.2 song bundle round trip, undo across restarts, torn journal,
+    // newer format
     for c in graph_checks::run_graph_checks()
         .into_iter()
         .chain(stream_checks::run_stream_checks())
         .chain(monitor_checks::run_monitor_checks())
+        .chain(project_checks::run_project_checks())
     {
         results.push(GateResult {
             name: c.name.to_string(),
@@ -530,7 +535,9 @@ fn print_usage() {
                            [--mode software|hardware] [--arm-secs 1.0] [--disarm-secs 2.5]\n\
                            [--bit-depth 32f|24]\n\
            daw-cli stream-bench [--streams 128] [--buffer-size 128] [--sample-rate 48000]\n\
-                                [--duration-secs 3.0] [--json]"
+                                [--duration-secs 3.0] [--json]\n\
+           daw-cli project new <NAME.songproj> [--title <TITLE>]\n\
+           daw-cli project info|check <NAME.songproj>"
     );
 }
 
@@ -934,6 +941,13 @@ fn main() -> ExitCode {
             Err(err) => {
                 eprintln!("error: {err}");
                 print_usage();
+                ExitCode::FAILURE
+            }
+        },
+        "project" => match project_cmd::run_project_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
                 ExitCode::FAILURE
             }
         },
