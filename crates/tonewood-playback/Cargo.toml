@@ -1,0 +1,14 @@
+[package]
+name = "tonewood-playback"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Plays a saved Tonewood song: clip schedules, disk streaming per source and the Band Part mix"
+
+[dependencies]
+rtsan-standalone = { workspace = true }
+tonewood-dsp = { workspace = true }
+tonewood-kernel = { workspace = true }
+tonewood-project = { workspace = true }

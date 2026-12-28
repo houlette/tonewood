@@ -1,0 +1,458 @@
+//! The control side: turns a song into plans, and runs the disk side.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use tonewood_dsp::SampleRate;
+use tonewood_kernel::{
+    swap_channel, ParallelScheduler, SchedulerConfig, SwapPublisher, WorkgroupHandle,
+    DEFAULT_SWAP_CAPACITY,
+};
+use tonewood_project::{Id, Song};
+
+use crate::audio::{PlayerAudio, Underruns};
+use crate::disk::{Disk, DiskShared, Producer};
+use crate::mix::{blend_gain, level_gain, pan_gains};
+use crate::plan::{Control, Plan, PlanSource, Strip};
+use crate::ring::{Cursor, Ring};
+use crate::schedule::{schedule, PlaybackError, Problem, Schedule, SongSchedule, SourceKey};
+
+#[derive(Debug, Clone, Copy)]
+pub struct PlayerConfig {
+    /// `None` takes the takes' own rate, or 48 kHz with none.
+    pub sample_rate: Option<SampleRate>,
+    /// Largest block mixed at once; longer ones are split.
+    pub max_frames: usize,
+    /// Frames buffered per source, raised to four blocks if smaller.
+    pub ring_frames: usize,
+    /// Audio files the disk side may hold open. The default leaves room under
+    /// the macOS limit of 256.
+    pub max_open_files: usize,
+    /// Extra DSP workers, as for the graph engine.
+    pub worker_threads: usize,
+    pub workgroup: Option<WorkgroupHandle>,
+    /// How long [`Player::update`] waits for a running disk thread to buffer
+    /// changed sources before switching to them regardless.
+    pub prime_timeout: Duration,
+}
+
+impl Default for PlayerConfig {
+    fn default() -> Self {
+        Self {
+            sample_rate: None,
+            max_frames: 1024,
+            ring_frames: 32_768,
+            max_open_files: 160,
+            worker_threads: 0,
+            workgroup: None,
+            prime_timeout: Duration::from_secs(2),
+        }
+    }
+}
+
+enum DiskSide {
+    /// Driven by [`Player::fill`].
+    Inline(Box<Disk>),
+    Thread {
+        add: Sender<Producer>,
+        stop: Arc<AtomicBool>,
+        handle: Option<JoinHandle<()>>,
+    },
+}
+
+/// Owns everything about playing one song except the audio thread's half.
+/// Never used on the audio thread.
+pub struct Player {
+    bundle: PathBuf,
+    config: PlayerConfig,
+    rate: SampleRate,
+    ring_frames: usize,
+    cursor: Arc<Cursor>,
+    disk_shared: Arc<DiskShared>,
+    disk: DiskSide,
+    publisher: SwapPublisher<Plan>,
+    /// A plan the audio thread has had no room for yet.
+    pending: Option<Plan>,
+    sources: BTreeMap<SourceKey, (Arc<Schedule>, Arc<Ring>)>,
+    /// The order of the sources in the latest plan.
+    order: Vec<SourceKey>,
+    blends: HashMap<Id, Arc<Control>>,
+    strips: HashMap<Id, Strip>,
+    start: i64,
+    end: i64,
+    problems: BTreeSet<Problem>,
+    notes: Vec<String>,
+}
+
+/// The gains a song's mix settings ask for.
+struct Mix {
+    /// Per lane.
+    blends: HashMap<Id, f32>,
+    /// Per part, left and right: level, pan, mute and solo together.
+    strips: HashMap<Id, [f32; 2]>,
+}
+
+impl Mix {
+    fn of(song: &Song) -> Self {
+        let any_solo = song.parts.iter().any(|p| p.solo);
+        let strips = song.parts.iter().map(|part| {
+            let audible = !part.mute && (part.solo || !any_solo);
+            let level = if audible {
+                level_gain(part.level_centi_db)
+            } else {
+                0.0
+            };
+            (part.id, pan_gains(part.pan).map(|g| level * g))
+        });
+        let lanes = song.parts.iter().flat_map(|p| &p.lanes);
+        Self {
+            blends: lanes.map(|l| (l.id, blend_gain(l.blend))).collect(),
+            strips: strips.collect(),
+        }
+    }
+}
+
+impl Player {
+    /// Reads the active arrangement of `song`, whose bundle is at `bundle`.
+    /// The song must be valid, as one from `tonewood-project` is. Nothing is
+    /// read from the audio pool but file headers until the disk side runs:
+    /// see [`Self::fill`] and [`Self::start_disk_thread`].
+    pub fn open(
+        bundle: impl AsRef<Path>,
+        song: &Song,
+        config: PlayerConfig,
+    ) -> Result<(Self, PlayerAudio), PlaybackError> {
+        let bundle = bundle.as_ref().to_path_buf();
+        let spec = schedule(&bundle, song, config.sample_rate)?;
+        let max_frames = config.max_frames.max(1);
+        let ring_frames = config.ring_frames.max(4 * max_frames).next_power_of_two();
+        let cursor = Arc::new(Cursor::new());
+        let underruns = Arc::new(Underruns::default());
+        let disk_shared = Arc::new(DiskShared {
+            cursor: Arc::clone(&cursor),
+            problems: Mutex::new(BTreeSet::new()),
+            peak_open: AtomicUsize::new(0),
+        });
+        let disk = Disk::new(Arc::clone(&disk_shared), config.max_open_files);
+        let (publisher, swaps) = swap_channel(DEFAULT_SWAP_CAPACITY);
+        let mut player = Self {
+            bundle,
+            config: PlayerConfig {
+                max_frames,
+                ..config
+            },
+            rate: spec.rate,
+            ring_frames,
+            cursor: Arc::clone(&cursor),
+            disk_shared,
+            disk: DiskSide::Inline(Box::new(disk)),
+            publisher,
+            pending: None,
+            sources: BTreeMap::new(),
+            order: Vec::new(),
+            blends: HashMap::new(),
+            strips: HashMap::new(),
+            start: 0,
+            end: 0,
+            problems: BTreeSet::new(),
+            notes: Vec::new(),
+        };
+        let (plan, _) = player.plan(spec, &Mix::of(song), true)?;
+        let plan = plan.expect("the first plan is always built");
+        let scheduler = ParallelScheduler::new(SchedulerConfig {
+            worker_threads: config.worker_threads,
+            workgroup: config.workgroup,
+            ..SchedulerConfig::default()
+        });
+        let audio = PlayerAudio {
+            plan: Box::new(plan),
+            swaps,
+            scheduler,
+            cursor,
+            underruns,
+            generation: 1,
+            position: 0,
+            playing: false,
+        };
+        Ok((player, audio))
+    }
+
+    /// Takes in level, pan, blend, mute and solo alone, which the audio
+    /// thread ramps to. Cheap enough to call while a control is dragged.
+    pub fn update_mix(&mut self, song: &Song) {
+        self.set_mix(&Mix::of(song));
+    }
+
+    fn set_mix(&self, mix: &Mix) {
+        for (id, control) in &self.blends {
+            if let Some(&gain) = mix.blends.get(id) {
+                control.set(gain);
+            }
+        }
+        for (id, strip) in &self.strips {
+            if let Some(gains) = mix.strips.get(id) {
+                strip[0].set(gains[0]);
+                strip[1].set(gains[1]);
+            }
+        }
+    }
+
+    /// Takes in `spec`. Returns a plan if anything the audio thread reads has
+    /// changed, and the rings that are new in it.
+    fn plan(
+        &mut self,
+        spec: SongSchedule,
+        mix: &Mix,
+        first: bool,
+    ) -> Result<(Option<Plan>, Vec<Arc<Ring>>), PlaybackError> {
+        let order: Vec<SourceKey> = spec.sources.iter().map(|(key, _)| *key).collect();
+        let mut changed = first || order != self.order;
+        let mut sources = BTreeMap::new();
+        let mut producers = Vec::new();
+        for (key, schedule) in spec.sources {
+            match self.sources.get(&key) {
+                Some((old, ring)) if **old == schedule => {
+                    sources.insert(key, (Arc::clone(old), Arc::clone(ring)));
+                }
+                // A new ring, filled while the old one still plays.
+                _ => {
+                    changed = true;
+                    let schedule = Arc::new(schedule);
+                    let ring = Arc::new(Ring::new(self.ring_frames));
+                    producers.push(Producer::new(Arc::clone(&ring), Arc::clone(&schedule)));
+                    sources.insert(key, (schedule, ring));
+                }
+            }
+        }
+        // Only what the plan uses has controls, so a source that appears
+        // later starts at its settings instead of ramping to them.
+        let mut blends = HashMap::new();
+        let mut strips = HashMap::new();
+        let mut parts: Vec<Strip> = Vec::new();
+        let mut planned = Vec::with_capacity(order.len());
+        let mut part = None;
+        for key in &order {
+            if part != Some(key.part) {
+                part = Some(key.part);
+                let strip = self.strips.get(&key.part).cloned().unwrap_or_else(|| {
+                    mix.strips[&key.part].map(|g| Arc::new(Control::new(g, self.rate)))
+                });
+                strips.insert(key.part, strip.clone());
+                parts.push(strip);
+            }
+            let blend = key.lane.map(|lane| {
+                let control = self
+                    .blends
+                    .get(&lane)
+                    .cloned()
+                    .unwrap_or_else(|| Arc::new(Control::new(mix.blends[&lane], self.rate)));
+                blends.insert(lane, Arc::clone(&control));
+                control
+            });
+            planned.push(PlanSource {
+                ring: Arc::clone(&sources[key].1),
+                blend,
+                part: parts.len() - 1,
+            });
+        }
+        let plan = if changed {
+            let plan = Plan::new(planned, parts, self.config.max_frames);
+            Some(plan.map_err(PlaybackError::Graph)?)
+        } else {
+            None
+        };
+        // Nothing above changed the player, so an error leaves it as it was.
+        let fresh = producers.iter().map(|p| Arc::clone(p.ring())).collect();
+        for producer in producers {
+            match &mut self.disk {
+                DiskSide::Inline(disk) => disk.add(producer),
+                DiskSide::Thread { add, .. } => {
+                    // The thread only ends when the player does.
+                    let _ = add.send(producer);
+                }
+            }
+        }
+        self.sources = sources;
+        self.order = order;
+        self.blends = blends;
+        self.strips = strips;
+        self.start = spec.start;
+        self.end = spec.end;
+        self.problems = spec.problems;
+        self.notes = spec.notes;
+        Ok((plan, fresh))
+    }
+
+    /// Takes in an edited song. Mix changes ramp. Changed clips are buffered
+    /// from the playhead and then swapped in at the next block, so the old
+    /// audio plays until then; sources that did not change are not touched.
+    ///
+    /// With a disk thread this blocks until the new audio is buffered, at most
+    /// [`PlayerConfig::prime_timeout`]. On an error nothing changes.
+    pub fn update(&mut self, song: &Song) -> Result<(), PlaybackError> {
+        let spec = schedule(&self.bundle, song, Some(self.rate))?;
+        let mix = Mix::of(song);
+        let (plan, fresh) = self.plan(spec, &mix, false)?;
+        self.set_mix(&mix);
+        if let Some(plan) = plan {
+            self.prime(&fresh);
+            self.pending = Some(plan);
+        }
+        self.maintain();
+        Ok(())
+    }
+
+    fn prime(&mut self, rings: &[Arc<Ring>]) {
+        match &mut self.disk {
+            DiskSide::Inline(disk) => disk.fill(),
+            DiskSide::Thread { .. } => {
+                let deadline = Instant::now() + self.config.prime_timeout;
+                while Instant::now() < deadline {
+                    let (generation, position) = self.cursor.load();
+                    let ready = rings
+                        .iter()
+                        .all(|r| r.holds(generation, position, r.capacity() / 2));
+                    if ready {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        }
+    }
+
+    /// Frees what the audio thread has finished with and publishes a plan it
+    /// had no room for. Call now and then while playing.
+    pub fn maintain(&mut self) {
+        self.publisher.collect_garbage();
+        if let Some(plan) = self.pending.take() {
+            self.pending = self.publisher.publish(plan).err();
+        }
+    }
+
+    /// Buffers every source from the playhead, on this thread. For offline
+    /// use; does nothing once the disk thread runs.
+    pub fn fill(&mut self) {
+        if let DiskSide::Inline(disk) = &mut self.disk {
+            disk.fill();
+        }
+    }
+
+    /// Moves the disk side to its own thread, for live playback.
+    pub fn start_disk_thread(&mut self) -> std::io::Result<()> {
+        if matches!(self.disk, DiskSide::Thread { .. }) {
+            return Ok(());
+        }
+        let (add, added) = channel::<Producer>();
+        let (give, given) = channel::<Box<Disk>>();
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        let handle = std::thread::Builder::new()
+            .name("tonewood-playback-disk".into())
+            .spawn(move || {
+                let Ok(mut disk) = given.recv() else { return };
+                while !flag.load(Ordering::Acquire) {
+                    while let Ok(producer) = added.try_recv() {
+                        disk.add(producer);
+                    }
+                    if disk.service() == 0 {
+                        std::thread::sleep(Duration::from_micros(500));
+                    }
+                }
+            })?;
+        // Handed over only once there is a thread to hold it.
+        let thread = DiskSide::Thread {
+            add,
+            stop,
+            handle: Some(handle),
+        };
+        if let DiskSide::Inline(disk) = std::mem::replace(&mut self.disk, thread) {
+            let _ = give.send(disk);
+        }
+        Ok(())
+    }
+
+    /// Renders `from..to` in blocks of `block` frames, driving the disk side
+    /// and `audio` in step: the same path as playing, with no underruns. Each
+    /// block goes to `sink` as left and right. Not for use with a disk thread.
+    pub fn render<E>(
+        &mut self,
+        audio: &mut PlayerAudio,
+        from: i64,
+        to: i64,
+        block: usize,
+        mut sink: impl FnMut(&[f32], &[f32]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let block = block.max(1);
+        let (mut left, mut right) = (vec![0.0_f32; block], vec![0.0_f32; block]);
+        audio.locate(from);
+        // A stopped block sets the faders where they are, without a ramp.
+        audio.stop();
+        audio.process(&mut [], 0);
+        audio.play();
+        let mut frame = from;
+        while frame < to {
+            let n = (to - frame).min(block as i64) as usize;
+            // A block may be longer than a ring.
+            let mut done = 0;
+            while done < n {
+                let m = (n - done).min(self.config.max_frames);
+                self.fill();
+                let mut outputs = [&mut left[done..done + m], &mut right[done..done + m]];
+                audio.process(&mut outputs, m);
+                done += m;
+            }
+            sink(&left[..n], &right[..n])?;
+            frame += n as i64;
+        }
+        audio.stop();
+        Ok(())
+    }
+
+    pub fn sample_rate(&self) -> SampleRate {
+        self.rate
+    }
+
+    /// The frames a render of the whole song covers: from the earlier of 0 and
+    /// the first clip to the later of the arrangement's end and the last
+    /// clip's end.
+    pub fn extent(&self) -> (i64, i64) {
+        (self.start, self.end)
+    }
+
+    /// Audio that could not be played, found when the song was read or while
+    /// streaming.
+    pub fn problems(&self) -> Vec<Problem> {
+        let mut all = self.problems.clone();
+        if let Ok(streaming) = self.disk_shared.problems.lock() {
+            all.extend(streaming.iter().cloned());
+        }
+        all.into_iter().collect()
+    }
+
+    /// What the song asks for that playback does not do, in plain words.
+    pub fn notes(&self) -> &[String] {
+        &self.notes
+    }
+
+    /// The most audio files the disk side has had open at once.
+    pub fn peak_open_files(&self) -> usize {
+        self.disk_shared.peak_open.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        if let DiskSide::Thread { stop, handle, .. } = &mut self.disk {
+            stop.store(true, Ordering::Release);
+            if let Some(handle) = handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+}

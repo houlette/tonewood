@@ -5,6 +5,7 @@ members = [
     "crates/tonewood-kernel",
     "crates/tonewood-ffi",
     "crates/tonewood-project",
+    "crates/tonewood-playback",
     "crates/daw-cli",
 ]
 
@@ -22,3 +23,4 @@ serde_json = { version = "1.0.108", features = ["float_roundtrip"] }
 tonewood-dsp = { path = "crates/tonewood-dsp" }
 tonewood-kernel = { path = "crates/tonewood-kernel" }
 tonewood-project = { path = "crates/tonewood-project" }
+tonewood-playback = { path = "crates/tonewood-playback" }

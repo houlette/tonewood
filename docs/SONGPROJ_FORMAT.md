@@ -85,6 +85,48 @@ Audio time is worked out by
 [`tempo_map.rs`](../crates/tonewood-dsp/src/tempo_map.rs), which documents how
 curves are integrated.
 
+## How a song plays
+
+`crates/tonewood-playback` plays the active arrangement.
+
+**Which clips, and when.** A clip placed in a section plays if the section is
+in the arrangement; a clip counted from the song start always does. It starts
+on the timeline's sample for its position and plays `length_frames` of its
+take from `source_offset_frames`, unstretched, even past its section's end. A
+pickup before the song starts at a negative frame. There is no resampling:
+every take that plays must be at the playback rate. A mono take feeds both
+sides; of more than two channels the first two play.
+
+**Sources.** Each lane is a source, and so are a part's clips without a lane.
+Clips of one source that overlap are added together.
+
+**Gains**, in the order applied:
+
+| Value | Linear gain |
+| --- | --- |
+| clip `gain_centi_db` | `10^(value / 2000)` |
+| clip fades | `sqrt(s)`, `s = x * x * (3 - 2x)` |
+| lane `blend` | `blend / 500` (500 unity, 0 silent, 1000 +6 dB) |
+| part `level_centi_db` | `10^(value / 2000)`; -12000 is silence |
+| part `pan`, `p = pan / 1000` | left `sqrt(1 - p)`, right `sqrt(1 + p)` |
+
+For a fade-in `x` runs from 0 on the clip's first frame to 1 at
+`fade_in_frames`; for a fade-out it is the frames left in the clip over
+`fade_out_frames`. So a fade-out under a fade-in of the same length keeps
+constant power. A lane pair set by one slider, such as DI/amp, stores `a` and
+`1000 - a`. Pan is constant power and exactly unity at the centre, +3 dB on
+the near side at either end. Mute wins over solo, and with any part soloed the
+others are silent. Lanes are summed into their part and parts into the master,
+both at 64 bits; there is no limiter.
+
+**Not yet applied:** `distance`, mix snapshots, adjustments, curves and the
+fade-out. Playback says which of these a song uses.
+
+**Audio that cannot be played** (missing, unreadable, shorter than its take,
+or changed since the song was read) leaves its clip silent, is reported, and
+does not stop playback. Before a render this is an error unless
+`--allow-missing`.
+
 ## Compatibility
 
 Fields this version does not know are kept, on every object, through load,

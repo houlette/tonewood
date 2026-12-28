@@ -5,8 +5,10 @@
 mod graph_checks;
 mod headphones;
 mod monitor_checks;
+mod playback_checks;
 mod project_checks;
 mod project_cmd;
+mod project_render;
 mod stream_checks;
 mod tempo_checks;
 
@@ -363,12 +365,15 @@ fn run_verify(json: bool) -> bool {
     // newer format
     // 25-29. P2.5 tempo map round trip, curves, odd bars, block size, cues off
     // the mains
+    // 30-35. P4.1 playing a song: null, placement, crossfade, block size and
+    // workers, locate, a thousand clips
     for c in graph_checks::run_graph_checks()
         .into_iter()
         .chain(stream_checks::run_stream_checks())
         .chain(monitor_checks::run_monitor_checks())
         .chain(project_checks::run_project_checks())
         .chain(tempo_checks::run_tempo_checks())
+        .chain(playback_checks::run_playback_checks())
     {
         results.push(GateResult {
             name: c.name.to_string(),
@@ -543,7 +548,9 @@ fn print_usage() {
                                 [--duration-secs 3.0] [--json]\n\
            daw-cli project new <NAME.songproj> [--title <TITLE>]\n\
            daw-cli project info|check <NAME.songproj>\n\
-           daw-cli project click <NAME.songproj> --out <PATH> [--sample-rate 48000] [--cues]"
+           daw-cli project click <NAME.songproj> --out <PATH> [--sample-rate 48000] [--cues]\n\
+           daw-cli project render <NAME.songproj> --out <PATH> [--sample-rate <HZ>]\n\
+                                  [--bit-depth 32f|24] [--allow-missing]"
     );
 }
 
