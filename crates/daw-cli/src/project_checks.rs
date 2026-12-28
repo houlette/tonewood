@@ -12,13 +12,13 @@ use crate::graph_checks::GraphCheck;
 
 const WAIT: Duration = Duration::from_secs(60);
 
-type Outcome = Result<String, String>;
+pub(crate) type Outcome = Result<String, String>;
 
-fn text(e: impl std::fmt::Display) -> String {
+pub(crate) fn text(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-fn ensure(ok: bool, what: &str) -> Result<(), String> {
+pub(crate) fn ensure(ok: bool, what: &str) -> Result<(), String> {
     if ok {
         Ok(())
     } else {
@@ -166,7 +166,7 @@ fn check_newer_format(dir: &Path) -> Outcome {
     Ok("format 99 refused and left untouched".into())
 }
 
-fn run(name: &'static str, check: fn(&Path) -> Outcome) -> GraphCheck {
+pub(crate) fn run(name: &'static str, check: fn(&Path) -> Outcome) -> GraphCheck {
     let result = in_folder(name, check);
     GraphCheck {
         name,

@@ -3,10 +3,12 @@
 //! used by the macOS Tonewood application.
 
 mod graph_checks;
+mod headphones;
 mod monitor_checks;
 mod project_checks;
 mod project_cmd;
 mod stream_checks;
+mod tempo_checks;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -359,11 +361,14 @@ fn run_verify(json: bool) -> bool {
     // 16-20. P1.4 safety latch, cue tilt, unprinted reverb, CueMix mode, MIDI
     // 21-24. P2.2 song bundle round trip, undo across restarts, torn journal,
     // newer format
+    // 25-29. P2.5 tempo map round trip, curves, odd bars, block size, cues off
+    // the mains
     for c in graph_checks::run_graph_checks()
         .into_iter()
         .chain(stream_checks::run_stream_checks())
         .chain(monitor_checks::run_monitor_checks())
         .chain(project_checks::run_project_checks())
+        .chain(tempo_checks::run_tempo_checks())
     {
         results.push(GateResult {
             name: c.name.to_string(),
@@ -537,7 +542,8 @@ fn print_usage() {
            daw-cli stream-bench [--streams 128] [--buffer-size 128] [--sample-rate 48000]\n\
                                 [--duration-secs 3.0] [--json]\n\
            daw-cli project new <NAME.songproj> [--title <TITLE>]\n\
-           daw-cli project info|check <NAME.songproj>"
+           daw-cli project info|check <NAME.songproj>\n\
+           daw-cli project click <NAME.songproj> --out <PATH> [--sample-rate 48000] [--cues]"
     );
 }
 
