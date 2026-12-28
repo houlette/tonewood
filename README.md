@@ -61,7 +61,8 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # Dirac-impulse PDC 0-sample drift, sidechain PDC, 1000-track 64f summing,
 # serial-vs-parallel bit identity, SSD streaming null / underrun / restart,
 # BWF capture TimeReference, click accuracy, Tap Tempo, 128-stream RAM budget,
-# safety latch, cue tilt, unprinted reverb, hardware-direct mode, MIDI timing)
+# safety latch, cue tilt, unprinted reverb, hardware-direct mode, MIDI timing,
+# .songproj round trip, undo across restarts, torn journal, newer format)
 cargo run -p daw-cli -- verify
 
 # Render a deterministic Open-G Broadcast WAV (BWF) offline
@@ -106,13 +107,25 @@ No CoreAudio HAL or CoreMIDI binding yet, and nothing here has been tested on an
 - **I/O aliases** (`aliases.rs`): versioned text file, replaced atomically. The MOTU UltraLite-mk3 Hybrid name template assumes a channel order that is **unverified on hardware**, so all its kinds and roles are Unknown until confirmed.
 - **MIDI** (`midi`): MIDI 1.0 byte-stream and UMP channel voice parsing, one lock-free ring per port, time-ordered merge with sample offsets; a port that overflows is reset (sustain off, all notes off).
 
+### The `.songproj` song file (P2.2, headless)
+
+`tonewood-project` holds the song model, one edit API with named undo steps, crash-proof saving and undo that survives restarts. No UI uses it yet, and it has not been run on macOS or tested against power loss. The format is in [`docs/SONGPROJ_FORMAT.md`](docs/SONGPROJ_FORMAT.md); `./scripts/verify-p2-2.sh` runs its gates.
+
+```bash
+cargo run -p daw-cli -- project new "River.songproj" --title "River"
+cargo run -p daw-cli -- project info "River.songproj"
+cargo run -p daw-cli -- project check "River.songproj"   # non-zero exit if damaged
+```
+
+An edit counts as saved once its journal record is synced; `Project::status` reports saved, saving or failed. After a failed write no further edits are accepted until a retry succeeds.
+
 ---
 
 ## Repository Guide
 
 | File | Purpose |
 | --- | --- |
-| [`Cargo.toml`](Cargo.toml) | Root Rust workspace (`tonewood-dsp`, `tonewood-kernel`, `tonewood-ffi`, `daw-cli`) |
+| [`Cargo.toml`](Cargo.toml) | Root Rust workspace (`tonewood-dsp`, `tonewood-kernel`, `tonewood-ffi`, `tonewood-project`, `daw-cli`) |
 | [`docs/SPECIFICATION.md`](docs/SPECIFICATION.md) | Complete Product & Engineering Requirements Specification |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | Performance budgets, hardware rig, and 8-Phase Milestone matrix |
 | [`daw_prototype.html`](daw_prototype.html) | Self-contained interactive 4-Lens & 6-Band-Part UI reference blueprint (open directly in any browser) |
