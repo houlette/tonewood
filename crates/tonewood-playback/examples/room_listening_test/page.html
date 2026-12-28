@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name=viewport content="width=device-width,initial-scale=1"><title>Studio room listening test</title>
+
+<style>
+:root{color-scheme:light dark}body{font:17px/1.5 system-ui;max-width:34rem;margin:0 auto;padding:1.5rem 1rem}
+h1{font-size:1.4rem;margin:0 0 .5rem}h2{font-size:1rem;margin:1.5rem 0 .5rem}.g{display:grid;gap:.5rem}
+button{font:inherit;padding:.8rem 1rem;border:1px solid #8886;border-radius:.6rem;background:#8881;color:inherit;text-align:left}
+button[aria-pressed=true]{background:#2f6b4f;color:#fff;border-color:#2f6b4f}
+#play{width:100%;text-align:center;font-weight:600}small{opacity:.75}
+</style>
+<h1>Studio room listening test</h1><p>Synthetic vocal, guitar, bass and drums, rendered by Tonewood's playback engine. It loops; switch while it plays. Headphones help.</p>
+<button id=play>Loading…</button><h2>Room</h2><div class=g id=room></div><h2>Distance</h2><div class=g id=dist></div>
+<p><small>Typical mix: vocal 18%, guitar 36%, bass 10%, drums 50%. With everything close no room is heard, so all three rooms are the same. Levels are not matched.</small></p>
+<script>
+const D=/*CLIPS*/;let room="barn",dist="mix",ctx,nodes=null,on=false;
+const B={};
+const R=[["barn","Wood Barn Studio"],["booth","Tight 70s Dry Booth"],["plate","Warm Vocal Plate"]],X=[["close","Everything close (no room)"],["mix","Typical mix"],["back","Everything at the back"]];
+const P=document.getElementById("play"),key=()=>dist=="close"?"close":room+"-"+dist;
+function draw(id,L,get,set){const e=document.getElementById(id);e.innerHTML="";for(const[k,t]of L){const b=document.createElement("button");b.textContent=t;b.setAttribute("aria-pressed",get()==k);b.onclick=()=>{set(k);all()};e.append(b)}}
+function mix(){if(nodes)for(const k in nodes)nodes[k].g.gain.setTargetAtTime(k==key()?1:0,ctx.currentTime,.015)}
+function all(){draw("room",R,()=>room,k=>{room=k;if(dist=="close")dist="mix"});draw("dist",X,()=>dist,k=>dist=k);mix()}
+P.onclick=async()=>{if(!ctx){ctx=new AudioContext();P.textContent="Loading…";await Promise.all(Object.keys(D).map(async k=>{B[k]=await ctx.decodeAudioData(Uint8Array.from(atob(D[k]),c=>c.charCodeAt(0)).buffer)}))}
+await ctx.resume();if(on){for(const k in nodes)nodes[k].s.stop();nodes=null}else{nodes={};
+const t=ctx.currentTime+.1;for(const k in B){const s=ctx.createBufferSource(),g=ctx.createGain();s.buffer=B[k];s.loop=true;g.gain.value=k==key()?1:0;s.connect(g).connect(ctx.destination);s.start(t);nodes[k]={s,g}}}on=!on;P.textContent=on?"Stop":"Play"};P.textContent="Play";all()
+</script>
+</html>

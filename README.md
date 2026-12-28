@@ -144,6 +144,12 @@ cargo run -p daw-cli -- project click "River.songproj" --out test-renders/headph
 cargo run -p daw-cli -- project render "River.songproj" --out test-renders/river.wav --bit-depth 24
 ```
 
+To compare the studio rooms by ear, build a page that plays a short synthetic band in each of them, then open `test-renders/studio-rooms.html` in a browser:
+
+```bash
+cargo run --release -p tonewood-playback --example room_listening_test
+```
+
 ---
 
 ## Repository Guide
