@@ -17,7 +17,8 @@
 //! read for the old position can be heard.
 //!
 //! Playing and offline rendering are the same code: [`Player::render`] drives
-//! the disk side and the audio half in step.
+//! the disk side and the audio half in step. Only the short fades on play,
+//! stop and locate are left out of a render.
 
 mod audio;
 mod disk;
@@ -28,7 +29,7 @@ mod ring;
 mod schedule;
 
 pub use audio::PlayerAudio;
-pub use mix::{blend_gain, fade_gain, gain_from_centi_db, level_gain, pan_gains};
+pub use mix::{blend_gain, fade_gain, gain_from_centi_db, level_gain, pan_gains, FADE_MS};
 pub use player::{Player, PlayerConfig};
 pub use schedule::{PlaybackError, Problem, ProblemKind};
 

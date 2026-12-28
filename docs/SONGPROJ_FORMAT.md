@@ -119,6 +119,12 @@ the near side at either end. Mute wins over solo, and with any part soloed the
 others are silent. Lanes are summed into their part and parts into the master,
 both at 64 bits; there is no limiter.
 
+**Play, stop and locate** fade over 10 ms, so they do not click. Play starts
+once the disk side is ready and fades in. Stop, and a locate while sounding,
+fade out over the audio that follows the playhead, but the reported position
+does not move with that fade: it stays where playback stopped, or shows the new
+place at once. A render has no such fades.
+
 **Not yet applied:** `distance`, mix snapshots, adjustments, curves and the
 fade-out. Playback says which of these a song uses.
 
