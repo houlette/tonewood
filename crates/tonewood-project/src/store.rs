@@ -340,17 +340,16 @@ pub(crate) fn load(root: &Path, history_limit: usize) -> Result<Loaded, ProjectE
                         doc.next_id = doc.next_id.max(record.next_id);
                         report.recovered_edits += 1;
                         // Records the saved history already covers.
-                        if saved.as_ref().map_or(true, |s| s.seq < seq) {
-                            match record.kind {
-                                Kind::Edit | Kind::Merge => history.edit(
-                                    &record.label,
-                                    &record.changes,
-                                    record.kind == Kind::Merge,
-                                    history_limit,
-                                ),
-                                Kind::Undo => history.undone(),
-                                Kind::Redo => history.redone(),
-                            }
+                        if saved.as_ref().map_or(true, |s| s.seq < seq)
+                            && !history.replay(
+                                seq,
+                                record.kind,
+                                &record.label,
+                                &record.changes,
+                                history_limit,
+                            )
+                        {
+                            discarded = true;
                         }
                         match_history!();
                     }
@@ -375,7 +374,10 @@ pub(crate) fn load(root: &Path, history_limit: usize) -> Result<Loaded, ProjectE
         report
             .problems
             .push("the undo history does not match the song, so it starts afresh".into());
-        set_aside.push(history_file);
+        // Keep what was there, unless there is nothing or it is kept already.
+        if has_journal_dir && is_file(&history_file)? && !set_aside.contains(&history_file) {
+            set_aside.push(history_file);
+        }
     }
     let stale = !clean || !set_aside.is_empty();
     Ok(Loaded {

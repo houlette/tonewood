@@ -237,13 +237,12 @@ impl Project {
         self.saver.wait_saved(seq, timeout)
     }
 
-    /// Waits until every accepted edit is on disk.
+    /// Waits until every accepted edit is on disk and the saving thread has
+    /// nothing left to write.
     pub fn flush(&self, timeout: Duration) -> Result<(), ProjectError> {
         self.saver.wait_saved(self.doc.journal_seq, timeout)?;
-        match self.saver.failure() {
-            Some(reason) => Err(ProjectError::SaveFailed(reason)),
-            None => Ok(()),
-        }
+        // An automatic checkpoint may still be renaming files.
+        self.saver.wait_checkpoints(timeout)
     }
 
     fn send_checkpoint(&mut self) {
@@ -332,8 +331,13 @@ impl Project {
             && self.history.redo.is_empty()
             && !self.history.undo.is_empty();
         self.gesture = gesture.map(str::to_string);
-        self.history
-            .edit(label, &changes, merge, self.options.history_limit);
+        self.history.edit(
+            self.doc.journal_seq + 1,
+            label,
+            &changes,
+            merge,
+            self.options.history_limit,
+        );
         self.doc.song = song;
         self.doc.next_id = next_id;
         let kind = if merge { Kind::Merge } else { Kind::Edit };
@@ -404,10 +408,15 @@ impl Project {
         };
         let label = step.label.clone();
         let mut song = self.doc.song.clone();
-        patch::apply(&mut song, &changes)
+        let applied = patch::apply(&mut song, &changes)
             .map_err(str::to_string)
-            .and_then(|()| validate(&song))
-            .map_err(ProjectError::Invalid)?;
+            .and_then(|()| validate(&song));
+        if applied.is_err() {
+            // Keeping the step would block every step under it for good.
+            self.history = History::default();
+            self.send_checkpoint();
+            return Err(ProjectError::HistoryLost);
+        }
         self.doc.song = song;
         if kind == Kind::Undo {
             self.history.undone();

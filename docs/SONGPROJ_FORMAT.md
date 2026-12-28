@@ -66,3 +66,7 @@ skips records `project.json` already includes, so a crash at any point is safe.
 Opening drops an unfinished last record. Damage anywhere else, or a journal or
 history that does not match `project.json`, is reported; everything before it
 is kept and the file is preserved as `<name>.damaged-<n>`.
+
+The history also starts afresh, and says so, if a replayed undo, redo or drag
+update does not follow from it (an earlier part is missing), or if an undo or
+redo step no longer fits the song. The song itself is not affected.

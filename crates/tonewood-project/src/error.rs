@@ -18,6 +18,9 @@ pub enum ProjectError {
     /// Saving is failing, so no further edits are taken until
     /// [`Project::retry`](crate::Project::retry) succeeds.
     SaveFailed(String),
+    /// An undo or redo step did not fit the song. The song is unchanged and
+    /// the history has been dropped.
+    HistoryLost,
     /// The disk did not answer in time; the save is still pending.
     Timeout,
 }
@@ -37,6 +40,11 @@ impl fmt::Display for ProjectError {
             Self::Locked => write!(f, "the song is already open"),
             Self::Invalid(why) => write!(f, "{why}"),
             Self::SaveFailed(why) => write!(f, "the song is not being saved: {why}"),
+            Self::HistoryLost => write!(
+                f,
+                "the undo history does not match the song, so it starts afresh; \
+                 the song is unchanged"
+            ),
             Self::Timeout => write!(f, "the disk has not finished saving yet"),
         }
     }
