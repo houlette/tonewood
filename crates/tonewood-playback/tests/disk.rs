@@ -32,9 +32,14 @@ fn a_stalled_disk_is_silence_that_shifts_nothing() {
     let take = rig.take(&[ramp(100_000)]);
     rig.clip(0, None, take, 0);
     let (mut player, mut audio) = rig.open(config());
-    audio.play();
+    fade_in(&mut player, &mut audio);
+    audio.locate(0);
+    process(&mut audio, FADE);
+    // Nothing has been read for the new place, so it waits there.
+    assert_eq!(process(&mut audio, 700)[0], vec![0.0; 700]);
+    assert_eq!((audio.position(), audio.underrun_frames()), (0, 0));
     let got = step(&mut player, &mut audio, 512);
-    assert_eq!(got[0], ramp(512));
+    assert_eq!(got[0][FADE..], ramp(512)[FADE..]);
     // The disk stops. What was buffered plays, then silence.
     let got = process(&mut audio, 10_000);
     let buffered = got[0].iter().take_while(|&&x| x != 0.0).count();
@@ -53,19 +58,19 @@ fn a_stalled_disk_is_silence_that_shifts_nothing() {
 
 const SOURCES: usize = 8;
 
-/// How many of the sources are sounding at `frame`; anything that is not a
-/// whole number of them came from somewhere else.
-fn sources_heard(x: f32, frame: i64, frames: usize) -> usize {
+/// How many of the sources are sounding at `frame`, played at `gain`;
+/// anything that is not a whole number of them came from somewhere else.
+fn sources_heard(x: f32, frame: i64, gain: f32, frames: usize) -> usize {
     let one = value(frame, frames);
-    if one == 0.0 {
+    if one * gain == 0.0 {
         assert_eq!(x, 0.0, "sound at {frame}, where there is none");
         return SOURCES;
     }
-    let n = (x / one).round();
+    let n = (x / (one * gain)).round();
     assert!(
-        n >= 0.0 && n <= SOURCES as f32 && n * one == x,
+        n >= 0.0 && n <= SOURCES as f32 && n * one * gain == x,
         "stale or shifted audio at {frame}: {x} is {} sources",
-        x / one
+        x / (one * gain)
     );
     n as usize
 }
@@ -99,7 +104,11 @@ fn a_real_disk_thread_and_constant_locates_never_play_stale_audio() {
     let mut random = Random::new(11);
     for turn in 0..300 {
         let at = random.range(-2000, FRAMES as i64);
+        // Out of the old place, so that all that follows is the new one.
         audio.locate(at);
+        process(&mut audio, FADE);
+        // The disk thread may have been quick enough for it to have started.
+        let mut level = (audio.position() - at) as usize;
         // Sometimes without waiting: whatever is there must still be right.
         let primed = turn % 3 == 0;
         if primed {
@@ -109,9 +118,18 @@ fn a_real_disk_thread_and_constant_locates_never_play_stale_audio() {
         // At most half a ring, which is what priming promises.
         for _ in 0..random.range(1, 4) {
             let position = audio.position();
-            let got = process(&mut audio, random.range(1, RING as i64 / 8) as usize);
+            let frames = random.range(1, RING as i64 / 8) as usize;
+            let got = process(&mut audio, frames);
+            if audio.position() == position {
+                // Still waiting for the disk.
+                assert!(!primed && got[0].iter().all(|&x| x == 0.0));
+                continue;
+            }
+            assert_eq!(audio.position(), position + frames as i64);
             for (i, &x) in got[0].iter().enumerate() {
-                let heard = sources_heard(x, position + i as i64, FRAMES);
+                let gain = fade_level(level);
+                level += 1;
+                let heard = sources_heard(x, position + i as i64, gain, FRAMES);
                 if primed {
                     assert_eq!(heard, SOURCES, "missing after priming, turn {turn}");
                 }
@@ -126,7 +144,9 @@ fn a_real_disk_thread_and_constant_locates_never_play_stale_audio() {
     }
     // Edits while the thread runs: the update waits for the new audio.
     audio.locate(1000);
+    process(&mut audio, FADE);
     wait_primed(&mut audio);
+    process(&mut audio, FADE);
     for edit in 1..10 {
         for clip in &mut rig.song.clips {
             clip.source_offset_frames = edit * 100;
@@ -207,8 +227,9 @@ fn a_file_truncated_or_replaced_mid_play_is_silenced_and_named() {
         }
         // Back to the start, so that the file is opened again.
         audio.locate(0);
+        process(&mut audio, FADE);
         let out = play(&mut player, &mut audio, 70_000);
-        assert!(out[..40_000].iter().all(|&x| x == 0.25), "{replaced}");
+        assert!(out[FADE..40_000].iter().all(|&x| x == 0.25), "{replaced}");
         assert_eq!(audio.underrun_frames(), 0);
         let problems = player.problems();
         let want = if replaced {

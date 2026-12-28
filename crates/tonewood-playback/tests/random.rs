@@ -96,12 +96,14 @@ fn playback_matches_a_mixer_that_holds_the_whole_song_in_memory() {
         let (mut player, mut audio) = rig.open(config());
         let mut reference = Reference::new(&rig);
         audio.play();
-        let mut position = 0;
+        let mut transport = Transport::default();
+        transport.play();
         for turn in 0..60 {
             match random.range(0, 9) {
                 0 => {
-                    position = random.range(-6000, 32_000);
-                    audio.locate(position);
+                    let to = random.range(-6000, 32_000);
+                    audio.locate(to);
+                    transport.locate(to);
                 }
                 1 | 2 => {
                     change(&mut rig, &mut random, &lanes, &takes, section);
@@ -109,22 +111,28 @@ fn playback_matches_a_mixer_that_holds_the_whole_song_in_memory() {
                     reference.update(&rig);
                 }
                 3 => {
+                    // Often shorter than the fade-out.
                     audio.stop();
-                    process(&mut audio, 10);
-                    reference.snap();
+                    transport.stop();
+                    let frames = random.range(0, 1000) as usize;
+                    let got = step(&mut player, &mut audio, frames);
+                    let want = transport.play_block(&mut reference, frames);
+                    assert_same(&got, &want, &format!("seed {seed} turn {turn} stopping"));
                     audio.play();
+                    transport.play();
                 }
                 _ => {}
             }
             let frames = random.range(1, 3000) as usize;
             let got = step(&mut player, &mut audio, frames);
-            let want = reference.play(position, frames);
+            let position = transport.position;
+            let want = transport.play_block(&mut reference, frames);
             assert_same(
                 &got,
                 &want,
                 &format!("seed {seed} turn {turn} at {position}"),
             );
-            position += frames as i64;
+            assert_eq!(audio.position(), transport.position);
         }
         assert_eq!(audio.underrun_frames(), 0, "seed {seed}");
         assert!(player.problems().is_empty(), "{:?}", player.problems());
