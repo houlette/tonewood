@@ -144,9 +144,18 @@ cargo run -p daw-cli -- project click "River.songproj" --out test-renders/headph
 cargo run -p daw-cli -- project render "River.songproj" --out test-renders/river.wav --bit-depth 24
 ```
 
-### Loudness and true peak (P6.2, metering only)
+### Loudness, true peak and the limiter (P6.2, headless)
 
-`LoudnessMeter` in `tonewood-dsp` measures integrated, short-term and momentary loudness to ITU-R BS.1770-4, and true peak, at every supported rate and without touching the heap while it runs. `project render` prints them for each render, before any clipping to 24 bits. It is checked against the synthetic test signals of EBU Tech 3341, not the recorded ones, and only measures stereo. Nothing displays it live yet; the limiter, phase meter and reference deck of `[P6.2]` are still to come.
+`LoudnessMeter` in `tonewood-dsp` measures integrated, short-term and momentary loudness to ITU-R BS.1770-4, and true peak, at every supported rate and without touching the heap while it runs. `project render` prints them for each render, before any clipping to 24 bits. It is checked against the synthetic test signals of EBU Tech 3341, not the recorded ones, and only measures stereo. Nothing displays it live yet; the rest of the master chain, the phase meter and the reference deck of `[P6.2]` are still to come.
+
+`TruePeakLimiter` keeps a stereo mix under a true-peak ceiling. It looks ahead by 5 to 9 ms, depending on the sample rate, turns both sides down alike, and passes anything under the ceiling bit for bit. `project render` applies it when asked, and takes its delay out again:
+
+```bash
+# 4 dB louder, never above -1 dBTP
+cargo run -p daw-cli -- project render "River.songproj" --out test-renders/river-loud.wav --gain-db 4 --limit -1
+```
+
+It is not part of live playback or the song file yet, and nobody has judged it by ear.
 
 ---
 

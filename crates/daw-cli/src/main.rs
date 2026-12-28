@@ -368,7 +368,7 @@ fn run_verify(json: bool) -> bool {
     // the mains
     // 30-35. P4.1 playing a song: null, placement, crossfade, block size and
     // workers, locate, a thousand clips
-    // Last: P6.2 loudness and true-peak calibration
+    // Last: P6.2 loudness and true-peak calibration, true-peak limiter
     for c in graph_checks::run_graph_checks()
         .into_iter()
         .chain(stream_checks::run_stream_checks())
@@ -553,7 +553,8 @@ fn print_usage() {
            daw-cli project info|check <NAME.songproj>\n\
            daw-cli project click <NAME.songproj> --out <PATH> [--sample-rate 48000] [--cues]\n\
            daw-cli project render <NAME.songproj> --out <PATH> [--sample-rate <HZ>]\n\
-                                  [--bit-depth 32f|24] [--allow-missing]"
+                                  [--bit-depth 32f|24] [--allow-missing]\n\
+                                  [--gain-db 0.0] [--limit <CEILING dBTP>]"
     );
 }
 
