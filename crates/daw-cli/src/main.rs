@@ -4,6 +4,7 @@
 
 mod graph_checks;
 mod headphones;
+mod loudness_checks;
 mod monitor_checks;
 mod playback_checks;
 mod project_checks;
@@ -367,6 +368,7 @@ fn run_verify(json: bool) -> bool {
     // the mains
     // 30-35. P4.1 playing a song: null, placement, crossfade, block size and
     // workers, locate, a thousand clips
+    // Last: P6.2 loudness and true-peak calibration
     for c in graph_checks::run_graph_checks()
         .into_iter()
         .chain(stream_checks::run_stream_checks())
@@ -374,6 +376,7 @@ fn run_verify(json: bool) -> bool {
         .chain(project_checks::run_project_checks())
         .chain(tempo_checks::run_tempo_checks())
         .chain(playback_checks::run_playback_checks())
+        .chain(loudness_checks::run_loudness_checks())
     {
         results.push(GateResult {
             name: c.name.to_string(),

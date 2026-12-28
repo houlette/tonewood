@@ -144,6 +144,10 @@ cargo run -p daw-cli -- project click "River.songproj" --out test-renders/headph
 cargo run -p daw-cli -- project render "River.songproj" --out test-renders/river.wav --bit-depth 24
 ```
 
+### Loudness and true peak (P6.2, metering only)
+
+`LoudnessMeter` in `tonewood-dsp` measures integrated, short-term and momentary loudness to ITU-R BS.1770-4, and true peak, at every supported rate and without touching the heap while it runs. `project render` prints them for each render, before any clipping to 24 bits. It is checked against the synthetic test signals of EBU Tech 3341, not the recorded ones, and only measures stereo. Nothing displays it live yet; the limiter, phase meter and reference deck of `[P6.2]` are still to come.
+
 ---
 
 ## Repository Guide

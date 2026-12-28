@@ -108,6 +108,8 @@ fn a_pickup_is_announced_and_a_hot_mix_warned_about() {
     for words in [
         "starts 24000 frames (0.500 s) before",
         "peak 3.52 dBFS",
+        "LUFS, loudest 3 s",
+        "dBTP",
         "above 0 dBFS",
     ] {
         assert!(said.contains(words), "{words}: {said}");

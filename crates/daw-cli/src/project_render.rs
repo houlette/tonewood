@@ -4,7 +4,9 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use tonewood_dsp::{BwfStreamWriter, SampleRate, WavBitDepth, WavSpec};
+use tonewood_dsp::{
+    BwfStreamWriter, LoudnessMeter, LoudnessReport, SampleRate, WavBitDepth, WavSpec,
+};
 use tonewood_playback::{Player, PlayerConfig, Problem};
 use tonewood_project::inspect;
 
@@ -63,6 +65,23 @@ fn list(problems: &[Problem]) -> String {
     problems.iter().map(|p| format!("\n  {p}")).collect()
 }
 
+/// Loudness and true peak, on one line.
+fn loudness(report: &LoudnessReport) -> String {
+    let lufs = |x: f64| {
+        if x.is_finite() {
+            format!("{x:.1} LUFS")
+        } else {
+            "too quiet or short to measure".to_string()
+        }
+    };
+    format!(
+        "loudness {}, loudest 3 s {}, true peak {:.2} dBTP",
+        lufs(report.integrated),
+        lufs(report.max_short_term),
+        report.true_peak
+    )
+}
+
 /// Renders the active arrangement of `song` to `out`.
 pub fn render_song(song: &Path, out: &Path, options: RenderOptions) -> Result<(), String> {
     let found = inspect(song).map_err(|e| format!("{}: {e}", song.display()))?;
@@ -115,10 +134,12 @@ pub fn render_song(song: &Path, out: &Path, options: RenderOptions) -> Result<()
         let mut wav = BwfStreamWriter::create(&aside, &spec).map_err(text)?;
         let mut interleaved = Vec::with_capacity(2 * BLOCK);
         let mut peak = 0.0_f32;
+        let mut meter = LoudnessMeter::new(rate);
         player.render(&mut audio, from, to, BLOCK, |left, right| {
             interleaved.clear();
             interleaved.extend(left.iter().zip(right).flat_map(|(&l, &r)| [l, r]));
             peak = interleaved.iter().fold(peak, |p, x| p.max(x.abs()));
+            meter.process(left, right);
             wav.write_interleaved(&interleaved).map_err(text)
         })?;
         wav.finalize().map_err(text)?;
@@ -127,9 +148,9 @@ pub fn render_song(song: &Path, out: &Path, options: RenderOptions) -> Result<()
             return Err(refusal(&problems));
         }
         fs::rename(&aside, out).map_err(|e| format!("{}: {e}", out.display()))?;
-        Ok((peak, problems))
+        Ok((peak, meter.finish(), problems))
     })();
-    let (peak, problems) = rendered.inspect_err(|_| {
+    let (peak, measured, problems) = rendered.inspect_err(|_| {
         let _ = fs::remove_file(&aside);
     })?;
 
@@ -145,6 +166,7 @@ pub fn render_song(song: &Path, out: &Path, options: RenderOptions) -> Result<()
     );
     if peak > 0.0 {
         println!("  peak {:.2} dBFS", 20.0 * f64::from(peak).log10());
+        println!("  {}", loudness(&measured));
     } else {
         println!("  the render is silent");
     }
@@ -156,6 +178,12 @@ pub fn render_song(song: &Path, out: &Path, options: RenderOptions) -> Result<()
                  will clip"
             ),
         }
+    }
+    if peak <= 1.0 && measured.true_peak > 0.0 {
+        println!(
+            "  warning: the true peak is above 0 dBTP; the file is not clipped, but converters and \
+             MP3 or AAC copies may clip"
+        );
     }
     if early > 0 {
         println!(

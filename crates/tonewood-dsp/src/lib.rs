@@ -6,6 +6,7 @@ pub mod buffer;
 pub mod click;
 pub mod cue;
 pub mod delay;
+pub mod loudness;
 pub mod map_click;
 pub mod reverb;
 pub mod sample_rate;
@@ -24,6 +25,7 @@ pub use click::{
 };
 pub use cue::tilt_gains;
 pub use delay::DelayLine;
+pub use loudness::{LoudnessMeter, LoudnessReport};
 pub use map_click::MapClick;
 pub use reverb::ComfortReverb;
 pub use sample_rate::{InvalidSampleRateError, SampleRate};
