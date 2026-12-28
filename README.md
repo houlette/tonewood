@@ -62,7 +62,8 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # serial-vs-parallel bit identity, SSD streaming null / underrun / restart,
 # BWF capture TimeReference, click accuracy, Tap Tempo, 128-stream RAM budget,
 # safety latch, cue tilt, unprinted reverb, hardware-direct mode, MIDI timing,
-# .songproj round trip, undo across restarts, torn journal, newer format)
+# .songproj round trip, undo across restarts, torn journal, newer format,
+# tempo map round trip, curves, odd bars, block size, cues off the mains)
 cargo run -p daw-cli -- verify
 
 # Render a deterministic Open-G Broadcast WAV (BWF) offline
@@ -118,6 +119,15 @@ cargo run -p daw-cli -- project check "River.songproj"   # non-zero exit if dama
 ```
 
 An edit counts as saved once its journal record is synced; `Project::status` reports saved, saving or failed. After a failed write no further edits are accepted until a retry succeeds.
+
+### Tempo, click and section cues (P2.5, headless)
+
+Each section can carry its own tempo (held or curved) and signature changes, and `tonewood-project`'s `Timeline` turns an arrangement into the `TempoMap` of `tonewood-dsp`. A click follows the map, and section cues (the next section's name, then a count) go to the headphone cue bus only. Cues use a built-in chime, or speech buffers handed in by the app; no speech is generated yet. **None of this is connected to live audio or a UI**, and it has not been run on macOS. `./scripts/verify-p2-5.sh` runs its gates.
+
+```bash
+cargo run -p daw-cli -- project info "River.songproj"    # section start times
+cargo run -p daw-cli -- project click "River.songproj" --out test-renders/headphones.wav --cues
+```
 
 ---
 

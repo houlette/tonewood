@@ -31,6 +31,8 @@ git, commit `project.json` and ignore `journal/` and `.lock`.
 - There are no floating-point numbers. Musical time is in ticks, 960 per
   quarter note; audio time is in frames; levels and gains are in hundredths of
   a dB; pan is -1000 to 1000; distance and blend are 0 to 1000.
+- `tempo_milli_bpm` is thousandths of a **quarter note** per minute, whatever
+  the time signature, from 20000 to 400000.
 - A position is `{ "section": id, "tick": n }`, or without `section` it counts
   from the start of the song. A negative tick in a section is a pickup.
 - An arrangement's `order` lists section ids, each at most once. Arrangements
@@ -41,6 +43,47 @@ git, commit `project.json` and ignore `journal/` and `.lock`.
 - `mix_snapshots`, `snapshot_assignments`, `adjustments`, `curves` and
   `fade_out` are stored and follow their sections, but nothing evaluates them
   yet (spec Section 8.1).
+
+## Tempo and signatures
+
+A section has a length in ticks and may override the song's `time_signature`.
+It may also carry two lists, both left out when empty:
+
+```json
+"tempo": [
+  { "tick": 23040, "milli_bpm": 120000, "bend": -500 },
+  { "tick": 30720, "milli_bpm": 90000 }
+],
+"signatures": [ { "tick": 7680, "beats": 2, "unit": 4 } ]
+```
+
+Ticks count from the section's start, so both move and are copied with it.
+Each list is in tick order with no tick twice.
+
+- **Tempo points** lie from 0 to the section's length (a point at the length is
+  where a curve arrives as the section ends). Without `bend` the tempo holds
+  until the next point. With it the tempo moves to the next point's: with `u`
+  from 0 to 1 across the segment and `k = bend / 1000`,
+  `from + (to - from) * u * (1 + k * (1 - u))`, a quadratic Bezier over ticks.
+  0 is a straight line; positive moves early, negative late. `bend` runs from
+  -1000 to 1000 and does nothing on the last point.
+- Before a section's first point its tempo applies; after the last it holds. A
+  section with no points plays at the song tempo. Nothing carries into the next
+  section.
+- **Signature changes** are inside the section (not at 0 or its end), each on a
+  bar line of the signature before it, and start a new bar. So one 2/4 bar is a
+  change to 2/4 and another back.
+- Every section starts a new bar, so a short last bar is legal.
+- An edit that would leave a point outside its section, or a change off its bar
+  lines, is refused; move or remove it first. That includes changing the song's
+  signature under a section that has changes.
+
+Audio is not stretched: a tempo change moves where clips start, and they play
+as recorded.
+
+Audio time is worked out by
+[`tempo_map.rs`](../crates/tonewood-dsp/src/tempo_map.rs), which documents how
+curves are integrated.
 
 ## Compatibility
 
