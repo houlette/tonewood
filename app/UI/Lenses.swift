@@ -25,14 +25,15 @@ struct WriteView: View {
     }
 
     private func notShown(_ song: Song) -> String {
-        let counts = [(song.sections.count, "section"), (song.lines.count, "line of words or chords")]
-            .filter { $0.0 > 0 }
-            .map { count, name in
-                count == 1 ? "1 \(name)" : "\(count) " + (name == "section" ? "sections" : "lines of words or chords")
-            }
-        return counts.isEmpty
-            ? "Sections, chords and words will be here."
-            : "This song has \(counts.joined(separator: " and ")). The app can't show them yet."
+        var parts: [String] = []
+        if !song.sections.isEmpty {
+            parts.append(song.sections.count == 1 ? "1 section" : "\(song.sections.count) sections")
+        }
+        if !song.lines.isEmpty {
+            parts.append(song.lines.count == 1 ? "a line of words" : "\(song.lines.count) lines of words")
+        }
+        if parts.isEmpty { return "Sections, chords and words will be here." }
+        return "This song has \(parts.joined(separator: " and ")). The app can't show them yet."
     }
 
     private var noSong: some View {
