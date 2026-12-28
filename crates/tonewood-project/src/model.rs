@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Ticks per quarter note.
-pub const PPQ: i64 = 960;
+pub const PPQ: i64 = tonewood_dsp::TICKS_PER_QUARTER;
 
 /// The newest `project.json` format this build reads and writes.
 pub const FORMAT_VERSION: u32 = 1;
@@ -62,7 +62,8 @@ pub struct Document {
 pub struct Header {
     pub title: String,
     pub key: Key,
-    /// Thousandths of a beat per minute.
+    /// Thousandths of a quarter note per minute, whatever the time signature.
+    /// Sections with tempo points of their own do not use it.
     pub tempo_milli_bpm: u32,
     pub time_signature: TimeSignature,
     pub active_arrangement: Id,
@@ -184,8 +185,65 @@ pub struct Section {
     /// Overrides the song's time signature (a single 2/4 bar, say).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_signature: Option<TimeSignature>,
+    /// The section's own tempo, in tick order. With none it plays at the song
+    /// tempo. Before the first point that point's tempo applies, after the
+    /// last it holds; the next section never takes it over.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tempo: Vec<TempoPoint>,
+    /// Signature changes inside the section, in tick order, each on a bar line.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signatures: Vec<SignatureChange>,
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+/// The tempo from a tick of a section on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TempoPoint {
+    /// From 0 to the section's length; a point at the length is where a curve
+    /// arrives as the section ends.
+    pub tick: i64,
+    /// Thousandths of a quarter note per minute.
+    pub milli_bpm: u32,
+    /// Absent holds this tempo until the next point. Otherwise the tempo moves
+    /// to the next point's: 0 in a straight line, `-1000..=1000` leaving it
+    /// late or early. Ignored on the last point.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bend: Option<i32>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl TempoPoint {
+    pub fn new(tick: i64, milli_bpm: u32, bend: Option<i32>) -> Self {
+        Self {
+            tick,
+            milli_bpm,
+            bend,
+            extra: Extra::new(),
+        }
+    }
+}
+
+/// A new time signature from a bar line inside a section on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SignatureChange {
+    pub tick: i64,
+    pub beats: u32,
+    pub unit: u32,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl SignatureChange {
+    pub fn new(tick: i64, beats: u32, unit: u32) -> Self {
+        Self {
+            tick,
+            beats,
+            unit,
+            extra: Extra::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
