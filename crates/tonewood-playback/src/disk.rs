@@ -4,12 +4,14 @@
 //! Files are opened when the writing position reaches a clip, which is a ring
 //! ahead of the sound, and closed when it has passed. At most
 //! [`Files::limit`] are open at once however many clips overlap; past that
-//! the least recently used one is closed and reopened when next needed.
+//! the least recently used one is closed and reopened when next needed. The
+//! same happens sooner if the process runs out of file descriptors.
 
 use std::collections::{BTreeSet, HashSet};
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::FileExt;
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -24,6 +26,11 @@ pub(crate) struct DiskShared {
     pub cursor: Arc<Cursor>,
     pub problems: Mutex<BTreeSet<Problem>>,
     pub peak_open: AtomicUsize,
+}
+
+/// `EMFILE` or `ENFILE`, which have these numbers on macOS and Linux.
+fn out_of_descriptors(e: &io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(23 | 24))
 }
 
 struct Files {
@@ -48,7 +55,7 @@ impl Files {
                 if self.open.len() >= self.limit {
                     self.open.remove(0);
                 }
-                File::open(&audio.path).map_err(failed)?
+                self.open_path(&audio.path).map_err(failed)?
             }
         };
         let now = Identity::of(&file.metadata().map_err(failed)?);
@@ -61,6 +68,18 @@ impl Files {
         }
         self.open.push((Arc::clone(audio), file));
         Ok(&self.open[self.open.len() - 1].1)
+    }
+
+    /// Opens `path`, giving up files held here if the process has none left.
+    fn open_path(&mut self, path: &Path) -> io::Result<File> {
+        loop {
+            match File::open(path) {
+                Err(e) if out_of_descriptors(&e) && !self.open.is_empty() => {
+                    self.open.remove(0);
+                }
+                other => return other,
+            }
+        }
     }
 
     fn close(&mut self, audio: &AudioFile) {

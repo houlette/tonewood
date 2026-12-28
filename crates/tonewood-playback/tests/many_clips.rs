@@ -45,14 +45,17 @@ fn many_clips_child() {
         &player.problems()[..1]
     );
     assert_same(&out, &Reference::new(&rig).play(from, out[0].len()), "many");
-    assert_eq!(player.peak_open_files(), config.max_open_files);
+    let peak = player.peak_open_files();
+    assert!(peak > 16 && peak <= config.max_open_files, "{peak}");
     println!("child played {CLIPS} clips");
 }
 
 #[test]
 fn a_thousand_clips_play_under_low_file_limits() {
-    // The default cap under the macOS soft limit, and a tighter pair.
-    for (limit, cap) in [(256, PlayerConfig::default().max_open_files), (64, 32)] {
+    // The default cap under the macOS soft limit, a tighter pair, and a cap
+    // the process cannot reach.
+    let default = PlayerConfig::default().max_open_files;
+    for (limit, cap) in [(256, default), (64, 32), (64, default)] {
         let exe = std::env::current_exe().unwrap();
         let output = Command::new("sh")
             .args(["-c", &format!("ulimit -n {limit} && exec \"$0\" \"$@\"")])
