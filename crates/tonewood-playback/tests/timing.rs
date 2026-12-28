@@ -1,0 +1,66 @@
+//! Cost per block, measurement only: run with `--release --ignored
+//! --nocapture`. Nothing here asserts on time.
+
+mod common;
+
+use std::time::{Duration, Instant};
+
+use common::*;
+use tonewood_playback::PlayerConfig;
+
+/// Six parts and `sources` lanes, each with back-to-back crossfaded clips.
+fn song(sources: usize) -> Rig {
+    let mut rig = Rig::new("timing");
+    let mut random = Random::new(1);
+    let take = rig.take(&[
+        noise(&mut random, 96_000, 0.1),
+        noise(&mut random, 96_000, 0.1),
+    ]);
+    for s in 0..sources {
+        let lane = rig.lane(s % 6, 500);
+        for i in 0..6 {
+            let clip = rig.clip(s % 6, Some(lane), take, i * 1800);
+            clip.fade_in_frames = 3000;
+            clip.fade_out_frames = 3000;
+            clip.gain_centi_db = -100;
+        }
+    }
+    rig
+}
+
+#[test]
+#[ignore = "measurement only"]
+fn cost_per_block() {
+    for sources in [20, 128] {
+        let rig = song(sources);
+        for block in [64, 128, 512] {
+            let (mut player, mut audio) = rig.open(PlayerConfig::default());
+            audio.play();
+            let (mut left, mut right) = (vec![0.0_f32; block], vec![0.0_f32; block]);
+            let (mut mixing, mut worst) = (Duration::ZERO, Duration::ZERO);
+            let mut disk = Duration::ZERO;
+            let blocks = 192_000 / block;
+            for _ in 0..blocks {
+                let started = Instant::now();
+                player.fill();
+                disk += started.elapsed();
+                let started = Instant::now();
+                audio.process(&mut [&mut left, &mut right], block);
+                let took = started.elapsed();
+                mixing += took;
+                worst = worst.max(took);
+            }
+            assert_eq!(audio.underrun_frames(), 0);
+            let period = block as f64 / 48_000.0;
+            let mean = mixing.as_secs_f64() / blocks as f64;
+            println!(
+                "{sources:>3} sources, {block:>3} frames: audio thread {:6.1} us mean, {:6.1} us \
+                 worst, {:4.1}% of the period; disk side {:4.1}% of real time",
+                mean * 1e6,
+                worst.as_secs_f64() * 1e6,
+                100.0 * mean / period,
+                100.0 * disk.as_secs_f64() / (blocks as f64 * period),
+            );
+        }
+    }
+}

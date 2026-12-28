@@ -1,0 +1,368 @@
+//! P4.1 headless coverage of playing a song, from a song saved and reopened.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use tonewood_dsp::{
+    compute_null_report, read_bwf_wav, write_bwf_wav, SampleRate, WavBitDepth, WavSpec,
+    DEFAULT_NULL_GATE_DBFS,
+};
+use tonewood_playback::{Player, PlayerAudio, PlayerConfig};
+use tonewood_project::model::{Extra, TempoPoint};
+use tonewood_project::{Id, Op, Position, Project, Song, PPQ};
+
+use crate::graph_checks::GraphCheck;
+use crate::project_checks::{ensure, run, text, Outcome};
+
+const WAIT: Duration = Duration::from_secs(60);
+const BAR: i64 = 4 * PPQ;
+
+/// Writes `audio` straight into the pool, as a finished recording there.
+fn record(bundle: &Path, name: &str, audio: &[Vec<f32>]) -> Result<Op, String> {
+    let file = format!("Audio/{name}.wav");
+    let spec = WavSpec::new(
+        SampleRate::Hz48000,
+        audio.len() as u16,
+        WavBitDepth::Float32,
+    );
+    let planar: Vec<&[f32]> = audio.iter().map(Vec::as_slice).collect();
+    write_bwf_wav(bundle.join(&file), &spec, &planar).map_err(text)?;
+    Ok(Op::AddTake {
+        file,
+        name: name.into(),
+        frames: audio[0].len() as u64,
+        sample_rate: 48_000,
+        channels: audio.len() as u16,
+    })
+}
+
+fn new_song(dir: &Path) -> Result<(Project, PathBuf), String> {
+    let bundle = dir.join("Play.songproj");
+    let project = Project::create(&bundle, "Play").map_err(text)?;
+    Ok((project, bundle))
+}
+
+fn take(p: &mut Project, name: &str, audio: &[Vec<f32>]) -> Result<Id, String> {
+    let op = record(p.path(), name, audio)?;
+    Ok(p.apply("Take", &[op]).map_err(text)?.created[0])
+}
+
+fn add_clip(part: Id, take: Id, at: Position, frames: u64) -> Op {
+    Op::AddClip {
+        part,
+        lane: None,
+        take,
+        at,
+        source_offset_frames: 0,
+        length_frames: frames,
+    }
+}
+
+fn section(p: &mut Project, name: &str, length_ticks: i64) -> Result<Id, String> {
+    let arrangement = p.song().arrangements[0].id;
+    let index = p.song().arrangements[0].order.len();
+    let add = Op::AddSection {
+        arrangement,
+        index,
+        name: name.into(),
+        length_ticks,
+        time_signature: None,
+    };
+    Ok(p.apply("Section", &[add]).map_err(text)?.created[0])
+}
+
+/// Saves, closes and reads the song back.
+fn saved(p: Project) -> Result<Song, String> {
+    let path = p.path().to_path_buf();
+    p.close(WAIT).map_err(text)?;
+    Ok(Project::open(&path).map_err(text)?.song().clone())
+}
+
+fn open(bundle: &Path, song: &Song, workers: usize) -> Result<(Player, PlayerAudio), String> {
+    let config = PlayerConfig {
+        worker_threads: workers,
+        ..PlayerConfig::default()
+    };
+    Player::open(bundle, song, config).map_err(text)
+}
+
+fn render(
+    player: &mut Player,
+    audio: &mut PlayerAudio,
+    block: usize,
+) -> Result<[Vec<f32>; 2], String> {
+    let (from, to) = player.extent();
+    let mut out = [Vec::new(), Vec::new()];
+    player.render(audio, from, to, block, |l, r| -> Result<(), String> {
+        out[0].extend_from_slice(l);
+        out[1].extend_from_slice(r);
+        Ok(())
+    })?;
+    ensure(audio.underrun_frames() == 0, "an offline render underran")?;
+    ensure(player.problems().is_empty(), "audio was not played")?;
+    Ok(out)
+}
+
+fn noise(seed: u32, frames: usize) -> Vec<f32> {
+    let mut x = seed.wrapping_mul(2_654_435_761) | 1;
+    (0..frames)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            (x as f32 / u32::MAX as f32 - 0.5) * 0.5
+        })
+        .collect()
+}
+
+fn check_null(dir: &Path) -> Outcome {
+    let (mut p, bundle) = new_song(dir)?;
+    let audio = [noise(1, 100_000), noise(2, 100_000)];
+    let t = take(&mut p, "One", &audio)?;
+    let part = p.song().parts[1].id;
+    p.apply("Clip", &[add_clip(part, t, Position::in_song(0), 100_000)])
+        .map_err(text)?;
+    let song = saved(p)?;
+    let (mut player, mut half) = open(&bundle, &song, 0)?;
+    let out = render(&mut player, &mut half, 512)?;
+    let source = read_bwf_wav(bundle.join("Audio/One.wav")).map_err(text)?;
+    for (got, want) in out.iter().zip(&source.channels) {
+        ensure(got == want, "not the take, bit for bit")?;
+        let report = compute_null_report(want, got);
+        ensure(report.passes_gate(DEFAULT_NULL_GATE_DBFS), "no null")?;
+    }
+    Ok("100000 stereo frames identical to the take".into())
+}
+
+fn check_placement(dir: &Path) -> Outcome {
+    let (mut p, bundle) = new_song(dir)?;
+    let t = take(&mut p, "Tick", &[vec![0.5, 0.0]])?;
+    let intro = section(&mut p, "Intro", BAR)?;
+    let half = section(&mut p, "Half time", BAR)?;
+    let lift = section(&mut p, "Lift", BAR)?;
+    let part = p.song().parts[0].id;
+    p.apply(
+        "Tempo",
+        &[
+            Op::SetSectionTempo {
+                section: half,
+                points: vec![TempoPoint {
+                    tick: 0,
+                    milli_bpm: 60_000,
+                    bend: None,
+                    extra: Extra::new(),
+                }],
+            },
+            add_clip(part, t, Position::in_section(intro, -PPQ), 2),
+            add_clip(part, t, Position::in_section(half, PPQ), 2),
+            add_clip(part, t, Position::in_section(lift, 2 * PPQ), 2),
+        ],
+    )
+    .map_err(text)?;
+    let song = saved(p)?;
+    let (mut player, mut audio) = open(&bundle, &song, 0)?;
+    let from = player.extent().0;
+    let out = render(&mut player, &mut audio, 4096)?;
+    let heard: Vec<i64> = (0..out[0].len())
+        .filter(|&i| out[0][i] != 0.0)
+        .map(|i| from + i as i64)
+        .collect();
+    // 24000 frames a beat at 120 BPM and 48000 at 60: the second section
+    // starts at 96000 and the third at 288000.
+    ensure(
+        heard == [-24_000, 144_000, 336_000],
+        &format!("clips sound at {heard:?}"),
+    )?;
+    Ok("pickup, half-time and lift clips at -24000, 144000, 336000".into())
+}
+
+fn check_crossfade(dir: &Path) -> Outcome {
+    let (mut p, bundle) = new_song(dir)?;
+    // Outgoing on the left alone and incoming on the right alone, so that the
+    // two gains can be read apart.
+    let out_take = take(&mut p, "Out", &[vec![0.5; 48_000], vec![0.0; 48_000]])?;
+    let in_take = take(&mut p, "In", &[vec![0.0; 48_000], vec![0.5; 48_000]])?;
+    let part = p.song().parts[0].id;
+    let fade = 24_000_u64;
+    // 24000 frames are 960 ticks at 120 BPM.
+    let clips = p
+        .apply(
+            "Clips",
+            &[
+                add_clip(part, out_take, Position::in_song(0), 48_000),
+                add_clip(part, in_take, Position::in_song(960), 48_000),
+            ],
+        )
+        .map_err(text)?
+        .created;
+    p.apply(
+        "Fades",
+        &[
+            Op::SetClipFades {
+                clip: clips[0],
+                fade_in_frames: 0,
+                fade_out_frames: fade,
+            },
+            Op::SetClipFades {
+                clip: clips[1],
+                fade_in_frames: fade,
+                fade_out_frames: 0,
+            },
+        ],
+    )
+    .map_err(text)?;
+    let song = saved(p)?;
+    let (mut player, mut audio) = open(&bundle, &song, 0)?;
+    let out = render(&mut player, &mut audio, 333)?;
+    let worst = (0..72_000)
+        .map(|i| (out[0][i].powi(2) + out[1][i].powi(2) - 0.25).abs())
+        .fold(0.0, f32::max);
+    ensure(worst < 1e-6, &format!("power is off by {worst}"))?;
+    Ok(format!("power within {worst:.1e} of constant"))
+}
+
+/// Faded, overlapping clips in two parts, with level and pan away from unity.
+fn mixed(dir: &Path) -> Result<(Song, PathBuf), String> {
+    let (mut p, bundle) = new_song(dir)?;
+    let parts = [p.song().parts[0].id, p.song().parts[1].id];
+    for i in 0..6_u32 {
+        let t = take(&mut p, &format!("Take{i}"), &[noise(3 + i, 30_000)])?;
+        let at = Position::in_song(i64::from(i) * 400);
+        let part = parts[i as usize % 2];
+        let clip = p
+            .apply("Clip", &[add_clip(part, t, at, 30_000)])
+            .map_err(text)?
+            .created[0];
+        p.apply(
+            "Shape",
+            &[
+                Op::SetClipFades {
+                    clip,
+                    fade_in_frames: 4000,
+                    fade_out_frames: 9000,
+                },
+                Op::SetClipGain {
+                    clip,
+                    centi_db: -250,
+                },
+            ],
+        )
+        .map_err(text)?;
+    }
+    p.apply(
+        "Mix",
+        &[
+            Op::SetLevel {
+                part: parts[0],
+                centi_db: -310,
+            },
+            Op::SetPan {
+                part: parts[1],
+                pan: 420,
+            },
+        ],
+    )
+    .map_err(text)?;
+    Ok((saved(p)?, bundle))
+}
+
+fn check_blocks(dir: &Path) -> Outcome {
+    let (song, bundle) = mixed(dir)?;
+    let (mut player, mut audio) = open(&bundle, &song, 0)?;
+    let whole = render(&mut player, &mut audio, 4096)?;
+    for (block, workers) in [(1, 0), (64, 1), (333, 3), (8192, 2)] {
+        let (mut player, mut audio) = open(&bundle, &song, workers)?;
+        ensure(
+            render(&mut player, &mut audio, block)? == whole,
+            &format!("blocks of {block} with {workers} worker(s) differ"),
+        )?;
+    }
+    Ok(format!(
+        "{} frames identical at 1/64/333/4096/8192 frames and 0-3 workers",
+        whole[0].len()
+    ))
+}
+
+fn check_locate(dir: &Path) -> Outcome {
+    let (song, bundle) = mixed(dir)?;
+    let (mut player, mut audio) = open(&bundle, &song, 0)?;
+    let whole = render(&mut player, &mut audio, 4096)?;
+    audio.play();
+    for at in [40_000_usize, 0, 9_999, 10_000, 55_000, 123, 123] {
+        audio.locate(at as i64);
+        player.fill();
+        let mut out = [[0.0_f32; 700], [0.0_f32; 700]];
+        let [left, right] = &mut out;
+        audio.process(&mut [left, right], 700);
+        for (got, want) in out.iter().zip(&whole) {
+            let same = got[..] == want[at..at + 700];
+            ensure(same, &format!("locating to {at} differs"))?;
+        }
+    }
+    ensure(audio.underrun_frames() == 0, "underran after a locate")?;
+    Ok("7 locates, back and forth, match playing through".into())
+}
+
+/// Runs `project render` in a process allowed `limit` open files.
+fn render_limited(bundle: &Path, out: &Path, limit: u32) -> Result<(), String> {
+    let output = Command::new("sh")
+        .args(["-c", &format!("ulimit -n {limit} && exec \"$0\" \"$@\"")])
+        .arg(std::env::current_exe().map_err(text)?)
+        .args(["project", "render"])
+        .arg(bundle)
+        .arg("--out")
+        .arg(out)
+        .output()
+        .map_err(text)?;
+    ensure(
+        output.status.success(),
+        &String::from_utf8_lossy(&output.stderr),
+    )
+}
+
+fn check_many_clips(dir: &Path) -> Outcome {
+    let (mut p, bundle) = new_song(dir)?;
+    let mut takes = Vec::new();
+    for i in 0..100 {
+        takes.push(record(
+            &bundle,
+            &format!("T{i}"),
+            &[vec![1.0 / 4096.0; 2400]],
+        )?);
+    }
+    let ids = p.apply("Takes", &takes).map_err(text)?.created;
+    let parts: Vec<Id> = p.song().parts.iter().map(|x| x.id).collect();
+    // Ten groups of a hundred clips of a hundred files, each group all at
+    // once, one after another.
+    let clips: Vec<Op> = (0..1000)
+        .map(|i| {
+            let at = Position::in_song(96 * (i / 100) as i64);
+            add_clip(parts[i % 6], ids[i % 100], at, 2400)
+        })
+        .collect();
+    p.apply("Clips", &clips).map_err(text)?;
+    let song = saved(p)?;
+    ensure(song.clips.len() == 1000, "clips are missing")?;
+    let out = dir.join("many.wav");
+    render_limited(&bundle, &out, 32)?;
+    let wav = read_bwf_wav(&out).map_err(text)?;
+    ensure(wav.channels[0].len() == 24_000, "wrong length")?;
+    let want = 100.0 / 4096.0;
+    ensure(
+        wav.channels.iter().flatten().all(|&x| x == want),
+        "a clip is missing from the render",
+    )?;
+    Ok("1000 clips of 100 files rendered with 32 open files allowed".into())
+}
+
+pub fn run_playback_checks() -> Vec<GraphCheck> {
+    vec![
+        run("playback_one_clip_null", check_null),
+        run("playback_placement", check_placement),
+        run("playback_crossfade_power", check_crossfade),
+        run("playback_block_and_workers", check_blocks),
+        run("playback_locate", check_locate),
+        run("playback_1000_clips", check_many_clips),
+    ]
+}

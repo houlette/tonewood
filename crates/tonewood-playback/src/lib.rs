@@ -1,0 +1,44 @@
+//! Plays a saved song (Spec Sections 3.4, 7 and 8): the active arrangement's
+//! clips, streamed from disk, through a Band Part mix.
+//!
+//! * [`Player`] stays off the audio thread. It reads the song, runs the disk
+//!   side, and publishes what to play.
+//! * [`PlayerAudio`] is the audio thread's half: transport and `process`.
+//!
+//! Playback works per **source**: a lane, or the clips of a part that have no
+//! lane. The disk side reads a source's clips in timeline order, applies
+//! offset, clip gain and fades, sums overlaps, and writes finished stereo
+//! into one lock-free ring per source, so the number of open files does not
+//! grow with the number of clips. The audio thread copies from the rings and
+//! mixes: sources -> Band Part -> master.
+//!
+//! Rings are addressed by timeline frame. A late disk therefore costs
+//! silence, never a shift, and a locate starts a new generation so nothing
+//! read for the old position can be heard.
+//!
+//! Playing and offline rendering are the same code: [`Player::render`] drives
+//! the disk side and the audio half in step.
+
+mod audio;
+mod disk;
+mod mix;
+mod plan;
+mod player;
+mod ring;
+mod schedule;
+
+pub use audio::PlayerAudio;
+pub use mix::{blend_gain, fade_gain, gain_from_centi_db, level_gain, pan_gains};
+pub use player::{Player, PlayerConfig};
+pub use schedule::{PlaybackError, Problem, ProblemKind};
+
+#[cfg(test)]
+mod tests {
+    /// The audio half goes to the audio thread; the player to any other.
+    #[test]
+    fn both_halves_can_move_to_their_threads() {
+        fn send<T: Send>() {}
+        send::<super::PlayerAudio>();
+        send::<super::Player>();
+    }
+}

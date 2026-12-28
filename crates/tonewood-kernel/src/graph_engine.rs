@@ -178,19 +178,37 @@ impl GraphEngine {
     ) {
         self.swaps_applied += self.swaps.take_latest(&mut self.graph) as u64;
 
-        let frames = num_frames.min(self.graph.max_frames());
+        self.graph
+            .process_with(&mut self.scheduler, inputs, outputs, num_frames);
+        self.blocks_processed += 1;
+    }
+}
+
+impl CompiledGraph {
+    /// Runs one block on `scheduler`, for an owner that swaps the graph
+    /// itself, together with whatever feeds it. At most
+    /// [`CompiledGraph::max_frames`] frames are processed; outputs past the
+    /// graph's channels are silenced.
+    #[nonblocking]
+    pub fn process_with(
+        &mut self,
+        scheduler: &mut ParallelScheduler,
+        inputs: &[&[f32]],
+        outputs: &mut [&mut [f32]],
+        num_frames: usize,
+    ) {
+        let frames = num_frames.min(self.max_frames());
         // SAFETY: `inputs` outlives every use of `io` within this call.
         let io = unsafe { BlockIo::new(inputs, frames) };
-        let graph: &mut CompiledGraph = &mut self.graph;
-        let nodes = graph.nodes.as_mut_ptr();
-        for level in graph.levels.iter() {
+        let nodes = self.nodes.as_mut_ptr();
+        for level in self.levels.iter() {
             // SAFETY: levels are contiguous, topologically ordered ranges and
             // `nodes` stays alive and unmoved for the whole block.
-            unsafe { self.scheduler.run_level(nodes, level.start, level.end, &io) };
+            unsafe { scheduler.run_level(nodes, level.start, level.end, &io) };
         }
 
-        let master = graph.master_out();
-        let ch_count = graph.num_channels();
+        let master = self.master_out();
+        let ch_count = self.num_channels();
         for (ch, dst) in outputs.iter_mut().enumerate() {
             let n = dst.len().min(frames);
             if ch < ch_count {
@@ -199,6 +217,5 @@ impl GraphEngine {
                 dst[..n].fill(0.0);
             }
         }
-        self.blocks_processed += 1;
     }
 }
