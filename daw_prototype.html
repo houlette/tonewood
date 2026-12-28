@@ -169,6 +169,8 @@ h2, h3 { font-weight: 600; }
 .tfoot { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 4px 44px 14px; font-size: var(--t-small); font-weight: 600; line-height: 1.15; white-space: nowrap; }
 .tfoot button { font-size: var(--t-small); font-weight: 700; padding: 0 28px; border-radius: 12px; }
 .warn-text { color: var(--amber); }
+.tnext.cue { color: var(--amber); font-weight: 700; }
+.tnext[hidden] { display: none; }
 .balance { display: flex; align-items: center; gap: 14px; }
 .balance input { width: 230px; height: 44px; }
 .balance input::-webkit-slider-runnable-track { height: 10px; }
@@ -187,9 +189,6 @@ h2, h3 { font-weight: 600; }
 .tpanel .fine { font-size: 14px; }
 .tpanel p.far, .tpanel p.far b, .flag span { font-size: var(--t-small); line-height: 1.2; }
 .tpanel p.far { max-width: 100%; }
-body:has(#lens-track:not([hidden])) .notice b { font-size: var(--t-small); line-height: 1.15; }
-body:has(#lens-track:not([hidden])) .notice { flex-wrap: wrap; }
-body:has(#lens-track:not([hidden])) .notice b { width: 100%; }
 .take-wave { width: min(1200px, 100%); height: 120px; flex: none; }
 .takes { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
 .takes .chip { font-size: 16px; }
@@ -208,6 +207,12 @@ body:has(#lens-track:not([hidden])) .notice b { width: 100%; }
 .ruler-bars span { padding: 4px 6px; border-left: 1px solid var(--border-subtle); white-space: nowrap; }
 .parts { position: relative; }
 .part-row { display: grid; grid-template-columns: 270px 1fr; height: clamp(58px, calc((100vh - 590px) / 6), 76px); border-bottom: 1px solid var(--border-subtle); }
+/* Rows grow into any spare height, for instance when the Tone Strip is folded. */
+.tl-scroll { display: flex; flex-direction: column; }
+.tl-scroll > .ruler { flex: none; }
+.parts { flex: 1 0 auto; display: flex; flex-direction: column; }
+.part-row { flex: 1 0 auto; }
+.sub-row { flex: none; }
 .part-row.selected { background: hsla(34,65%,50%,.09); }
 .phead { padding: 4px 8px 4px 10px; border-right: 1px solid var(--border); border-left: 3px solid transparent; display: flex; flex-direction: column; justify-content: center; gap: 2px; min-width: 0; }
 .selected .phead { border-left-color: var(--sel); }
@@ -336,7 +341,7 @@ button.ms-btn[aria-pressed="true"] { background: var(--text); border-color: var(
 .toast { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 120; display: flex; align-items: center; gap: 14px; padding: 8px 10px 8px 18px; border-radius: 99px; background: hsl(26,14%,20%); border: 1px solid var(--border-strong); box-shadow: var(--shadow); font-size: 14px; white-space: nowrap; }
 .toast.on-track { bottom: auto; top: 4px; }
 .setup { flex: 1; min-height: 0; overflow: auto; display: flex; justify-content: center; align-items: flex-start; padding: 32px 16px; }
-.setup .panel { width: min(720px, 100%); padding: 24px 28px; display: flex; flex-direction: column; gap: 14px; font-size: 15px; }
+.setup .panel { margin-block: auto; width: min(720px, 100%); padding: 24px 28px; display: flex; flex-direction: column; gap: 14px; font-size: 15px; }
 .setup h1 { font-size: 26px; line-height: 1.2; }
 .setup label.opt, .setup .io { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--r-m); }
 .setup label.opt input { accent-color: var(--sel); width: 18px; height: 18px; }
@@ -370,7 +375,9 @@ button.ms-btn[aria-pressed="true"] { background: var(--text); border-color: var(
   .take-wave { height: 56px; }
   .strip { gap: 2px; padding-block: 4px; }
 }
-@media (max-width: 1350px) { .tbanner { padding-inline: 20px; gap: 16px; } .tfoot { padding-inline: 12px; gap: 10px; } .tfoot button { padding-inline: 14px; } .counting .tfoot > :last-child { display: none; } }
+@media (max-width: 1800px) { .balance input { width: 140px; } }
+@media (max-width: 1500px) { .balance input { width: 100px; } }
+@media (max-width: 1350px) { .spk-on { display: none; } .tnext { padding-inline: 28px; } .stage-t.recording .tfoot:has(> span:empty) { padding-inline: 24px; }  .tbanner { padding-inline: 20px; gap: 16px; } .tfoot { padding-inline: 12px; gap: 10px; } .tfoot button { padding-inline: 14px; } .counting .tfoot > :last-child { display: none; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
 </style>
 </head>
@@ -499,7 +506,7 @@ button.ms-btn[aria-pressed="true"] { background: var(--text); border-color: var(
       </div>
       <div class="bottom-cards">
         <div class="panel">
-          <div class="row spread"><strong>Loudness: about right for streaming</strong><span class="row"><button id="ref-ab" aria-pressed="false">Compare with reference song</button><button id="loud-more" aria-expanded="false">Details</button></span></div>
+          <div class="row spread"><strong id="loud-title">Loudness: about right for streaming</strong><span class="row"><button id="ref-ab" aria-pressed="false">Compare with reference song</button><button id="loud-more" aria-expanded="false">Details</button></span></div>
           <div class="details" id="loud-details" hidden><span>Whole song −14.1 LUFS</span><span>Right now −12.8 LUFS</span><span>Highest peak −1.0 dBTP</span><span>Sounds fine in mono</span></div>
         </div>
         <div class="panel fadecard">
@@ -580,7 +587,7 @@ const INITIAL = {
   playing: false, loop: true, capo: 2, arr: "A", barNos: false, activeSec: "v1", editing: null,
   count: 4, beat: 0, level: 0.62, take: 4, takes: [{ n: 3, status: "kept" }, { n: 4, status: "kept" }],
   review: null, armed: false, balance: 62, reverb: true, cuemix: false, mixName: "Warm dry folk", scope: "", fade: 0, fadeShape: "Smooth",
-  problem: null, setupStep: 0, empty: false, toneFold: false, jam: 0, bandmate: true, carved: false, forceLoud: false, clipped: false, dropout: false,
+  problem: null, setupStep: 0, empty: false, blank: false, input: "ok", toneFold: false, jam: 0, bandmate: true, carved: false, forceLoud: false, clipped: false, dropout: false,
   eq: { body: 0.5, pick: 1.5, glue: 32, tape: 44 }, leslie: "Chorale", drawbars: [8, 8, 8, 0, 0, 0, 0, 0, 2],
   tighten: 54, blendSrc: 42, pocket: 62, pull: 80, drift: 65, character: 100, note: 2,
   ideas: [["Open G porch riff", "Audio · 0:24 · kept 14 minutes ago"], ["Other bridge harmony", "Words and a hummed line · 4 bars"], ["Half-time outro fill", "Drums · 4 bars"]],
@@ -599,6 +606,10 @@ const secBars = (s) => s.lines.reduce((n, l) => n + l.bars, 0) - (S.arr === "B" 
 function secStart(id) { let bar = 1; for (const s of song) { if (s.id === id) return bar; bar += secBars(s); } return 1; }
 const songBars = () => song.reduce((n, s) => n + secBars(s), 0);
 const recSec = () => song.find((s) => s.id === "v1") || song[0];
+// A new song has no set length, so a take runs until Stop (64 bars here).
+const recLen = () => (S.blank ? 64 : secBars(recSec()));
+const hasClip = (p) => !S.blank || !!p.recorded;
+const barOne = () => (S.blank ? 1 : TL_FIRST);
 const busy = () => S.mode === "countin" || S.mode === "recording";
 const nextTake = () => Math.max(0, ...S.takes.map((t) => t.n)) + 1;
 
@@ -665,11 +676,11 @@ function renderChrome() {
   $("btn-record").textContent = rec ? "● Recording" : S.mode === "countin" ? "○ Cancel" : "○ Record";
   $("btn-play").textContent = S.playing || busy() ? "■ Stop" : "▶ Play";
   $("btn-loop").setAttribute("aria-pressed", String(S.loop));
-  $("song-name").textContent = S.empty ? "Untitled song" : "Coyote Creek";
+  $("song-name").textContent = S.blank ? "Untitled song" : "Coyote Creek";
   $("mic-chip").hidden = !(S.armed || S.cuemix);
-  $("mic-chip").textContent = S.cuemix ? "⚠ Check CueMix" : "Speakers off, mic is live";
-  $("hp-speakers").textContent = S.armed ? "Speakers off, mic is live" : "Speakers on";
-  $("hp-speakers").classList.toggle("warn", S.armed);
+  $("mic-chip").textContent = S.cuemix ? "⚠ Mic may be in the speakers" : "Speakers off, mic is live";
+  $("hp-speakers").textContent = S.cuemix ? "Check CueMix" : S.armed ? "Speakers off, mic is live" : "Speakers on";
+  $("hp-speakers").classList.toggle("warn", S.armed || S.cuemix);
   $("hp-cuemix").hidden = !S.cuemix;
   $("hp-balance").value = S.balance;
   $("hp-reverb").setAttribute("aria-pressed", String(S.reverb));
@@ -677,7 +688,7 @@ function renderChrome() {
   renderNotice();
 }
 function updateCounter() {
-  const bar = secStart("v1") + Math.floor(S.beat / 4) % secBars(recSec());
+  const bar = secStart("v1") + Math.floor(S.beat / 4) % recLen();
   $("counter").textContent = `${bar} · ${Math.floor(S.beat % 4) + 1}`;
 }
 const NOTICES = {
@@ -687,7 +698,7 @@ const NOTICES = {
 };
 function renderNotice() {
   const n = NOTICES[S.problem];
-  $("notice").hidden = !n || (S.lens === "track" && S.problem !== "slept");
+  $("notice").hidden = !n || S.lens === "track";
   if (!n) return;
   $("notice").innerHTML = `<b>⚠ ${n[0]}</b><p>${n[1]}</p>${n[2].map(([a, t]) => `<button data-fix="${a}" data-fk="fix-${a}">${t}</button>`).join("")}`;
 }
@@ -719,7 +730,6 @@ function runClock() {
 function stopClock() { clearInterval(ticker); ticker = null; }
 function tick() {
   const now = performance.now(), d = (now - last) / BEAT_MS; last = now;
-  S.level = S.forceLoud ? 1 : 0.56 + 0.2 * Math.abs(Math.sin(now / 310)) * Math.abs(Math.cos(now / 170));
   if (S.mode === "countin") {
     countLeft -= d;
     if (countLeft <= 0) { S.mode = "recording"; S.beat = 0; return renderAll(); }
@@ -727,7 +737,7 @@ function tick() {
     if (n !== S.count) { S.count = n; const el = $("count"); if (el) el.textContent = n; }
     return paintLevel();
   }
-  const total = secBars(recSec()) * 4;
+  const total = recLen() * 4;
   S.beat += d;
   if (S.beat >= total) {
     if (S.mode === "recording") return finishTake();
@@ -757,7 +767,7 @@ function record() {
   const p = partById(S.recPart);
   S.lens = "track"; S.playing = false; S.mode = "countin"; S.count = 4; countLeft = 4; S.beat = 0;
   S.armed = p.mic; // one action: arm (speakers off if it is a mic), count in, record
-  S.forceLoud = false; S.clipped = false; S.dropout = false;
+  S.forceLoud = false; S.input = "ok"; S.clipped = false; S.dropout = false;
   S.take = nextTake();
   $("toast").hidden = true;
   runClock(); renderAll();
@@ -772,14 +782,16 @@ function stopRecording() {
 function addTake(status) {
   const take = { n: S.take, status };
   S.takes.push(take);
-  commit(`record Take ${take.n}`, () => { take.status = "set aside"; if (S.review === take) { S.review = null; S.mode = "ready"; } });
+  const p = partById(S.recPart), had = p.recorded;
+  commit(`record Take ${take.n}`, () => { p.recorded = had; take.status = "set aside"; if (S.review === take) { S.review = null; S.mode = "ready"; } });
   return take;
 }
 function finishTake() {
   if (S.mode !== "recording") return;
   S.review = addTake("new");
   S.clipped = S.forceLoud;
-  S.mode = "review"; S.armed = false; S.playing = false; S.beat = 0; S.empty = false;
+  S.mode = "review"; S.armed = false; S.playing = false; S.beat = 0;
+  if (S.blank) { const p = partById(S.recPart); p.recorded = true; p.clip = `Take ${S.take}`; }
   stopClock(); S.lens = "track"; renderAll();
   $("keep")?.focus();
 }
@@ -818,21 +830,30 @@ function keepPlayed() {
 
 // ---------- Track ----------
 function position() {
-  const bar = Math.floor(S.beat / 4) % secBars(recSec());
+  const bar = Math.floor(S.beat / 4) % recLen();
   return { bar, line: Math.floor(bar / 4), seg: bar % 4 };
 }
-const shape = (c) => esc(shift(c, -S.capo));
+// Shown with real flat and sharp signs; stored and typed as b and #.
+const signs = (c) => c.replace(/([A-G])b|b(?=\d)/g, "$1♭").replace(/([A-G])#|#(?=\d)/g, "$1♯");
+const plain = (c) => c.replace(/♭/g, "b").replace(/♯/g, "#");
+const shape = (c) => esc(signs(shift(c, -S.capo)));
 const segHTML = (s, now) => `<span class="seg ${now && (busy() || S.playing) ? "now" : ""}"><b>${s.c ? shape(s.c) : "&nbsp;"}</b><span>${esc(s.w)}</span></span>`;
 const lvBars = () => ["l", "r"].map((side) => `<div class="lv ${side}" aria-hidden="true">${"<i></i>".repeat(16)}</div>`).join("");
-const levelWord = () => (!busy() ? "" : S.level >= 0.97 ? "▲ Too loud" : "Level good");
+// The input is always live on Track, so gain can be set before a take. Nothing has to be armed.
+const levelWord = () => (S.level < 0.04 ? "No signal" : S.level >= 0.97 ? "▲ Too loud" : "Level good");
+setInterval(() => {
+  const now = performance.now();
+  S.level = S.forceLoud || S.input === "loud" ? 1 : S.input === "none" ? 0 : 0.56 + 0.2 * Math.abs(Math.sin(now / 310)) * Math.abs(Math.cos(now / 170));
+  if (S.lens === "track") paintLevel();
+}, 80);
 function paintLevel() {
-  const lit = busy() ? Math.round(S.level * 16) : 0;
+  const lit = Math.round(S.level * 16);
   all(".lv").forEach((bar) => {
     bar.classList.toggle("hot", S.level >= 0.85);
     [...bar.children].forEach((seg, i) => seg.classList.toggle("lit", i < lit));
   });
   const word = $("level-word");
-  if (word) { word.textContent = levelWord(); word.classList.toggle("warn-text", S.level >= 0.97); }
+  if (word) { word.textContent = levelWord(); word.classList.toggle("warn-text", S.level >= 0.97 || S.level < 0.04); }
 }
 let shownPos = "";
 function paintPosition() {
@@ -872,25 +893,32 @@ function renderTrack() {
     el.innerHTML = `<div class="tpanel"><h2>Can’t record</h2><p class="far"><b>${why[0]}</b></p><p>${why[1]}</p><button class="primary big-btn" data-fix="${why[2]}" data-fk="track-fix">${why[3]}</button><p class="far">Nothing is being recorded.</p></div>`;
     return;
   }
+  if (S.problem === "slept") {
+    el.innerHTML = `<div class="tpanel"><h2>Your Mac went to sleep.</h2><p class="far">Recording stopped at bar 12. Take 5 is kept up to there.</p>
+      <div class="row"><button class="primary big-btn" data-fix="hear" data-fk="track-fix">▶ Play it</button><button class="big-btn" data-fix="dismiss" data-fk="track-ok">OK</button></div></div>`;
+    return;
+  }
   if (S.mode === "review" && S.review) return renderReview(el);
   const sec = recSec(), start = secStart(sec.id), end = start + secBars(sec) - 1, pos = position();
   let banner;
-  if (S.mode === "recording") banner = `<span class="big"><span class="rec-dot">●</span>Recording</span><span><span class="of">Bar </span><span class="big" id="barno">${start + pos.bar}</span><span class="of"> of ${end}</span></span><span><span class="of">Take </span><span class="big">${S.take}</span></span>`;
+  if (S.mode === "recording") banner = `<span class="big"><span class="rec-dot">●</span>Recording</span><span><span class="of">Bar </span><span class="big" id="barno">${start + pos.bar}</span>${S.blank ? "" : `<span class="of"> of ${end}</span>`}</span><span><span class="of">Take </span><span class="big">${S.take}</span></span>`;
   else if (S.mode === "countin") banner = `<span class="big">Count-in</span><span class="big" id="count">${S.count}</span><span><span class="of">Take </span><span class="big">${S.take}</span></span>`;
   else if (S.playing) banner = `<span class="mid">▶ Playing</span><span><span class="of">Bar </span><span class="big" id="barno">${start + pos.bar}</span></span><span class="sub">${sec.name}</span>`;
-  else banner = `<span class="mid">Ready</span><span class="sub">${mic.name} · ${S.empty ? "new take" : `bars ${start}–${end}`}</span><span class="sub">Next: Take ${nextTake()}</span>`;
+  else banner = `<span class="mid">Ready</span><span class="sub">${mic.name} · ${S.blank ? "new take" : `bars ${start}–${end}`}</span><span class="sub">Next: Take ${nextTake()}</span>`;
 
-  const speakers = S.cuemix ? `<span class="warn-text">⚠ Check CueMix</span>`
-    : `<span>${S.armed ? "Speakers off, mic is live" : "Speakers on"}</span>`;
+  // With CueMix the speakers may be sounding, so nothing here says they are off.
+  const speakers = S.cuemix ? "<span></span>"
+    : `<span class="${S.armed ? "" : "spk-on"}">${S.armed ? "Speakers off, mic is live" : "Speakers on"}</span>`;
+  const feedback = S.cuemix ? `<div class="tnext cue warn-text" role="alert"><span>⚠ Mic may be in the speakers</span><span>Check CueMix</span></div>` : "";
   const foot = busy()
     ? `${speakers}<button id="stop-big" data-fk="stop-big">■ ${S.mode === "countin" ? "Cancel" : "Stop"}</button><span id="level-word"></span>`
-    : `<div class="balance"><span>Band</span><input type="range" id="t-balance" data-fk="t-balance" min="0" max="100" value="${S.balance}" aria-label="Headphone balance, band to me" /><span>Me</span></div>${speakers}<button class="primary" id="rec-big" data-fk="rec-big">○ Record</button>`;
+    : `<div class="balance"><span>Band</span><input type="range" id="t-balance" data-fk="t-balance" min="0" max="100" value="${S.balance}" aria-label="Headphone balance, band to me" /><span>Me</span></div>${speakers}<span id="level-word"></span><button class="primary" id="rec-big" data-fk="rec-big">○ Record</button>`;
 
   el.innerHTML = `<div class="tbanner">${banner}</div>
     ${S.empty
-      ? `<div class="tpanel"><p>No words yet. You can record now, or add words in Write.</p></div>`
+      ? `<div class="tpanel"><p class="far">No words yet. You can record now, or add words in Write.</p></div>${feedback}`
       : `<div class="tmiddle"><div class="lyrics" id="lyrics"></div></div>
-         <div class="tnext"><span id="next-text"></span>${S.capo ? `<span class="capo">Capo ${S.capo}</span>` : ""}</div>`}
+         ${feedback}<div class="tnext" ${S.cuemix ? "hidden" : ""}><span id="next-text"></span>${S.capo ? `<span class="capo">Capo ${S.capo}</span>` : ""}</div>`}
     <div class="tfoot">${foot}</div>${lvBars()}`;
   paintLevel();
 }
@@ -951,9 +979,9 @@ function renderWrite() {
                 <button class="word" data-line="${key}" data-fk="w-${k}" title="Edit this line">${esc(g.w)}</button></span>`;
             }).join("")}</div></div>`;
       }).join("")}</div>`).join("");
-  $("jams").innerHTML = ["Verse groove A: fingerpick and kick", "Verse groove B: brush shuffle", "Chorus chords B: Cadd9 lift"]
+  $("jams").innerHTML = S.blank ? `<span class="note">Grooves to try appear once you have a section.</span>` : ["Verse groove A: fingerpick and kick", "Verse groove B: brush shuffle", "Chorus chords B: Cadd9 lift"]
     .map((t, i) => `<button data-jam="${i}" data-fk="jam-${i}" aria-pressed="${S.jam === i}"><span>${t}</span></button>`).join("");
-  $("ideas").innerHTML = (S.empty ? [] : S.ideas).map(([t, d]) => `<div class="card"><strong>${esc(t)}</strong><span>${esc(d)}</span></div>`).join("") || `<span class="note">Riffs and lines you want to keep for later land here.</span>`;
+  $("ideas").innerHTML = S.ideas.map(([t, d]) => `<div class="card"><strong>${esc(t)}</strong><span>${esc(d)}</span></div>`).join("") || `<span class="note">Riffs and lines you want to keep for later land here.</span>`;
 }
 const findLine = (key) => { const [sid, li] = key.split("."); return song.find((s) => s.id === sid).lines[+li]; };
 // Each chord stays with the first word of its group; new words join the last group.
@@ -978,7 +1006,7 @@ function saveChord(input) {
   if (!S.editing) return;
   S.editing = null;
   const k = input.dataset.key, seg = findLine(k).segs[+k.split(".")[2]];
-  const v = input.value.trim().replace(/^([a-g])/, (m) => m.toUpperCase());
+  const v = plain(input.value.trim()).replace(/^([a-g])/, (m) => m.toUpperCase());
   if (!v || /^[A-G]/.test(v)) setValue(seg, "c", v ? shift(v, S.capo) : "", "change a chord");
   else toast("Chords start with a letter from A to G");
   renderAll();
@@ -1019,19 +1047,19 @@ function renderFadeText() {
 }
 function renderSculpt() {
   const total = songBars();
-  $("overview").innerHTML = (S.empty ? [] : song).map((s) => `<div style="flex:${secBars(s)} 1 0" title="${s.name}">${secBars(s) >= 8 ? s.name : ""}</div>`).join("")
+  $("overview").innerHTML = (S.blank ? [] : song).map((s) => `<div style="flex:${secBars(s)} 1 0" title="${s.name}">${secBars(s) >= 8 ? s.name : ""}</div>`).join("")
     + (S.fade ? `<div class="fade" style="width:${(S.fade / total) * 100}%"></div>` : "");
   renderFadeText();
   $("fade-handle").value = S.fade;
   $("ruler").innerHTML = Array.from({ length: TL_BARS }, (_, i) => {
-    const b = TL_FIRST + i, s = song.find((x) => secStart(x.id) === b);
-    return `<span>${b}${s && !S.empty ? " · " + s.name : ""}</span>`;
+    const b = barOne() + i, s = song.find((x) => secStart(x.id) === b);
+    return `<span>${b}${s && !S.blank ? " · " + s.name : ""}</span>`;
   }).join("");
   $("parts").innerHTML = `<div class="playhead-wrap"><div class="playhead" id="playhead"></div></div>` + parts.map((p, i) => {
     const sel = S.part === p.id, sil = silent(p);
     const state = p.mute ? "Muted" : sil ? "Silent: another part is solo" : p.solo ? "Solo" : "";
     const tags = Object.entries(p.section).map(([sid, off]) => {
-      const x = Math.max(0, ((secStart(sid) - TL_FIRST) / TL_BARS) * 100);
+      const x = Math.max(0, ((secStart(sid) - barOne()) / TL_BARS) * 100);
       const s = song.find((q) => q.id === sid);
       return x < 100 ? `<span class="sectag" style="left:${x}%">${s.name}: ${dbText(off)}</span>` : `<span class="sectag" style="right:90px">${s.name}: ${dbText(off)}</span>`;
     }).join("");
@@ -1051,13 +1079,13 @@ function renderSculpt() {
           </div>
         </div>
       </div>
-      <div class="lane">${S.empty ? `<span class="empty-lane">Nothing recorded yet${p.id === S.recPart ? ". Press R to record " + p.name.toLowerCase() : ""}</span>` :
+      <div class="lane">${!hasClip(p) ? `<span class="empty-lane">Nothing recorded yet${p.id === S.recPart ? ". Press R to record " + p.name.toLowerCase() : ""}</span>` :
         `<div class="clip" style="left:${p.from}%;width:${p.to - p.from}%;border-color:${p.color};background:color-mix(in srgb, ${p.color} 14%, #181512)">
           <span class="clip-name">${p.clip}</span><div class="clip-body">${waveSVG(i + 1, p.color, i === 0 ? [[0.45, 0.49]] : [])}<span class="gain"></span></div></div>`}
         ${state ? `<span class="lane-state">${state}</span>` : ""}${tags}</div>
     </div>
     ${p.expanded ? p.subs.map(([name, info], j) => `<div class="sub-row"><div class="sub-meta"><span>${name}</span><span>${info}</span></div>
-      <div class="sub-lane">${S.empty ? "" : `<div style="position:absolute;left:${p.from + j * 3}%;width:${p.to - p.from - j * 7}%;top:0;bottom:0">${waveSVG(i * 5 + j + 2, p.color, [[0.18 + j * 0.05, 0.27 + j * 0.05], [0.6, 0.66]])}</div>`}</div></div>`).join("") +
+      <div class="sub-lane">${!hasClip(p) ? "" : `<div style="position:absolute;left:${p.from + j * 3}%;width:${p.to - p.from - j * 7}%;top:0;bottom:0">${waveSVG(i * 5 + j + 2, p.color, [[0.18 + j * 0.05, 0.27 + j * 0.05], [0.6, 0.66]])}</div>`}</div></div>`).join("") +
       (p.id === "vocals" ? subTool("Line up with the lead", "tighten", S.tighten, "How closely harmony timing follows") :
        p.id === "acoustic" ? subTool("Neck or body mic", "blendSrc", S.blendSrc, "More body to the right") : "") : ""}`;
   }).join("");
@@ -1074,7 +1102,7 @@ function renderEditor() {
   const p = partById(S.part), body = $("ed-body");
   const set = (title, note, html) => { $("ed-title").textContent = title; $("ed-note").textContent = note; body.innerHTML = html; };
   const slider = (label, key) => `<label>${label}<input type="range" min="0" max="100" value="${S[key]}" data-state="${key}" data-fk="${key}"/><output class="mono">${S[key]}%</output></label>`;
-  if (S.empty) return set(p.name, "", `<p class="note">Record something and you can edit it here.</p>`);
+  if (S.blank) return set(p.name, "", `<p class="note">${hasClip(p) ? "Your take is on the timeline." : "Record something and you can edit it here."}</p>`);
   if (p.id === "vocals") {
     const notes = [["L", 3, 6, 84, 1], ["left +4¢", 10, 12, 58], ["porch −18¢", 23, 15, 42], ["ch", 39, 5, 84, 1], ["light 0¢", 45, 16, 34], ["burning +6¢", 62, 19, 52], ["breath", 83, 8, 84, 1]];
     set("Vocals: pick the best bits and fix pitch", "Fixes are made after the take. Nothing changes while you sing.",
@@ -1097,16 +1125,22 @@ function renderEditor() {
        <div class="tools">${slider("Follow the drummer’s feel", "pocket")}</div>`);
   }
 }
-const GOALS = [["body", "Body", -6, 6, 0.5], ["pick", "Pick detail", -6, 6, 0.5], ["glue", "Strum glue", 0, 100, 1], ["tape", "Tape warmth", 0, 100, 1]];
+// The same four controls, named for what they do to the selected part.
+const GOAL_NAMES = {
+  vocals: ["Body", "Presence", "Smoothness"], acoustic: ["Body", "Pick detail", "Strum glue"], electric: ["Body", "Pick detail", "Strum glue"],
+  keys: ["Body", "Note clarity", "Chord blend"], bass: ["Low end", "Finger detail", "Evenness"], drums: ["Thump", "Snap", "Kit glue"]
+};
+const goals = () => { const [a, b, c] = GOAL_NAMES[S.part]; return [["body", a, -6, 6, 0.5], ["pick", b, -6, 6, 0.5], ["glue", c, 0, 100, 1], ["tape", "Tape warmth", 0, 100, 1]]; };
 const goalText = (k, v) => (k === "body" || k === "pick" ? dbText(v) : v + "%");
 function renderTone() {
   const p = partById(S.part);
   $("crumb").textContent = `${p.name} → ${$("room-sel").value} room`;
-  $("tone-summary").textContent = S.toneFold ? GOALS.map(([k, l]) => `${l} ${goalText(k, S.eq[k])}`).join(" · ") : "";
+  $("tone-summary").textContent = S.toneFold ? goals().map(([k, l]) => `${l} ${goalText(k, S.eq[k])}`).join(" · ") : "";
   $("tone").classList.toggle("folded", S.toneFold);
   $("tone-fold").textContent = S.toneFold ? "▴ Show tone" : "▾ Fold";
   $("tone-fold").setAttribute("aria-expanded", String(!S.toneFold));
-  $("goals").innerHTML = GOALS.map(([k, label, min, max, step]) => `<label class="goal"><span>${label}<output class="mono">${goalText(k, S.eq[k])}</output></span><input type="range" min="${min}" max="${max}" step="${step}" value="${S.eq[k]}" data-goal="${k}" data-fk="goal-${k}" aria-label="${label}"/></label>`).join("");
+  $("goals").innerHTML = goals().map(([k, label, min, max, step]) => `<label class="goal"><span>${label}<output class="mono">${goalText(k, S.eq[k])}</output></span><input type="range" min="${min}" max="${max}" step="${step}" value="${S.eq[k]}" data-goal="${k}" data-fk="goal-${k}" aria-label="${label}"/></label>`).join("");
+  $("clear-space").hidden = S.blank; // no advice about sounds that are not there
   $("clear-space").setAttribute("aria-pressed", String(S.carved));
   $("clear-space").textContent = S.carved ? "✓ Space cleared for guitars and keys" : "Guitars and keys sound muddy together. Clear space";
 }
@@ -1119,9 +1153,9 @@ function drawTone() {
   g.scale(r, r);
   g.strokeStyle = "rgba(180,155,125,.14)";
   [0.25, 0.5, 0.75].forEach((y) => { g.beginPath(); g.moveTo(0, h * y); g.lineTo(w, h * y); g.stroke(); });
-  if (!S.carved) { g.fillStyle = "rgba(240,190,60,.16)"; g.fillRect(w * 0.18, 0, w * 0.15, h); }
+  if (!S.carved && !S.blank) { g.fillStyle = "rgba(240,190,60,.16)"; g.fillRect(w * 0.18, 0, w * 0.15, h); }
   g.beginPath(); g.moveTo(0, h);
-  for (let x = 0; x <= w; x += 6) { const t = x / w; g.lineTo(x, h - 8 - Math.exp(-(((t - 0.34) / 0.28) ** 2)) * h * 0.42 - Math.exp(-(((t - 0.68) / 0.22) ** 2)) * h * 0.2 - Math.sin(t * 28) * 3); }
+  for (let x = 0; hasClip(partById(S.part)) && x <= w; x += 6) { const t = x / w; g.lineTo(x, h - 8 - Math.exp(-(((t - 0.34) / 0.28) ** 2)) * h * 0.42 - Math.exp(-(((t - 0.68) / 0.22) ** 2)) * h * 0.2 - Math.sin(t * 28) * 3); }
   g.lineTo(w, h); g.fillStyle = "rgba(195,160,118,.14)"; g.fill();
   const curve = (f, color, width, dash) => {
     g.beginPath();
@@ -1157,6 +1191,8 @@ function renderStage() {
       <div class="row"><button class="ms-btn" data-mute="${p.id}" data-fk="fm-${p.id}" aria-pressed="${p.mute}" aria-label="Mute ${p.name}">Mute</button><button class="ms-btn" data-solo="${p.id}" data-fk="fs-${p.id}" aria-pressed="${p.solo}" aria-label="Solo ${p.name}">Solo</button></div>
       <div class="only">${only}</div></div>`;
   }).join("");
+  $("loud-title").textContent = S.blank ? "Loudness: nothing to measure yet" : "Loudness: about right for streaming";
+  $("loud-more").hidden = $("ref-ab").hidden = S.blank;
   paintMeters();
   const total = songBars(), x = S.fade ? Math.round(400 - (S.fade / total) * 400) : 400, w = 400 - x;
   const curve = { Smooth: `C ${x + w * 0.45} 2, ${x + w * 0.55} 29, 400 29`, Straight: `L 400 29`, "Late drop": `C ${x + w * 0.75} 4, ${x + w * 0.85} 14, 400 29` }[S.fadeShape];
@@ -1167,7 +1203,7 @@ function renderStage() {
 function paintMeters() {
   all("[data-meter]").forEach((el, i) => {
     const p = partById(el.dataset.meter);
-    const v = silent(p) || S.empty ? 0 : Math.max(0, Math.min(1, (shownDb(p) + 30) / 36 + (S.playing ? 0.12 * Math.sin(S.beat * 4 + i) : 0)));
+    const v = silent(p) || !hasClip(p) ? 0 : Math.max(0, Math.min(1, (shownDb(p) + 30) / 36 + (S.playing ? 0.12 * Math.sin(S.beat * 4 + i) : 0)));
     el.style.clipPath = `inset(${(1 - v) * 100}% 0 0 0)`;
   });
 }
@@ -1252,7 +1288,7 @@ const COMMANDS = [
   { label: "Undo", key: "⌘Z", words: "back revert", run: () => undo() },
   { label: "Keep what I just played", key: "", words: "capture spark retro idea save last", run: () => keepPlayed() },
   { label: "Turn headphone reverb on or off", key: "", words: "comfort", run: () => $("hp-reverb").click() },
-  { label: "Clear space between guitars and keys", key: "", words: "muddy carve mud", run: () => { setLens("sculpt"); if (!S.carved) $("clear-space").click(); } },
+  { label: "Clear space between guitars and keys", key: "", words: "muddy carve mud", run: () => { setLens("sculpt"); if (!S.carved && !S.blank) $("clear-space").click(); } },
   { label: "Add or remove the song fade-out", key: "", words: "ending fade out", run: () => { setLens("stage"); $("fade-set").click(); } },
   { label: "Set up inputs and outputs", key: "", words: "interface speakers headphones motu rig", run: () => scenario("setup") },
   ...PARTS.flatMap((p) => [
@@ -1294,7 +1330,7 @@ function runCommand(i) { const c = cmdItems[i]; closeCommands(); if (c) c.run();
 
 // ---------- Prototype states (not part of the app) ----------
 const SCENARIOS = [
-  ["normal", "Normal song (Sculpt)"], ["write", "Write"], ["ready", "Track: ready"], ["playing", "Track: playing"], ["countin", "Track: count-in"],
+  ["normal", "Normal song (Sculpt)"], ["write", "Write"], ["ready", "Track: ready"], ["readyloud", "Track: ready, too loud"], ["nosignal", "Track: ready, no signal"], ["playing", "Track: playing"], ["countin", "Track: count-in"],
   ["recording", "Track: recording"], ["loud", "Track: recording, too loud"], ["review", "Track: take finished"], ["dropout", "Track: take may have a gap"],
   ["stage", "Stage & Master"], ["section", "One section only (mix change)"], ["fade", "Song fade-out"], ["mutesolo", "Mute and solo"], ["folded", "Tone Strip folded"], ["saved", "Saved state and undo"],
   ["setup", "First run: set up"], ["empty", "Empty song"], ["unplugged", "Interface unplugged"], ["slept", "Computer slept"], ["nomic", "No microphone permission"], ["cuemix", "CueMix warning"]
@@ -1320,7 +1356,14 @@ function scenario(id) {
   if (id === "mutesolo") { parts[5].mute = true; parts[3].mute = true; parts[4].solo = true; }
   if (id === "folded") S.toneFold = true;
   if (id === "setup") S.problem = "setup";
-  if (id === "empty") { S.empty = true; S.takes = []; S.take = 0; S.lens = "write"; }
+  if (id === "empty") {
+    Object.assign(S, { empty: true, blank: true, takes: [], take: 0, ideas: [], lens: "write", loop: false, capo: 0 });
+    song = [{ id: "v1", name: "Verse 1", lines: [L([["", ""]], 16)] }];
+    parts.forEach((p) => (p.meta = "No notes yet"));
+  }
+  $("make-room").value = S.blank ? "Nothing" : "Lead vocal";
+  if (id === "nosignal") { track(); S.input = "none"; }
+  if (id === "readyloud") { track(); S.input = "loud"; }
   if (id === "unplugged" || id === "nomic") { S.problem = id; track(); }
   if (id === "slept") { S.problem = "slept"; track(); S.takes.push({ n: 5, status: "kept" }); }
   if (id === "cuemix") { S.cuemix = true; rec("recording"); }
@@ -1328,6 +1371,7 @@ function scenario(id) {
   renderAll();
   // The count-in and recording states hold still so they can be looked at. Press R or Stop to act.
   if (id === "playing") runClock();
+  S.level = S.forceLoud || S.input === "loud" ? 1 : S.input === "none" ? 0 : 0.68;
   if (id === "saved") { S.part = "bass"; setValue(partById("bass"), "db", -4, "change Bass level"); renderAll(); toast("Bass level changed", true); }
   if (id === "review" || id === "dropout") $("keep").focus();
   paintLevel();
@@ -1496,7 +1540,7 @@ document.addEventListener("keydown", (e) => {
     if (e.key === "Enter" || e.key === "Escape") {
       if (t.id === "line-edit" || t.id === "chord-edit") { e.preventDefault(); if (e.key === "Escape") { S.editing = null; renderWrite(); } else t.blur(); }
       if (t.id === "first-line" && e.key === "Enter" && t.value.trim()) {
-        const verse = { id: "v1", name: "Verse 1", lines: [L([["G", t.value.trim()]])] };
+        const verse = { id: "v1", name: "Verse 1", lines: [L([["", t.value.trim()]])] };
         const before = song; song = [verse]; S.empty = false; S.activeSec = "v1";
         commit("write the first line", () => { song = before; S.empty = true; });
         renderAll();
