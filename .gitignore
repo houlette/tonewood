@@ -31,3 +31,6 @@ xcuserdata/
 .idea/
 *.swp
 *~
+
+# The .songproj format fixtures are checked in, audio included.
+!crates/tonewood-project/tests/fixtures/*.songproj/Audio/*.wav

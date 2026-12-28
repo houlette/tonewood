@@ -89,13 +89,7 @@ pub struct ClickGenerator {
     next_onset: u64,
     expected_frame: Option<u64>,
     pending_bpm: Option<f64>,
-    // active burst
-    remaining: u32,
-    phase: f32,
-    phase_inc: f32,
-    amp: f32,
-    decay: f32,
-    burst_len: u32,
+    burst: Burst,
     onsets: u64,
     last_onset: Option<u64>,
     last_onset_accent: bool,
@@ -109,14 +103,78 @@ fn onset_sample(position: f64) -> i64 {
     (position - 1e-7).ceil() as i64
 }
 
+/// The sound of one click: a decaying cosine whose first sample is at full
+/// level.
+struct Burst {
+    remaining: u32,
+    phase: f32,
+    phase_inc: f32,
+    amp: f32,
+    decay: f32,
+    len: u32,
+}
+
+impl Burst {
+    /// A silent burst voiced by `config`.
+    fn new(config: &ClickConfig) -> Self {
+        let sr = config.sample_rate.as_f64();
+        let len = ((config.click_ms.max(1.0) as f64) * 1e-3 * sr).round() as u32;
+        // Decay to -60 dB over the burst.
+        let decay = (0.001_f64.ln() / len.max(1) as f64).exp() as f32;
+        Self {
+            remaining: 0,
+            phase: 0.0,
+            phase_inc: 0.0,
+            amp: 0.0,
+            decay,
+            len,
+        }
+    }
+
+    #[inline]
+    #[nonblocking]
+    fn start(&mut self, config: &ClickConfig, accent: bool) {
+        let (hz, level) = if accent {
+            (config.accent_hz, config.accent_level)
+        } else {
+            (config.beat_hz, config.beat_level)
+        };
+        self.phase = 0.0;
+        self.phase_inc = (std::f64::consts::TAU * hz as f64 / config.sample_rate.as_f64()) as f32;
+        self.amp = level;
+        self.remaining = self.len;
+    }
+
+    #[inline]
+    #[nonblocking]
+    fn next_sample(&mut self) -> f32 {
+        if self.remaining == 0 {
+            return 0.0;
+        }
+        let out = self.amp * self.phase.cos();
+        self.phase += self.phase_inc;
+        if self.phase > std::f32::consts::TAU {
+            self.phase -= std::f32::consts::TAU;
+        }
+        self.amp *= self.decay;
+        self.remaining -= 1;
+        out
+    }
+}
+
+/// One whole click, for renderers that play it from any offset.
+pub(crate) fn burst_table(config: &ClickConfig, accent: bool) -> Box<[f32]> {
+    let mut burst = Burst::new(config);
+    burst.start(config, accent);
+    (0..burst.len).map(|_| burst.next_sample()).collect()
+}
+
 impl ClickGenerator {
     pub fn new(config: ClickConfig) -> Self {
         let sr = config.sample_rate.as_f64();
         let bpm = config.bpm.clamp(MIN_BPM, MAX_BPM);
         let spb = 60.0 * sr / bpm;
-        let burst_len = ((config.click_ms.max(1.0) as f64) * 1e-3 * sr).round() as u32;
-        // Decay to -60 dB over the burst.
-        let decay = (0.001_f64.ln() / burst_len.max(1) as f64).exp() as f32;
+        let burst = Burst::new(&config);
         let start = Segment {
             origin: 0.0,
             beat: 0,
@@ -132,12 +190,7 @@ impl ClickGenerator {
             next_onset: 0,
             expected_frame: None,
             pending_bpm: None,
-            remaining: 0,
-            phase: 0.0,
-            phase_inc: 0.0,
-            amp: 0.0,
-            decay,
-            burst_len,
+            burst,
             onsets: 0,
             last_onset: None,
             last_onset_accent: false,
@@ -202,7 +255,7 @@ impl ClickGenerator {
     /// pending live change stays pending.
     #[nonblocking]
     pub fn locate(&mut self, frame: u64) {
-        self.remaining = 0;
+        self.burst.remaining = 0;
         let target = frame as i64;
         self.segment = 0;
         while self.segment + 1 < self.segments_len
@@ -264,15 +317,7 @@ impl ClickGenerator {
         self.config.bpm = 60.0 * self.sr / self.segments[self.segment].spb;
         let accent = self.config.beats_per_bar > 0
             && self.beat.rem_euclid(self.config.beats_per_bar as i64) == 0;
-        let (hz, level) = if accent {
-            (self.config.accent_hz, self.config.accent_level)
-        } else {
-            (self.config.beat_hz, self.config.beat_level)
-        };
-        self.phase = 0.0;
-        self.phase_inc = (std::f64::consts::TAU * hz as f64 / self.sr) as f32;
-        self.amp = level;
-        self.remaining = self.burst_len;
+        self.burst.start(&self.config, accent);
         self.onsets += 1;
         self.last_onset = Some(at);
         self.last_onset_accent = accent;
@@ -293,18 +338,7 @@ impl ClickGenerator {
             if now == self.next_onset {
                 self.trigger(now);
             }
-            if self.remaining > 0 {
-                // Cosine burst: first sample is the full level (crisp onset).
-                *o = self.amp * self.phase.cos();
-                self.phase += self.phase_inc;
-                if self.phase > std::f32::consts::TAU {
-                    self.phase -= std::f32::consts::TAU;
-                }
-                self.amp *= self.decay;
-                self.remaining -= 1;
-            } else {
-                *o = 0.0;
-            }
+            *o = self.burst.next_sample();
         }
         self.expected_frame = Some(transport_frame + out.len() as u64);
     }
