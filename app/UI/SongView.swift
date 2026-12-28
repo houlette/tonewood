@@ -84,11 +84,11 @@ struct SongSettings: View {
                             Picker("Key", selection: tonic(song.key)) {
                                 choices(Self.tonics, and: song.key.tonic)
                             }
-                            .frame(width: 80)
+                            .frame(width: 80, alignment: .leading)
                             Picker("Major or minor", selection: mode(song.key)) {
                                 choices(Self.modes, and: song.key.mode)
                             }
-                            .frame(width: 140)
+                            .frame(width: 140, alignment: .leading)
                         }
                     }
                     GridRow {
@@ -106,7 +106,7 @@ struct SongSettings: View {
                         Picker("Time signature", selection: signature(song.timeSignature)) {
                             choices(Self.signatures, and: song.timeSignature)
                         }
-                        .frame(width: 80)
+                        .frame(width: 80, alignment: .leading)
                     }
                 }
                 .labelsHidden()

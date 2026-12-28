@@ -100,7 +100,7 @@ struct TopBar: View {
                     .font(.system(size: 12))
                     .foregroundStyle(isUnsaved ? Theme.amber : Theme.faint)
                     .frame(minWidth: 62, alignment: .trailing)
-                Button("↶ Undo") { model.undo() }
+                Button("Undo") { model.undo() }
                     .buttonStyle(ShellButtonStyle())
                     .disabled(model.undoLabel == nil)
                     .help(model.undoLabel.map { "Undo: \($0) (⌘Z)" } ?? "Nothing to undo")
