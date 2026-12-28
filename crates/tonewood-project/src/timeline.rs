@@ -100,10 +100,6 @@ impl Timeline {
         &self.map
     }
 
-    pub fn into_map(self) -> TempoMap {
-        self.map
-    }
-
     /// The sections in playing order.
     pub fn sections(&self) -> &[Placed] {
         &self.sections

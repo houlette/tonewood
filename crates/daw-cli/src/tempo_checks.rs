@@ -140,6 +140,14 @@ fn check_odd_bars(dir: &Path) -> Outcome {
         )?;
     }
     let accent = ClickConfig::default().accent_level;
+    // Five bars of verse with the 2/4 and a half bar, three of chorus.
+    let numbers: Vec<i64> = phones
+        .timeline
+        .sections()
+        .iter()
+        .map(|s| map.beat_at(s.start_tick).bar)
+        .collect();
+    ensure(numbers == [1, 6, 9], "a short bar is miscounted")?;
     for section in phones.timeline.sections() {
         let beat = map.beat_at(section.start_tick);
         ensure(

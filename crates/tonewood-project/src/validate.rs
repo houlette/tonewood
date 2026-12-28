@@ -53,15 +53,15 @@ fn tempo(what: &str, milli_bpm: u32) -> Check {
 /// Errors name the section, as any edit to it or to the song's signature can
 /// cause them.
 fn section_map(s: &Section, song_signature: &TimeSignature) -> Check {
-    let at = |tick: i64| format!("section {:?}: the {{}} at tick {tick}", s.name);
+    let at = |what: &str, tick: i64| format!("section {:?}: the {what} at tick {tick}", s.name);
     let mut previous = None;
     for p in &s.tempo {
-        let what = at(p.tick).replace("{}", "tempo point");
+        let what = || at("tempo point", p.tick);
         ensure((0..=s.length_ticks).contains(&p.tick), || {
-            format!("{what} is outside the section; move or remove it first")
+            format!("{} is outside the section; move or remove it first", what())
         })?;
         ensure(previous < Some(p.tick), || {
-            format!("{what} is out of order or twice there")
+            format!("{} is out of order or twice there", what())
         })?;
         previous = Some(p.tick);
         tempo("tempo (milli-BPM)", p.milli_bpm)?;
@@ -71,15 +71,21 @@ fn section_map(s: &Section, song_signature: &TimeSignature) -> Check {
     let first = s.time_signature.as_ref().unwrap_or(song_signature);
     let (mut start, mut bar) = (0, first.bar_ticks());
     for c in &s.signatures {
-        let what = at(c.tick).replace("{}", "signature change");
+        let what = || at("signature change", c.tick);
         ensure(c.tick > 0 && c.tick < s.length_ticks, || {
-            format!("{what} is not inside the section; move or remove it first")
+            format!(
+                "{} is not inside the section; move or remove it first",
+                what()
+            )
         })?;
         ensure(c.tick > start, || {
-            format!("{what} is out of order or twice there")
+            format!("{} is out of order or twice there", what())
         })?;
         ensure((c.tick - start) % bar == 0, || {
-            format!("{what} would not be on a bar line; move or remove it first")
+            format!(
+                "{} would not be on a bar line; move or remove it first",
+                what()
+            )
         })?;
         let new = TimeSignature::new(c.beats, c.unit);
         signature(&new)?;

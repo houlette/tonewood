@@ -55,7 +55,8 @@ fn shape(p: &mut Project, verse: u64, chorus: u64) {
                     SignatureChange::new(2 * BAR + 2 * PPQ, 4, 4),
                 ],
             ),
-            set_tempo(chorus, &[point(0, 132_000, None)]),
+            // A bend on the last point goes nowhere.
+            set_tempo(chorus, &[point(0, 132_000, Some(0))]),
         ],
     )
     .expect("shape");
@@ -78,6 +79,7 @@ fn a_timeline_places_sections_bars_and_positions() {
     assert_eq!(map.bpm_at(0), 120.0);
     assert!(map.bpm_at(8 * BAR - 1) < 90.1);
     assert_eq!(map.bpm_at(8 * BAR), 132.0);
+    assert_eq!(map.bpm_at(12 * BAR), 132.0);
     // The turnaround has no points: the song tempo, not the chorus's.
     assert_eq!(map.bpm_at(16 * BAR - 1), 132.0);
     assert_eq!(map.bpm_at(16 * BAR), 120.0);
