@@ -326,7 +326,7 @@ impl CaptureWriter {
     /// Pre-creates the destination file (header written) before punch-in so
     /// no file-system latency lands on the critical path.
     ///
-    /// Fails, without touching `path`, while a take is armed, recording or not
+    /// Fails, without touching `path`, if a file is there, while a take is armed, recording or not
     /// yet finalized, or once the tap has been dropped.
     pub fn arm(&mut self, path: impl AsRef<Path>, spec: &WavSpec) -> Result<(), WavError> {
         if spec.channels as usize != self.channels {
@@ -338,7 +338,7 @@ impl CaptureWriter {
         if self.writer.is_some() || self.shared.state.load(Ordering::Acquire) != STATE_IDLE {
             return Err(WavError::InvalidHeader("capture take already in progress"));
         }
-        let writer = BwfStreamWriter::create(path, spec)?;
+        let writer = BwfStreamWriter::create_new(path, spec)?;
         self.discard_queued();
         self.stamped = false;
         self.writer = Some(writer);
@@ -609,6 +609,21 @@ mod tests {
         tap.punch_out();
         assert_next_take_is_clean(&mut tap, &mut writer);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn arming_never_replaces_a_file() {
+        let (_tap, mut writer) = capture_channel(mono(64));
+        let path = tmp("taken");
+        std::fs::write(&path, b"a take").expect("write");
+        assert!(matches!(
+            writer.arm(&path, &spec()),
+            Err(WavError::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists
+        ));
+        assert_eq!(std::fs::read(&path).expect("read"), b"a take");
+        std::fs::remove_file(&path).expect("remove");
+        writer.arm(&path, &spec()).expect("arm");
+        writer.disarm().expect("disarm");
     }
 
     #[test]

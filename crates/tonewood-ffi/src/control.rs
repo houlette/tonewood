@@ -100,6 +100,9 @@ fn record_error(error: &RecordError) -> Outcome {
         RecordError::Refused => TONEWOOD_CODE_REFUSED,
         RecordError::Busy => TONEWOOD_CODE_BUSY,
         RecordError::Monitor(e) => monitor_code(*e),
+        RecordError::Wav(WavError::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            TONEWOOD_CODE_FILE_EXISTS
+        }
         RecordError::Wav(_) => TONEWOOD_CODE_FILE_ERROR,
     };
     refused(code, error)
