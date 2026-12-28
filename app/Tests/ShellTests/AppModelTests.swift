@@ -80,6 +80,15 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.channelName(1, input: false), "Output 2")
     }
 
+    func testSpeakersAreOnlyCalledOnOnceTheirOutputIsKnown() async throws {
+        let model = try makeModel()
+        try await openSimulated(model)
+        try await wait(model, "unlabelled") { model.speakerState == "Speakers not set" }
+        model.setUse(.output(.speakers), channel: 0)
+        try await wait(model, "labelled") { model.isReady && model.outputRole(0) == .speakers }
+        try await wait(model, "on") { model.speakerState == "Speakers on" }
+    }
+
     func testLabelsThatCannotBeReadAreNotWrittenOver() async throws {
         try FileManager.default.createDirectory(
             at: labelFile.deletingLastPathComponent(), withIntermediateDirectories: true)

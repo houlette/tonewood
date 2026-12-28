@@ -47,7 +47,7 @@ struct TrackView: View {
                         .foregroundStyle(warns ? Theme.amber : Theme.text)
                     Spacer()
                     if model.isReady {
-                        Text(model.speakersMuted ? "Speakers off" : "Speakers on")
+                        Text(model.speakerState)
                     }
                 }
                 .font(.system(size: 56, weight: .semibold))

@@ -228,6 +228,13 @@ public final class AppModel {
         labels.contains { $0.deviceUID == deviceUID && $0.use == .output(.headphones) }
     }
 
+    /// An output nobody has labelled may be a speaker, so it isn't called off.
+    public var speakerState: String {
+        if speakersMuted { return "Speakers off" }
+        let known = labels.contains { $0.deviceUID == deviceUID && $0.use == .output(.speakers) }
+        return known ? "Speakers on" : "Speakers not set"
+    }
+
     public func inputKind(_ channel: Int) -> InputKind {
         if case .input(let kind) = label(channel, input: true)?.use { kind } else { .unknown }
     }

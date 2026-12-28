@@ -97,6 +97,6 @@ struct Chip: View {
             .padding(.horizontal, 9)
             .padding(.vertical, 3)
             .foregroundStyle(warns ? Theme.amber : Theme.secondary)
-            .overlay(Capsule().strokeBorder(warns ? Theme.amber : Theme.border))
+            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(warns ? Theme.amber : Theme.border))
     }
 }

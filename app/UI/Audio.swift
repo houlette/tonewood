@@ -10,7 +10,7 @@ struct HeadphonesView: View {
             HStack {
                 Text("Headphones").fontWeight(.semibold)
                 Spacer()
-                if model.isReady { Chip(text: model.speakersMuted ? "Speakers off" : "Speakers on") }
+                if model.isReady { Chip(text: model.speakerState) }
             }
             if model.isReady && !model.hasHeadphones {
                 Text("Tonewood doesn't know which output your headphones are on, so they stay silent.")
@@ -106,11 +106,20 @@ struct SetupView: View {
             : "Can't be used: it needs both inputs and outputs"
     }
 
+    /// One width for every row, so the menus line up.
+    private func name(of channel: Int, input: Bool) -> some View {
+        Text(model.channelName(channel, input: input))
+            .lineLimit(1)
+            .frame(width: 80, alignment: .leading)
+            .accessibilityHidden(true)
+    }
+
     private var inputs: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("What's plugged into each input?").fontWeight(.semibold)
             ForEach(0..<(model.device?.inputs ?? 0), id: \.self) { channel in
                 HStack {
+                    name(of: channel, input: true)
                     Picker(
                         model.channelName(channel, input: true),
                         selection: Binding {
@@ -121,6 +130,7 @@ struct SetupView: View {
                     ) {
                         ForEach(InputKind.allCases, id: \.self) { Text($0.title) }
                     }
+                    .labelsHidden()
                     Toggle(
                         "Hear it",
                         isOn: Binding {
@@ -138,15 +148,19 @@ struct SetupView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Where does each output go?").fontWeight(.semibold)
             ForEach(0..<(model.device?.outputs ?? 0), id: \.self) { channel in
-                Picker(
-                    model.channelName(channel, input: false),
-                    selection: Binding {
-                        model.outputRole(channel)
-                    } set: {
-                        model.setUse(.output($0), channel: channel)
+                HStack {
+                    name(of: channel, input: false)
+                    Picker(
+                        model.channelName(channel, input: false),
+                        selection: Binding {
+                            model.outputRole(channel)
+                        } set: {
+                            model.setUse(.output($0), channel: channel)
+                        }
+                    ) {
+                        ForEach(OutputRole.allCases, id: \.self) { Text($0.title) }
                     }
-                ) {
-                    ForEach(OutputRole.allCases, id: \.self) { Text($0.title) }
+                    .labelsHidden()
                 }
             }
         }
