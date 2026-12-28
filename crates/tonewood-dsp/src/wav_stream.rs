@@ -13,7 +13,7 @@
 //!   five seconds it also syncs the data to disk.
 //!   [`BwfStreamWriter::finalize`] writes the final values.
 
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
@@ -233,13 +233,28 @@ fn patch_header(f: &mut File, data_bytes: u64, time_reference: u64) -> std::io::
 }
 
 impl BwfStreamWriter {
-    /// Creates the file and writes a complete header with zero-length data.
+    /// Creates the file, replacing one that is there, and writes a complete
+    /// header with zero-length data.
     pub fn create(path: impl AsRef<Path>, spec: &WavSpec) -> Result<Self, WavError> {
+        Self::open(
+            path.as_ref(),
+            spec,
+            File::options().create(true).truncate(true),
+        )
+    }
+
+    /// Like [`Self::create`], but fails if anything is at `path`, even if it
+    /// appeared a moment ago.
+    pub fn create_new(path: impl AsRef<Path>, spec: &WavSpec) -> Result<Self, WavError> {
+        Self::open(path.as_ref(), spec, File::options().create_new(true))
+    }
+
+    fn open(path: &Path, spec: &WavSpec, options: &mut OpenOptions) -> Result<Self, WavError> {
         if spec.channels == 0 {
             return Err(WavError::ChannelMismatch);
         }
-        let path = path.as_ref().to_path_buf();
-        let mut file = BufWriter::with_capacity(256 * 1024, File::create(&path)?);
+        let path = path.to_path_buf();
+        let mut file = BufWriter::with_capacity(256 * 1024, options.write(true).open(&path)?);
         let block_align = spec.channels as u32 * spec.bit_depth.bytes_per_sample() as u32;
         let hz = spec.sample_rate.as_hz();
 

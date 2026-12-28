@@ -114,7 +114,10 @@ fn lifecycle() -> Result<String, String> {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let file = std::env::temp_dir().join(format!("tonewood_bridge_{nanos}.wav"));
+    let file = std::env::temp_dir().join(format!(
+        "tonewood_bridge_{}_{nanos}.wav",
+        std::process::id()
+    ));
     let path = CString::new(file.to_string_lossy().into_owned()).map_err(|e| e.to_string())?;
     let bridge = Bridge::manual()?;
     bridge.open()?;

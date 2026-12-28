@@ -303,7 +303,10 @@ fn run_verify(json: bool) -> bool {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let tmp_wav = std::env::temp_dir().join(format!("tonewood_verify_{nanos}.wav"));
+    let tmp_wav = std::env::temp_dir().join(format!(
+        "tonewood_verify_{}_{nanos}.wav",
+        std::process::id()
+    ));
     let expected_ref = 48_000_u64 * 42 + 17;
     let mut spec = WavSpec::new(SampleRate::Hz48000, 2, WavBitDepth::Float32);
     spec.time_reference = expected_ref;
