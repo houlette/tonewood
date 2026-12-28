@@ -1,28 +1,139 @@
 <!DOCTYPE html>
 <html lang="en">
 <meta charset="utf-8">
-<meta name=viewport content="width=device-width,initial-scale=1"><title>Studio room listening test</title>
-
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tonewood listening test</title>
 <style>
-:root{color-scheme:light dark}body{font:17px/1.5 system-ui;max-width:34rem;margin:0 auto;padding:1.5rem 1rem}
-h1{font-size:1.4rem;margin:0 0 .5rem}h2{font-size:1rem;margin:1.5rem 0 .5rem}.g{display:grid;gap:.5rem}
+:root{color-scheme:light dark}
+body{font:17px/1.5 system-ui;max-width:34rem;margin:0 auto;padding:1.5rem 1rem}
+h1{font-size:1.4rem;margin:0 0 .5rem}
+h2{font-size:1.2rem;margin:2.5rem 0 .25rem}
+h3{font-size:1rem;margin:1.25rem 0 .5rem}
+p{margin:.25rem 0 1rem}
+.g{display:grid;gap:.5rem}
+.two{grid-template-columns:1fr 1fr}
 button{font:inherit;padding:.8rem 1rem;border:1px solid #8886;border-radius:.6rem;background:#8881;color:inherit;text-align:left}
 button[aria-pressed=true]{background:#2f6b4f;color:#fff;border-color:#2f6b4f}
-#play{width:100%;text-align:center;font-weight:600}small{opacity:.75}
+.play{width:100%;text-align:center;font-weight:600}
+label{display:flex;justify-content:space-between;gap:1rem;font-weight:600;margin-top:1rem}
+input{width:100%;height:2.5rem;margin:0;accent-color:#2f6b4f}
+small{opacity:.8}
 </style>
-<h1>Studio room listening test</h1><p>Synthetic vocal, guitar, bass and drums, rendered by Tonewood's playback engine. It loops; switch while it plays. Headphones help.</p>
-<button id=play>Loading…</button><h2>Room</h2><div class=g id=room></div><h2>Distance</h2><div class=g id=dist></div>
+<h1>Tonewood listening test</h1>
+<p>Synthetic vocal, guitar, bass and drums, rendered by Tonewood's playback engine. It loops; change things while it plays. Headphones help, above all for the kick and bass.</p>
+
+<h2>Make Room For</h2>
+<p>The guitar steps back while the vocal sings, and the bass while the kick hits.</p>
+<button class="play" id="playRoomFor">Play</button>
+<div class="g two" id="ab" style="margin-top:.5rem"></div>
+<label for="vocalAmount">Guitar makes room for the vocal <output id="vocalOut"></output></label>
+<input type="range" id="vocalAmount" min="0" max="60" value="40">
+<label for="kickAmount">Bass makes room for the kick <output id="kickOut"></output></label>
+<input type="range" id="kickAmount" min="0" max="60" value="40">
+<h3>Listen to</h3>
+<div class="g" id="listen"></div>
+<p><small>Everything is close, so no studio room is heard. The level is not made up for what is taken out. Synthetic sounds can show how the cut sounds and how fast it comes and goes, but not whether it starts at the right level for a real recording.</small></p>
+
+<h2>Studio rooms</h2>
+<p>No room is made for anything here.</p>
+<button class="play" id="playRooms">Play</button>
+<h3>Room</h3>
+<div class="g" id="room"></div>
+<h3>Distance</h3>
+<div class="g" id="dist"></div>
 <p><small>Typical mix: vocal 18%, guitar 36%, bass 10%, drums 50%. With everything close no room is heard, so all three rooms are the same. Levels are not matched.</small></p>
+
 <script>
-const D=/*CLIPS*/;let room="barn",dist="mix",ctx,nodes=null,on=false;
-const B={};
-const R=[["barn","Wood Barn Studio"],["booth","Tight 70s Dry Booth"],["plate","Warm Vocal Plate"]],X=[["close","Everything close (no room)"],["mix","Typical mix"],["back","Everything at the back"]];
-const P=document.getElementById("play"),key=()=>dist=="close"?"close":room+"-"+dist;
-function draw(id,L,get,set){const e=document.getElementById(id);e.innerHTML="";for(const[k,t]of L){const b=document.createElement("button");b.textContent=t;b.setAttribute("aria-pressed",get()==k);b.onclick=()=>{set(k);all()};e.append(b)}}
-function mix(){if(nodes)for(const k in nodes)nodes[k].g.gain.setTargetAtTime(k==key()?1:0,ctx.currentTime,.015)}
-function all(){draw("room",R,()=>room,k=>{room=k;if(dist=="close")dist="mix"});draw("dist",X,()=>dist,k=>dist=k);mix()}
-P.onclick=async()=>{if(!ctx){ctx=new AudioContext();P.textContent="Loading…";await Promise.all(Object.keys(D).map(async k=>{B[k]=await ctx.decodeAudioData(Uint8Array.from(atob(D[k]),c=>c.charCodeAt(0)).buffer)}))}
-await ctx.resume();if(on){for(const k in nodes)nodes[k].s.stop();nodes=null}else{nodes={};
-const t=ctx.currentTime+.1;for(const k in B){const s=ctx.createBufferSource(),g=ctx.createGain();s.buffer=B[k];s.loop=true;g.gain.value=k==key()?1:0;s.connect(g).connect(ctx.destination);s.start(t);nodes[k]={s,g}}}on=!on;P.textContent=on?"Stop":"Play"};P.textContent="Play";all()
+const CLIPS = /*CLIPS*/;
+const $ = id => document.getElementById(id);
+const pick = { ab: "with", listen: "band", room: "barn", dist: "mix" };
+const choices = {
+  ab: [["without", "Without"], ["with", "With"]],
+  listen: [["band", "The whole band"], ["vocal", "Vocal and guitar"], ["kick", "Drums and bass"], ["taken", "Only what is taken out"]],
+  room: [["barn", "Wood Barn Studio"], ["booth", "Tight 70s Dry Booth"], ["plate", "Warm Vocal Plate"]],
+  dist: [["close", "Everything close (no room)"], ["mix", "Typical mix"], ["back", "Everything at the back"]],
+};
+const PIECES = ["vocal", "guitar", "bass", "drums", "guitar-taken", "bass-taken"];
+
+// How loud each clip of a section is.
+const sections = {
+  playRoomFor: {
+    clips: PIECES,
+    gain(clip) {
+      const { ab, listen } = pick;
+      const shown = { band: PIECES, vocal: ["vocal", "guitar"], kick: ["bass", "drums"], taken: [] }[listen];
+      if (!clip.endsWith("-taken")) return shown.includes(clip) ? 1 : 0;
+      // The clips hold what is taken out at 60%, the most there is.
+      const amount = $(clip == "guitar-taken" ? "vocalAmount" : "kickAmount").value / 60;
+      if (listen == "taken") return amount;
+      return ab == "with" && shown.includes(clip.split("-")[0]) ? -amount : 0;
+    },
+  },
+  playRooms: {
+    clips: Object.keys(CLIPS).filter(clip => !PIECES.includes(clip)),
+    gain: clip => clip == (pick.dist == "close" ? "close" : pick.room + "-" + pick.dist) ? 1 : 0,
+  },
+};
+
+let ctx, playing = null, nodes = [];
+const decoded = {};
+
+function update() {
+  for (const id in choices) {
+    [...$(id).children].forEach((b, i) => b.setAttribute("aria-pressed", choices[id][i][0] == pick[id]));
+  }
+  $("vocalOut").textContent = $("vocalAmount").value + "%";
+  $("kickOut").textContent = $("kickAmount").value + "%";
+  for (const id in sections) $(id).textContent = playing == id ? "Stop" : "Play";
+  for (const n of nodes) n.gain.gain.setTargetAtTime(sections[playing].gain(n.clip), ctx.currentTime, .015);
+}
+
+function stop() {
+  for (const n of nodes) n.source.stop();
+  nodes = [];
+  playing = null;
+}
+
+let wanted = 0;
+async function toggle(id) {
+  const turn = ++wanted, was = playing;
+  stop();
+  update();
+  if (was == id) return;
+  ctx ??= new AudioContext();
+  ctx.resume();
+  $(id).textContent = "Loading…";
+  const { clips, gain } = sections[id];
+  await Promise.all(clips.map(async clip => {
+    decoded[clip] ??= await ctx.decodeAudioData(Uint8Array.from(atob(CLIPS[clip]), c => c.charCodeAt(0)).buffer);
+  }));
+  if (turn != wanted) return;
+  const start = ctx.currentTime + .1;
+  nodes = clips.map(clip => {
+    const source = ctx.createBufferSource(), g = ctx.createGain();
+    source.buffer = decoded[clip];
+    source.loop = true;
+    g.gain.value = gain(clip);
+    source.connect(g).connect(ctx.destination);
+    source.start(start);
+    return { clip, source, gain: g };
+  });
+  playing = id;
+  update();
+}
+
+for (const id in choices) for (const [key, text] of choices[id]) {
+  const b = document.createElement("button");
+  b.textContent = text;
+  b.onclick = () => {
+    pick[id] = key;
+    if (id == "room" && pick.dist == "close") pick.dist = "mix";
+    update();
+  };
+  $(id).append(b);
+}
+for (const id of ["vocalAmount", "kickAmount"]) $(id).oninput = () => { pick.ab = "with"; update(); };
+for (const id in sections) $(id).onclick = () => toggle(id);
+update();
 </script>
 </html>
