@@ -1,0 +1,70 @@
+//! The gain laws of the song file's mix values (`docs/SONGPROJ_FORMAT.md`).
+
+/// A level or gain in hundredths of a dB as a linear factor; 0 is exactly 1.
+pub fn gain_from_centi_db(centi_db: i32) -> f32 {
+    10.0_f64.powf(f64::from(centi_db) / 2000.0) as f32
+}
+
+/// A part's level. The bottom of its range is silence.
+pub fn level_gain(centi_db: i32) -> f32 {
+    if centi_db <= -12_000 {
+        0.0
+    } else {
+        gain_from_centi_db(centi_db)
+    }
+}
+
+/// A lane's blend: 500 is unity and the law is linear, so a pair set to `a`
+/// and `1000 - a` always adds up to the same gain.
+pub fn blend_gain(blend: i32) -> f32 {
+    blend as f32 / 500.0
+}
+
+/// Left and right gain of a part's pan, `-1000..=1000`: constant power,
+/// exactly 1 at the centre and +3 dB on the near side at either end.
+pub fn pan_gains(pan: i32) -> [f32; 2] {
+    let p = f64::from(pan) / 1000.0;
+    [(1.0 - p).sqrt() as f32, (1.0 + p).sqrt() as f32]
+}
+
+/// The equal-power fade-in at `x` from 0 to 1. A fade-out is the same curve at
+/// `1 - x`, so the squares of a crossfade's two gains add up to 1. Only
+/// `+ - * /` and `sqrt`, which give the same bits on every platform.
+pub fn fade_gain(x: f64) -> f64 {
+    let x = x.clamp(0.0, 1.0);
+    (x * x * (3.0 - 2.0 * x)).sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn untouched_values_are_exactly_unity_and_the_ends_are_as_documented() {
+        assert_eq!(gain_from_centi_db(0), 1.0);
+        assert_eq!(level_gain(0), 1.0);
+        assert_eq!(level_gain(-12_000), 0.0);
+        assert!(level_gain(-11_999) > 0.0);
+        assert_eq!(blend_gain(500), 1.0);
+        assert_eq!(blend_gain(0), 0.0);
+        assert_eq!(blend_gain(1000), 2.0);
+        assert_eq!(pan_gains(0), [1.0, 1.0]);
+        assert_eq!(pan_gains(-1000), [std::f32::consts::SQRT_2, 0.0]);
+        assert_eq!(pan_gains(1000), [0.0, std::f32::consts::SQRT_2]);
+    }
+
+    #[test]
+    fn pans_and_crossfades_keep_constant_power() {
+        for pan in -1000..=1000 {
+            let [l, r] = pan_gains(pan);
+            assert!((l * l + r * r - 2.0).abs() < 1e-6, "{pan}");
+        }
+        for i in 0..=1000 {
+            let x = f64::from(i) / 1000.0;
+            let power = fade_gain(x).powi(2) + fade_gain(1.0 - x).powi(2);
+            assert!((power - 1.0).abs() < 1e-12, "{x}: {power}");
+        }
+        assert_eq!(fade_gain(0.0), 0.0);
+        assert_eq!(fade_gain(1.0), 1.0);
+    }
+}

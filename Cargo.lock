@@ -20,6 +20,7 @@ version = "0.1.0"
 dependencies = [
  "tonewood-dsp",
  "tonewood-kernel",
+ "tonewood-playback",
  "tonewood-project",
 ]
 
@@ -263,6 +264,16 @@ version = "0.1.0"
 dependencies = [
  "rtsan-standalone",
  "tonewood-dsp",
+]
+
+[[package]]
+name = "tonewood-playback"
+version = "0.1.0"
+dependencies = [
+ "rtsan-standalone",
+ "tonewood-dsp",
+ "tonewood-kernel",
+ "tonewood-project",
 ]
 
 [[package]]
