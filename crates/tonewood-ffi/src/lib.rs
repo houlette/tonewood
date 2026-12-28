@@ -20,11 +20,17 @@
 //! answered after later commands while it waits for the speakers to mute.
 //! Destroying the bridge discards queued commands, apart from alias edits,
 //! loads and saves.
+//!
+//! # Songs
+//!
+//! A `TonewoodSong` is an open song file. It is separate from the bridge and
+//! needs no audio device; see `tonewood_song_open`.
 
 mod bridge;
 mod control;
 mod publish;
 mod sim;
+mod song;
 mod types;
 
 use std::ffi::c_char;
@@ -35,6 +41,7 @@ use tonewood_kernel::{InputKind, MonitoringMode, OutputRole};
 
 pub use bridge::{BridgeOptions, TonewoodBridge};
 pub use sim::SimOptions;
+pub use song::*;
 pub use types::*;
 
 use bridge::Command;
@@ -178,7 +185,7 @@ pub unsafe extern "C" fn tonewood_locate(bridge: *const TonewoodBridge, frame: u
     unsafe { command(bridge, || Some(Command::Locate(frame))) }
 }
 
-/// The click's tempo; refused unless finite and positive, then clamped to the
+/// The click's tempo while no song is set; refused unless finite and positive, then clamped to the
 /// engine's range.
 ///
 /// # Safety

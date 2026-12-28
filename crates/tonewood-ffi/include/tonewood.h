@@ -235,9 +235,63 @@
 
 #define TONEWOOD_ALIAS_OUTPUT 1
 
+// Array size of `TonewoodSongResult.text` and `TonewoodSaveStatus.text`.
+#define TONEWOOD_SONG_TEXT_LEN 2048
+
+// `TonewoodSongResult.code`.
+#define TONEWOOD_SONG_OK 0
+
+// The file system refused; `text` says what was being done and why it failed.
+#define TONEWOOD_SONG_IO 1
+
+// Not a song, or one that could lead outside its own folder.
+#define TONEWOOD_SONG_NOT_A_SONG 2
+
+// Saved by a newer Tonewood; it was not changed.
+#define TONEWOOD_SONG_NEWER 3
+
+// `project.json` cannot be read; it was not changed.
+#define TONEWOOD_SONG_DAMAGED 4
+
+// Something else has the song open.
+#define TONEWOOD_SONG_IN_USE 5
+
+// The edit or name was refused and nothing changed.
+#define TONEWOOD_SONG_REFUSED 6
+
+// The disk is failing, so edits are refused until `tonewood_song_save`
+// succeeds.
+#define TONEWOOD_SONG_NOT_SAVED 7
+
+// The undo history did not fit the song and was dropped; the song is
+// unchanged.
+#define TONEWOOD_SONG_HISTORY_LOST 8
+
+// The disk has not answered yet.
+#define TONEWOOD_SONG_TIMEOUT 9
+
+// A null or malformed argument.
+#define TONEWOOD_SONG_BAD_ARGUMENT 10
+
+// A bug was caught at the boundary.
+#define TONEWOOD_SONG_INTERNAL 11
+
+// There was nothing to undo or redo.
+#define TONEWOOD_SONG_NOTHING 12
+
+// `TonewoodSaveStatus.state`.
+#define TONEWOOD_SAVE_SAVED 0
+
+#define TONEWOOD_SAVE_SAVING 1
+
+#define TONEWOOD_SAVE_FAILED 2
+
 // One engine and its control thread. Every method may be called from any
 // thread; dropping it stops audio, finalizes a take and joins the thread.
 typedef struct TonewoodBridge TonewoodBridge;
+
+// An open song file, locked against other writers until it is closed.
+typedef struct TonewoodSong TonewoodSong;
 
 // The engine's state, copied out whole. The meters are the exception: each is
 // the peak since the previous `tonewood_status` call, whoever made it.
@@ -348,6 +402,36 @@ typedef struct TonewoodAlias {
   uint32_t kind_or_role;
 } TonewoodAlias;
 
+// What became of a call on a song.
+typedef struct TonewoodSongResult {
+  int32_t code;
+  // UTF-8, NUL-terminated; empty on success.
+  char text[TONEWOOD_SONG_TEXT_LEN];
+} TonewoodSongResult;
+
+// Whether the song in memory is the song on disk.
+typedef struct TonewoodSaveStatus {
+  // Edits not on disk yet.
+  uint64_t unsaved;
+  // `TONEWOOD_SAVE_*`.
+  uint32_t state;
+  uint32_t reserved;
+  // Why saving failed.
+  char text[TONEWOOD_SONG_TEXT_LEN];
+} TonewoodSaveStatus;
+
+// A moment of a song as musicians count it.
+typedef struct TonewoodPlace {
+  // How much of the bar has gone by, from 0 up to 1.
+  double bar_part;
+  // The first bar is 1; bars before the song count down from 0.
+  int64_t bar;
+  // From 1. It turns on the sample its click starts at.
+  uint32_t beat;
+  // Beats in this bar.
+  uint32_t beats;
+} TonewoodPlace;
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -407,7 +491,7 @@ uint64_t tonewood_stop(const struct TonewoodBridge *bridge);
 // `bridge` must be null or live.
 uint64_t tonewood_locate(const struct TonewoodBridge *bridge, uint64_t frame);
 
-// The click's tempo; refused unless finite and positive, then clamped to the
+// The click's tempo while no song is set; refused unless finite and positive, then clamped to the
 // engine's range.
 //
 // # Safety
@@ -577,6 +661,113 @@ int32_t tonewood_alias_at(const struct TonewoodBridge *bridge,
                           uint64_t generation,
                           uint32_t index,
                           struct TonewoodAlias *out);
+
+// Creates the song file `path`, which must not exist and ends in `.songproj`,
+// and opens it. Waits for the disk, like every call here said to; make those
+// off the main thread. Returns null and says why in `result` if it cannot.
+//
+// # Safety
+// `path` and `title` must be null or C strings, `result` null or writable.
+struct TonewoodSong *tonewood_song_create(const char *path,
+                                          const char *title,
+                                          struct TonewoodSongResult *result);
+
+// Opens a song file, bringing back edits a crash left unfinished. Waits for
+// the disk. Returns null and says why in `result` if it cannot.
+//
+// The functions on a song may be called from any thread, except
+// `tonewood_song_close`, which must be the last. Edits are saved by
+// themselves, soon after they are made.
+//
+// # Safety
+// `path` must be null or a C string, `result` null or writable.
+struct TonewoodSong *tonewood_song_open(const char *path, struct TonewoodSongResult *result);
+
+// Closes a song. Waits for the disk to finish what it can; call
+// `tonewood_song_save` first to know whether everything was saved.
+//
+// # Safety
+// `song` must be null or an open song, with no other call on it running or to
+// come.
+void tonewood_song_close(struct TonewoodSong *song);
+
+// Writes the whole song and waits for the disk. Edits save themselves, so
+// this is for closing a song and for trying again after saving failed.
+//
+// # Safety
+// `song` must be null or an open song, `result` null or writable.
+void tonewood_song_save(const struct TonewoodSong *song, struct TonewoodSongResult *result);
+
+// Whether every edit is on disk. Returns `TONEWOOD_ERR_BUSY` while
+// `tonewood_song_save` runs.
+//
+// # Safety
+// `song` must be null or an open song, `out` null or writable.
+int32_t tonewood_song_save_status(const struct TonewoodSong *song, struct TonewoodSaveStatus *out);
+
+// The song as JSON, to be freed with `tonewood_string_free`; null if there is
+// no song. An object of: `song`, as in `project.json`; `undo` and `redo`, the
+// names of the steps they would take, or null; and what opening found:
+// `recovered_edits`, `problems` and `missing_audio`.
+//
+// # Safety
+// `song` must be null or an open song.
+char *tonewood_song_json(const struct TonewoodSong *song);
+
+// # Safety
+// `text` must be null or from `tonewood_song_json`, not freed before.
+void tonewood_string_free(char *text);
+
+// Makes the edits in the JSON array `ops`, all or none, as one undo step
+// called `label`. They are the operations of `Op` in
+// `crates/tonewood-project/src/ops.rs`, such as
+// `[{"set_title":"River"},{"set_tempo":{"milli_bpm":92000}}]`. Does not wait
+// for the disk.
+//
+// # Safety
+// `song` must be null or an open song, `label` and `ops` null or C strings,
+// and `result` null or writable.
+void tonewood_song_edit(const struct TonewoodSong *song,
+                        const char *label,
+                        const char *ops,
+                        struct TonewoodSongResult *result);
+
+// Takes back the latest step, or with `redo` = 1 makes the last one taken back
+// again. `TONEWOOD_SONG_NOTHING` if there is none.
+//
+// # Safety
+// `song` must be null or an open song, `result` null or writable.
+void tonewood_song_undo(const struct TonewoodSong *song,
+                        uint32_t redo,
+                        struct TonewoodSongResult *result);
+
+// Where transport frame `frame` lies in the active arrangement. Never waits
+// for the disk; meant to be called every frame.
+//
+// # Safety
+// `song` must be null or an open song, `out` null or writable.
+int32_t tonewood_song_place(const struct TonewoodSong *song,
+                            uint32_t sample_rate_hz,
+                            double frame,
+                            struct TonewoodPlace *out);
+
+// How many beats each of `count` bars from `first_bar` (1 or later) has.
+//
+// # Safety
+// `song` must be null or an open song, `beats` null or writable for `count`
+// elements.
+int32_t tonewood_song_bars(const struct TonewoodSong *song,
+                           int64_t first_bar,
+                           uint32_t *beats,
+                           uint32_t count);
+
+// Makes the click follow the tempo and time signatures of `song` as it is now,
+// on the open device and any opened later; null returns to
+// `tonewood_set_bpm`'s steady tempo. Call it again after each edit.
+//
+// # Safety
+// `bridge` must be null or live, `song` null or an open song.
+uint64_t tonewood_set_song(const struct TonewoodBridge *bridge, const struct TonewoodSong *song);
 
 #ifdef __cplusplus
 }  // extern "C"

@@ -4,7 +4,9 @@
 mod common;
 
 use common::{config, random_layout, settings, temp_path, Rng, Streams};
-use tonewood_dsp::{write_bwf_wav, SampleRate, WavBitDepth, WavSpec};
+use tonewood_dsp::{
+    write_bwf_wav, MeterChange, SampleRate, TempoChange, TempoMap, WavBitDepth, WavSpec,
+};
 use tonewood_kernel::session::{build_session, BlockTime, Fault};
 use tonewood_kernel::{
     assert_zero_allocations, midi_input, open_stream, CountingAllocator, DiskStreamer, GraphSpec,
@@ -35,6 +37,17 @@ fn the_session_callback_does_not_allocate() {
     let (mut callback, mut ctl) =
         build_session(config, settings, voices, Some(merger)).expect("session");
 
+    let tempo = [(0, None), (960, Some(300)), (96_000, None)].map(|(tick, bend)| TempoChange {
+        tick,
+        milli_bpm: 90_000 + tick as u32,
+        bend,
+    });
+    let meter = MeterChange {
+        tick: 0,
+        beats: 7,
+        unit: 8,
+    };
+    let map = TempoMap::new(SampleRate::Hz48000, &tempo, &[meter]).expect("map");
     let mut rng = Rng(99);
     let take = temp_path("rt_take");
     let take_spec = WavSpec::new(SampleRate::Hz48000, 2, WavBitDepth::Float32);
@@ -50,6 +63,8 @@ fn the_session_callback_does_not_allocate() {
             300 => ctl.start_ping(0, 1, 0.01).expect("ping"),
             320 => ctl.punch_out().expect("punch out"),
             340 => ctl.set_bpm(97.0).expect("bpm"),
+            150 | 370 | 400 => ctl.set_tempo_map(Some(map.clone())).expect("map"),
+            390 => ctl.set_tempo_map(None).expect("no map"),
             350 => ctl.stop().expect("stop"),
             360 => ctl.play().expect("play again"),
             380 => {

@@ -35,7 +35,8 @@ use std::sync::Arc;
 
 use rtsan_standalone::nonblocking;
 use tonewood_dsp::{
-    ClickConfig, ClickGenerator, ClickRouting, SampleRate, WavError, WavLayout, WavSpec,
+    ClickConfig, ClickGenerator, ClickRouting, MapClick, SampleRate, TempoMap, WavError, WavLayout,
+    WavSpec,
 };
 
 pub use callback::CallbackCell;
@@ -56,6 +57,7 @@ use crate::monitor::{
     MAX_PROBE_LEVEL,
 };
 use crate::queue::{spsc_channel, SpscConsumer, SpscProducer};
+use crate::rcu::{swap_channel, SwapPublisher, SwapReceiver, DEFAULT_SWAP_CAPACITY};
 use crate::sample_ring::{sample_ring, SampleRingConsumer, SampleRingProducer};
 use crate::scheduler::WorkgroupHandle;
 use crate::seqlock::SeqCell;
@@ -114,6 +116,8 @@ pub enum SessionError {
     TooManyVoices,
     Graph(GraphError),
     Monitor(MonitorError),
+    /// The tempo map was made for another sample rate.
+    WrongRate,
     /// The audio thread has not taken earlier commands; nothing changed.
     Busy,
 }
@@ -125,6 +129,7 @@ impl fmt::Display for SessionError {
             SessionError::TooManyVoices => f.write_str("too many voices"),
             SessionError::Graph(e) => write!(f, "{e}"),
             SessionError::Monitor(e) => write!(f, "{e}"),
+            SessionError::WrongRate => f.write_str("the tempo map has another sample rate"),
             SessionError::Busy => f.write_str("the audio command queue is full"),
         }
     }
@@ -265,6 +270,10 @@ pub struct SessionAudio {
     graph: GraphEngine,
     playback: [Box<[f32]>; 2],
     click: ClickGenerator,
+    map_click: MapClick,
+    /// What the click follows, if there is one, instead of its own tempo.
+    tempo_map: Box<Option<TempoMap>>,
+    tempo_maps: SwapReceiver<Option<TempoMap>>,
     click_buffer: Box<[f32]>,
     midi: Option<MidiMerger>,
     midi_out: SpscProducer<BlockMidiEvent>,
@@ -321,10 +330,12 @@ pub struct SessionStatus {
 
 /// Non-real-time side of a session.
 pub struct SessionController {
+    rate: SampleRate,
     monitor: MonitorController,
     graph: GraphController,
     writer: CaptureWriter,
     commands: SpscProducer<Command>,
+    tempo_maps: SwapPublisher<Option<TempoMap>>,
     sent: u64,
     shared: Arc<Shared>,
     faults: Arc<FaultCell>,
@@ -409,16 +420,19 @@ pub fn build_session(
         max_block_frames: chunk,
     });
     let (command_tx, command_rx) = spsc_channel(COMMANDS);
+    let (map_tx, map_rx) = swap_channel(DEFAULT_SWAP_CAPACITY);
     let (midi_tx, midi_rx) = spsc_channel(MIDI_QUEUE);
     let (ping_tx, ping_rx) = sample_ring(config.ping_frames.max(PING_LEN));
     let shared = Arc::new(Shared::default());
     let faults = Arc::new(FaultCell::default());
 
     let controller = SessionController {
+        rate,
         monitor: monitor_ctl,
         graph: graph_ctl,
         writer,
         commands: command_tx,
+        tempo_maps: map_tx,
         sent: 0,
         shared: Arc::clone(&shared),
         faults: Arc::clone(&faults),
@@ -431,6 +445,10 @@ pub fn build_session(
         take: Take::Disarmed,
     };
     let voice_buffer = vec![0.0_f32; voices.len() * 2 * chunk].into_boxed_slice();
+    let click = ClickConfig {
+        sample_rate: rate,
+        ..ClickConfig::default()
+    };
     let audio = SessionAudio {
         rate,
         chunk,
@@ -443,10 +461,10 @@ pub fn build_session(
         voice_buffer,
         graph,
         playback: [buffer(), buffer()],
-        click: ClickGenerator::new(ClickConfig {
-            sample_rate: rate,
-            ..ClickConfig::default()
-        }),
+        click: ClickGenerator::new(click),
+        map_click: MapClick::new(click),
+        tempo_map: Box::new(None),
+        tempo_maps: map_rx,
         click_buffer: buffer(),
         midi,
         midi_out: midi_tx,
@@ -537,6 +555,7 @@ impl SessionAudio {
 
     #[nonblocking]
     fn apply_commands(&mut self) {
+        self.tempo_maps.take_latest(&mut self.tempo_map);
         let mut done = 0;
         while let Some(command) = self.commands.try_pop() {
             match command {
@@ -691,10 +710,10 @@ impl SessionAudio {
 
         // 3. Click.
         if let Some(click) = self.click_buffer.get_mut(..n) {
-            if self.playing {
-                self.click.process(self.position, click);
-            } else {
-                click.fill(0.0);
+            match self.tempo_map.as_ref() {
+                _ if !self.playing => click.fill(0.0),
+                Some(map) => self.map_click.render(map, self.position as i64, click),
+                None => self.click.process(self.position, click),
             }
         }
 
@@ -825,8 +844,18 @@ impl SessionController {
         self.send(Command::Locate(frame)).map(drop)
     }
 
+    /// The click's tempo while it follows no map.
     pub fn set_bpm(&mut self, bpm: f64) -> Result<(), SessionError> {
         self.send(Command::Bpm(bpm)).map(drop)
+    }
+
+    /// Makes the click follow `map` from the next block on, or with `None` its
+    /// own steady tempo again. The map's sample rate must be the session's.
+    pub fn set_tempo_map(&mut self, map: Option<TempoMap>) -> Result<(), SessionError> {
+        if map.as_ref().is_some_and(|m| m.sample_rate() != self.rate) {
+            return Err(SessionError::WrongRate);
+        }
+        self.tempo_maps.publish(map).map_err(|_| SessionError::Busy)
     }
 
     /// Settings in force (or queued for the next block).

@@ -17,6 +17,7 @@ use tonewood_kernel::{
     PortAction, SourceInfo, MAX_MIDI_PORTS,
 };
 use tonewood_macos::{Error, HardwareConfig, HardwareSession, MidiHub};
+use tonewood_project::{Song, Timeline};
 
 use crate::bridge::{empty_status, BridgeOptions, Command, Shared};
 use crate::publish::{event, Lists};
@@ -83,7 +84,9 @@ fn session_error(error: &SessionError) -> Outcome {
         SessionError::ChannelOutOfRange => TONEWOOD_CODE_CHANNEL_OUT_OF_RANGE,
         SessionError::Busy => TONEWOOD_CODE_BUSY,
         SessionError::Monitor(e) => monitor_code(*e),
-        SessionError::TooManyVoices | SessionError::Graph(_) => TONEWOOD_CODE_SESSION_ERROR,
+        SessionError::TooManyVoices | SessionError::Graph(_) | SessionError::WrongRate => {
+            TONEWOOD_CODE_SESSION_ERROR
+        }
     };
     refused(code, error)
 }
@@ -222,6 +225,10 @@ pub(crate) struct Control {
     open: Option<Open>,
     /// Set while opening or closing.
     passing: Option<u32>,
+    /// Followed by the click of whatever device is open.
+    song: Option<Arc<Song>>,
+    /// The open session has not been given the song's tempo yet.
+    tempo_due: bool,
     aliases: IoAliases,
     /// Canonical path of the file last loaded or saved, if it existed: the only
     /// existing file that may be replaced.
@@ -237,6 +244,8 @@ impl Control {
             options,
             open: None,
             passing: None,
+            song: None,
+            tempo_due: false,
             aliases: IoAliases::new(),
             alias_file: None,
             lists: Lists::default(),
@@ -320,6 +329,11 @@ impl Control {
             Command::Stop => self.live(|c| c.stop()),
             Command::Locate(frame) => self.live(|c| c.locate(frame)),
             Command::Bpm(bpm) => self.live(|c| c.set_bpm(bpm)),
+            Command::Song(song) => {
+                self.song = song;
+                self.tempo_due = true;
+                self.send_tempo()
+            }
             Command::Arm(path) => self.arm(path),
             Command::PunchIn => match self.punch_in(id) {
                 Some(outcome) => outcome,
@@ -412,6 +426,37 @@ impl Control {
         }
     }
 
+    /// Gives the open session the song's tempo map. A session that is too busy
+    /// to take it gets it on a later tick; without one there is nothing to do.
+    fn send_tempo(&mut self) -> Outcome {
+        let Some(open) = self.open.as_mut().filter(|o| o.fault.is_none()) else {
+            return ok();
+        };
+        if !std::mem::take(&mut self.tempo_due) {
+            return ok();
+        }
+        let map = match self.song.as_deref() {
+            None => None,
+            Some(song) => {
+                let timeline = SampleRate::try_from_hz(open.rate_hz)
+                    .map_err(|e| e.to_string())
+                    .and_then(|rate| Timeline::new(song, song.header.active_arrangement, rate));
+                match timeline {
+                    Ok(timeline) => Some(timeline.map().clone()),
+                    Err(e) => return refused(TONEWOOD_CODE_SESSION_ERROR, e),
+                }
+            }
+        };
+        match open.device.controller().set_tempo_map(map) {
+            Ok(()) => ok(),
+            Err(SessionError::Busy) => {
+                self.tempo_due = true;
+                ok()
+            }
+            Err(e) => session_error(&e),
+        }
+    }
+
     fn open(
         &mut self,
         uid: String,
@@ -437,6 +482,8 @@ impl Control {
             Ok((open, midi_note)) => {
                 let values = [u64::from(open.rate_hz), u64::from(open.buffer_frames)];
                 self.open = Some(open);
+                self.tempo_due = self.song.is_some();
+                self.send_tempo();
                 Outcome {
                     values,
                     ..refused(TONEWOOD_CODE_OK, midi_note)
@@ -936,6 +983,7 @@ impl Control {
         self.service();
         self.progress_punch();
         self.unmonitor();
+        self.send_tempo();
         self.drain_midi();
         self.publish();
     }
