@@ -6,10 +6,13 @@ pub mod buffer;
 pub mod click;
 pub mod cue;
 pub mod delay;
+pub mod map_click;
 pub mod reverb;
 pub mod sample_rate;
+pub mod section_cue;
 pub mod signal;
 pub mod smoothing;
+pub mod tempo_map;
 pub mod verify;
 pub mod wav;
 pub mod wav_stream;
@@ -21,10 +24,16 @@ pub use click::{
 };
 pub use cue::tilt_gains;
 pub use delay::DelayLine;
+pub use map_click::MapClick;
 pub use reverb::ComfortReverb;
 pub use sample_rate::{InvalidSampleRateError, SampleRate};
+pub use section_cue::{SectionCues, SpokenCues};
 pub use signal::{write_dirac_impulse, FolkChordSynthesizer, SineGenerator};
 pub use smoothing::OnePoleSmoother;
+pub use tempo_map::{
+    Beat, MeterChange, TempoChange, TempoMap, TempoMapError, MAX_BEND, MAX_MAP_TICK,
+    TICKS_PER_QUARTER,
+};
 pub use verify::{
     compute_null_report, compute_peak_dbfs, compute_rms_dbfs, NullReport, DEFAULT_NULL_GATE_DBFS,
 };
