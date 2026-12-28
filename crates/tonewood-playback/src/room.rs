@@ -64,6 +64,7 @@ impl SharedProcessor for SharedRoom {
     unsafe fn process(
         &self,
         input: &PlanarAudioBuffer,
+        _sidechain: &PlanarAudioBuffer,
         output: &mut PlanarAudioBuffer,
         frames: usize,
     ) {

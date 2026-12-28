@@ -3,6 +3,7 @@
 //! verification utilities for Tonewood.
 
 pub mod buffer;
+pub mod carve;
 pub mod click;
 pub mod cue;
 pub mod delay;
@@ -19,6 +20,7 @@ pub mod wav;
 pub mod wav_stream;
 
 pub use buffer::{MasterBusAccumulator64, PlanarAudioBuffer};
+pub use carve::{Carve, ClearBand};
 pub use click::{
     mix_click, ClickConfig, ClickGenerator, ClickRouting, TapTempo, MAX_BPM, MIN_BPM,
     TEMPO_HISTORY_CAPACITY,
