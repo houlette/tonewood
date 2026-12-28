@@ -1,0 +1,155 @@
+import SwiftUI
+import TonewoodShell
+
+struct HeadphonesView: View {
+    var model: AppModel
+    var dismiss: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Headphones").fontWeight(.semibold)
+                Spacer()
+                if model.isReady { Chip(text: model.speakersMuted ? "Speakers off" : "Speakers on") }
+            }
+            if model.isReady && !model.hasHeadphones {
+                Text("Tonewood doesn't know which output your headphones are on, so they stay silent.")
+                    .foregroundStyle(Theme.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Text("Band")
+                Slider(value: Binding { model.balance } set: { model.setBalance($0) })
+                    .accessibilityLabel("Balance: more band or more me")
+                Text("Me")
+            }
+            Toggle("Headphone reverb", isOn: Binding { model.reverb } set: { model.setReverb($0) })
+            Text("Only you hear it. It is never recorded.").foregroundStyle(Theme.faint)
+            Button("Set up inputs and outputs…") {
+                dismiss()
+                model.setUp()
+            }
+            .buttonStyle(ShellButtonStyle())
+        }
+        .font(.system(size: 13))
+        .padding(16)
+        .frame(width: 320)
+    }
+}
+
+/// Chooses the interface and says what is plugged into it.
+struct SetupView: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Set up inputs and outputs").font(.system(size: 20, weight: .bold))
+            devices
+            if model.device != nil, model.isReady || model.reopening {
+                ScrollView {
+                    HStack(alignment: .top, spacing: 24) {
+                        inputs
+                        outputs
+                    }
+                }
+                .disabled(model.reopening)
+            }
+            Spacer(minLength: 0)
+            Text(
+                "Tonewood silences the speakers whenever a mic is ready to record. It can't silence sound your interface sends to them by itself, such as MOTU's CueMix."
+            )
+            .foregroundStyle(Theme.faint)
+            .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                if let message = model.message {
+                    Text(message).foregroundStyle(Theme.amber).lineLimit(2)
+                }
+                Spacer()
+                Button("Done") { model.settingUp = false }
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .font(.system(size: 13))
+        .padding(24)
+        .frame(width: 760, height: 600)
+    }
+
+    @ViewBuilder private var devices: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Which box are you plugged into?").fontWeight(.semibold)
+                Spacer()
+                Button("Look again") { model.setUp() }
+            }
+            if model.devices.isEmpty {
+                Text("No audio interface was found.").foregroundStyle(Theme.faint)
+            }
+            ForEach(model.devices) { device in
+                HStack {
+                    Button {
+                        model.use(device)
+                    } label: {
+                        Label(device.name, systemImage: device.uid == model.deviceUID ? "largecircle.fill.circle" : "circle")
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!device.isUsable || model.reopening)
+                    Spacer()
+                    Text(detail(of: device)).foregroundStyle(Theme.faint)
+                }
+            }
+        }
+    }
+
+    private func detail(of device: AudioDevice) -> String {
+        device.isUsable
+            ? "\(device.inputs) in, \(device.outputs) out"
+            : "Can't be used: it needs both inputs and outputs"
+    }
+
+    private var inputs: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("What's plugged into each input?").fontWeight(.semibold)
+            ForEach(0..<(model.device?.inputs ?? 0), id: \.self) { channel in
+                HStack {
+                    Picker(
+                        model.channelName(channel, input: true),
+                        selection: Binding {
+                            model.inputKind(channel)
+                        } set: {
+                            model.setUse(.input($0), channel: channel)
+                        }
+                    ) {
+                        ForEach(InputKind.allCases, id: \.self) { Text($0.title) }
+                    }
+                    Toggle(
+                        "Hear it",
+                        isOn: Binding {
+                            model.heard.contains(channel)
+                        } set: {
+                            model.setHeard($0, input: channel)
+                        })
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var outputs: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Where does each output go?").fontWeight(.semibold)
+            ForEach(0..<(model.device?.outputs ?? 0), id: \.self) { channel in
+                Picker(
+                    model.channelName(channel, input: false),
+                    selection: Binding {
+                        model.outputRole(channel)
+                    } set: {
+                        model.setUse(.output($0), channel: channel)
+                    }
+                ) {
+                    ForEach(OutputRole.allCases, id: \.self) { Text($0.title) }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
