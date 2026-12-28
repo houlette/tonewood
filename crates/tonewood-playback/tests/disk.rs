@@ -88,7 +88,12 @@ fn a_real_disk_thread_and_constant_locates_never_play_stale_audio() {
         let lane = rig.lane(0, 500);
         rig.clip(0, Some(lane), take, 0);
     }
-    let (mut player, mut audio) = rig.open(config());
+    // Nothing here may depend on how fast the disk thread gets to run.
+    let patient = PlayerConfig {
+        prime_timeout: Duration::from_secs(60),
+        ..config()
+    };
+    let (mut player, mut audio) = rig.open(patient);
     player.start_disk_thread().unwrap();
     audio.play();
     let mut random = Random::new(11);
@@ -101,9 +106,10 @@ fn a_real_disk_thread_and_constant_locates_never_play_stale_audio() {
             wait_primed(&mut audio);
         }
         let before = audio.underrun_frames();
+        // At most half a ring, which is what priming promises.
         for _ in 0..random.range(1, 4) {
             let position = audio.position();
-            let got = process(&mut audio, random.range(1, 700) as usize);
+            let got = process(&mut audio, random.range(1, RING as i64 / 8) as usize);
             for (i, &x) in got[0].iter().enumerate() {
                 let heard = sources_heard(x, position + i as i64, FRAMES);
                 if primed {
