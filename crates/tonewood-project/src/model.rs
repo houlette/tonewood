@@ -1,0 +1,518 @@
+//! The song as stored in `project.json`.
+//!
+//! Every object carries an `extra` map holding the fields this version does not
+//! know, so they survive load, edit and save. Fields are written in
+//! declaration order and unknown ones sorted after them, which keeps the file
+//! deterministic. All quantities are integers:
+//!
+//! * musical time: ticks, [`PPQ`] per quarter note, relative to a section or,
+//!   outside any section, to the song start;
+//! * audio time: sample frames of the source file;
+//! * levels and gains: hundredths of a dB; pan: `-1000..=1000`; distance and
+//!   blend: `0..=1000`.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Ticks per quarter note.
+pub const PPQ: i64 = tonewood_dsp::TICKS_PER_QUARTER;
+
+/// The newest `project.json` format this build reads and writes.
+pub const FORMAT_VERSION: u32 = 1;
+
+/// Stable identifier, unique within a song and never reused.
+pub type Id = u64;
+
+/// Fields written by a newer Tonewood that this one carries along untouched.
+pub type Extra = BTreeMap<String, Value>;
+
+/// The six Band Parts of a new song (Spec Section 1.1).
+pub const DEFAULT_PARTS: [&str; 6] = [
+    "Vocals",
+    "Acoustic Guitars",
+    "Electric Guitars",
+    "Keys / Organ",
+    "Bass",
+    "Drums",
+];
+pub const MIN_PARTS: usize = 6;
+pub const MAX_PARTS: usize = 8;
+
+fn is_false(b: &bool) -> bool {
+    !b
+}
+
+/// Root of `project.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Document {
+    pub format_version: u32,
+    /// Sequence number of the last journal record folded into this file.
+    pub journal_seq: u64,
+    /// Next id to hand out. Not rolled back by undo.
+    pub next_id: Id,
+    pub song: Song,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// Song-wide settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Header {
+    pub title: String,
+    pub key: Key,
+    /// Thousandths of a quarter note per minute, whatever the time signature.
+    /// Sections with tempo points of their own do not use it.
+    pub tempo_milli_bpm: u32,
+    pub time_signature: TimeSignature,
+    pub active_arrangement: Id,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// Everything undo can change.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Song {
+    #[serde(flatten)]
+    pub header: Header,
+    #[serde(default)]
+    pub parts: Vec<Part>,
+    #[serde(default)]
+    pub sections: Vec<Section>,
+    #[serde(default)]
+    pub arrangements: Vec<Arrangement>,
+    #[serde(default)]
+    pub takes: Vec<Take>,
+    #[serde(default)]
+    pub clips: Vec<Clip>,
+    #[serde(default)]
+    pub lines: Vec<Line>,
+    #[serde(default)]
+    pub mix_snapshots: Vec<MixSnapshot>,
+    #[serde(default)]
+    pub snapshot_assignments: Vec<SnapshotAssignment>,
+    #[serde(default)]
+    pub adjustments: Vec<Adjustment>,
+    #[serde(default)]
+    pub curves: Vec<Curve>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Key {
+    /// `C`, `F#`, `Bb`, ...
+    pub tonic: String,
+    /// `major`, `minor`, `dorian`, ...
+    pub mode: String,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TimeSignature {
+    pub beats: u32,
+    pub unit: u32,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl TimeSignature {
+    pub fn new(beats: u32, unit: u32) -> Self {
+        Self {
+            beats,
+            unit,
+            extra: Extra::new(),
+        }
+    }
+
+    /// Length of one bar. Meaningful for valid signatures only.
+    pub fn bar_ticks(&self) -> i64 {
+        PPQ * 4 * i64::from(self.beats) / i64::from(self.unit.max(1))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct Badges {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tuning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capo: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pickup: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mic: Option<String>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// A Band Part.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Part {
+    pub id: Id,
+    pub name: String,
+    #[serde(default)]
+    pub badges: Badges,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mute: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub solo: bool,
+    pub level_centi_db: i32,
+    pub pan: i32,
+    pub distance: i32,
+    #[serde(default)]
+    pub lanes: Vec<Lane>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// A sub-lane or source inside a part.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Lane {
+    pub id: Id,
+    pub name: String,
+    /// Share of this source in the part's blend.
+    pub blend: i32,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// A named song section. Its clips and words name it by id.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Section {
+    pub id: Id,
+    pub name: String,
+    pub length_ticks: i64,
+    /// Overrides the song's time signature (a single 2/4 bar, say).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_signature: Option<TimeSignature>,
+    /// The section's own tempo, in tick order. With none it plays at the song
+    /// tempo. Before the first point that point's tempo applies, after the
+    /// last it holds; the next section never takes it over.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tempo: Vec<TempoPoint>,
+    /// Signature changes inside the section, in tick order, each on a bar line.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signatures: Vec<SignatureChange>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// The tempo from a tick of a section on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TempoPoint {
+    /// From 0 to the section's length; a point at the length is where a curve
+    /// arrives as the section ends.
+    pub tick: i64,
+    /// Thousandths of a quarter note per minute.
+    pub milli_bpm: u32,
+    /// Absent holds this tempo until the next point. Otherwise the tempo moves
+    /// to the next point's: 0 in a straight line, `-1000..=1000` leaving it
+    /// late or early. Ignored on the last point.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bend: Option<i32>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl TempoPoint {
+    pub fn new(tick: i64, milli_bpm: u32, bend: Option<i32>) -> Self {
+        Self {
+            tick,
+            milli_bpm,
+            bend,
+            extra: Extra::new(),
+        }
+    }
+}
+
+/// A new time signature from a bar line inside a section on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SignatureChange {
+    pub tick: i64,
+    pub beats: u32,
+    pub unit: u32,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl SignatureChange {
+    pub fn new(tick: i64, beats: u32, unit: u32) -> Self {
+        Self {
+            tick,
+            beats,
+            unit,
+            extra: Extra::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Arrangement {
+    pub id: Id,
+    pub name: String,
+    /// Section ids in playing order, each at most once.
+    #[serde(default)]
+    pub order: Vec<Id>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade_out: Option<FadeOut>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// The song fade-out, measured back from the end of the arrangement.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FadeOut {
+    pub start_ticks_before_end: i64,
+    pub end_ticks_before_end: i64,
+    pub shape: String,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// A recording in the audio pool.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Take {
+    pub id: Id,
+    /// Bundle-relative, always `Audio/<name>`.
+    pub file: String,
+    pub name: String,
+    pub frames: u64,
+    pub sample_rate: u32,
+    pub channels: u16,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// Musical position: ticks from the start of `section`, or of the song.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct Position {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<Id>,
+    pub tick: i64,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl Position {
+    pub fn in_section(section: Id, tick: i64) -> Self {
+        Self {
+            section: Some(section),
+            tick,
+            extra: Extra::new(),
+        }
+    }
+
+    pub fn in_song(tick: i64) -> Self {
+        Self {
+            section: None,
+            tick,
+            extra: Extra::new(),
+        }
+    }
+}
+
+/// Part of a take placed on the timeline.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Clip {
+    pub id: Id,
+    pub part: Id,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lane: Option<Id>,
+    pub take: Id,
+    pub at: Position,
+    pub source_offset_frames: u64,
+    pub length_frames: u64,
+    pub fade_in_frames: u64,
+    pub fade_out_frames: u64,
+    pub gain_centi_db: i32,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// A chord symbol or a lyric.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Line {
+    pub id: Id,
+    /// `chord` or `lyric`.
+    pub kind: String,
+    pub at: Position,
+    pub text: String,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// What a mix value applies to: a part, a lane, or (no owner) the master.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Target {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<Id>,
+    /// `level`, `pan`, ... Not interpreted yet.
+    pub control: String,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl Target {
+    pub fn new(owner: Option<Id>, control: &str) -> Self {
+        Self {
+            owner,
+            control: control.to_string(),
+            extra: Extra::new(),
+        }
+    }
+
+    /// Same control of the same owner, whatever the unknown fields say.
+    pub fn same(&self, other: &Self) -> bool {
+        self.owner == other.owner && self.control == other.control
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SnapshotValue {
+    pub target: Target,
+    pub value: i64,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// Reserved (Spec Section 8.1): stored, not evaluated.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MixSnapshot {
+    pub id: Id,
+    pub name: String,
+    #[serde(default)]
+    pub values: Vec<SnapshotValue>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// Reserved: the snapshot used for a section in one arrangement.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SnapshotAssignment {
+    pub id: Id,
+    pub arrangement: Id,
+    pub section: Id,
+    pub snapshot: Id,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// Reserved: a section adjustment in one arrangement.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Adjustment {
+    pub id: Id,
+    pub arrangement: Id,
+    pub section: Id,
+    pub target: Target,
+    pub value: i64,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CurvePoint {
+    pub tick: i64,
+    pub value: i64,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// Reserved: an automation curve in one arrangement, relative to a section or
+/// to the song start.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Curve {
+    pub id: Id,
+    pub arrangement: Id,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<Id>,
+    pub target: Target,
+    pub points: Vec<CurvePoint>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl Document {
+    /// An empty song: six parts and one arrangement, "A".
+    pub fn new(title: &str) -> Self {
+        let parts: Vec<Part> = (1..)
+            .zip(DEFAULT_PARTS)
+            .map(|(id, name)| Part::new(id, name))
+            .collect();
+        let arrangement = parts.len() as Id + 1;
+        Self {
+            format_version: FORMAT_VERSION,
+            journal_seq: 0,
+            next_id: arrangement + 1,
+            song: Song {
+                header: Header {
+                    title: title.to_string(),
+                    key: Key {
+                        tonic: "C".to_string(),
+                        mode: "major".to_string(),
+                        extra: Extra::new(),
+                    },
+                    tempo_milli_bpm: 120_000,
+                    time_signature: TimeSignature::new(4, 4),
+                    active_arrangement: arrangement,
+                    extra: Extra::new(),
+                },
+                parts,
+                sections: Vec::new(),
+                arrangements: vec![Arrangement {
+                    id: arrangement,
+                    name: "A".to_string(),
+                    order: Vec::new(),
+                    fade_out: None,
+                    extra: Extra::new(),
+                }],
+                takes: Vec::new(),
+                clips: Vec::new(),
+                lines: Vec::new(),
+                mix_snapshots: Vec::new(),
+                snapshot_assignments: Vec::new(),
+                adjustments: Vec::new(),
+                curves: Vec::new(),
+            },
+            extra: Extra::new(),
+        }
+    }
+}
+
+impl Part {
+    pub(crate) fn new(id: Id, name: &str) -> Self {
+        Self {
+            id,
+            name: name.to_string(),
+            badges: Badges::default(),
+            mute: false,
+            solo: false,
+            level_centi_db: 0,
+            pan: 0,
+            distance: 0,
+            lanes: Vec::new(),
+            extra: Extra::new(),
+        }
+    }
+}
+
+impl Song {
+    pub fn part(&self, id: Id) -> Option<&Part> {
+        self.parts.iter().find(|p| p.id == id)
+    }
+
+    pub fn section(&self, id: Id) -> Option<&Section> {
+        self.sections.iter().find(|s| s.id == id)
+    }
+
+    pub fn arrangement(&self, id: Id) -> Option<&Arrangement> {
+        self.arrangements.iter().find(|a| a.id == id)
+    }
+
+    pub fn take(&self, id: Id) -> Option<&Take> {
+        self.takes.iter().find(|t| t.id == id)
+    }
+
+    pub fn clip(&self, id: Id) -> Option<&Clip> {
+        self.clips.iter().find(|c| c.id == id)
+    }
+}

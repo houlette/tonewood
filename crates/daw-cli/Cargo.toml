@@ -16,3 +16,4 @@ tonewood-dsp = { workspace = true }
 tonewood-ffi = { workspace = true }
 tonewood-kernel = { workspace = true }
 tonewood-macos = { workspace = true }
+tonewood-project = { workspace = true }

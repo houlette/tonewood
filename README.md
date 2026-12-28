@@ -62,7 +62,9 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # serial-vs-parallel bit identity, SSD streaming null / underrun / restart,
 # BWF capture TimeReference, click accuracy, Tap Tempo, 128-stream RAM budget,
 # safety latch, headphone limiter, cue tilt, unprinted reverb, hardware-direct
-# mode, MIDI timing)
+# mode, MIDI timing,
+# .songproj round trip, undo across restarts, torn journal, newer format,
+# tempo map round trip, curves, odd bars, block size, cues off the mains)
 cargo run -p daw-cli -- verify
 
 # Render a deterministic Open-G Broadcast WAV (BWF) offline
@@ -114,7 +116,7 @@ The CoreAudio and CoreMIDI bindings are type-checked for Apple Silicon but **hav
 
 ### App bridge (P2.1, Rust side)
 
-`tonewood-ffi` is the C ABI the SwiftUI/AppKit/Metal app will use; [`include/tonewood.h`](crates/tonewood-ffi/include/tonewood.h) and `module.modulemap` let Swift `import Tonewood`. **No Swift app exists yet, and the macOS path (CoreAudio through the bridge, linking, Swift import) has not been run on a Mac or on hardware.**
+`tonewood-ffi` is the C ABI the SwiftUI/AppKit/Metal app will use; [`include/tonewood.h`](crates/tonewood-ffi/include/tonewood.h) and `module.modulemap` let Swift `import Tonewood`. **No Swift app exists yet, and CoreAudio through the bridge has not been run on an audio interface.** On macOS, CI links and runs a small C and a small Swift program against it, on the simulated device.
 
 - **One control thread** owns the device, session and MIDI. The app queues commands (each returns a request id, answered by exactly one result event), polls events, and copies a tear-free status struct every frame: state, latch, playhead with its host time, peak meters. No call waits for the control thread except destroy. The app never processes audio.
 - **Safety** stays with the session: the bridge only retries a punch-in while the speakers are muting. A new input kind or output role on an open device applies at the next open; until then the status says so, software monitoring is switched off (a take in progress carries on), and arm, punch-in and turning monitoring on are refused. Saving labels never replaces a file that was not loaded first.
@@ -122,13 +124,34 @@ The CoreAudio and CoreMIDI bindings are type-checked for Apple Silicon but **hav
 - **Simulated device** (`tonewood-simulated`): listed only when asked for at creation and marked as simulated, for tests, previews and Linux. Its inputs are silent, or loop its outputs back.
 - The header is generated: `TONEWOOD_WRITE_HEADER=1 cargo test -p tonewood-ffi --test c_abi` rewrites it, and the same test fails if it is stale.
 
+### The `.songproj` song file (P2.2, headless)
+
+`tonewood-project` holds the song model, one edit API with named undo steps, crash-proof saving and undo that survives restarts. No UI uses it yet. On macOS only its automated tests have run, and it has not been tested against power loss. The format is in [`docs/SONGPROJ_FORMAT.md`](docs/SONGPROJ_FORMAT.md); `./scripts/verify-p2-2.sh` runs its gates.
+
+```bash
+cargo run -p daw-cli -- project new "River.songproj" --title "River"
+cargo run -p daw-cli -- project info "River.songproj"
+cargo run -p daw-cli -- project check "River.songproj"   # non-zero exit if damaged
+```
+
+An edit counts as saved once its journal record is synced; `Project::status` reports saved, saving or failed. After a failed write no further edits are accepted until a retry succeeds.
+
+### Tempo, click and section cues (P2.5, headless)
+
+Each section can carry its own tempo (held or curved) and signature changes, and `tonewood-project`'s `Timeline` turns an arrangement into the `TempoMap` of `tonewood-dsp`. A click follows the map, and section cues (the next section's name, then a count) go to the headphone cue bus only. Cues use a built-in chime, or speech buffers handed in by the app; no speech is generated yet. **None of this is connected to live audio or a UI**, and on macOS only its automated tests run. `./scripts/verify-p2-5.sh` runs its gates.
+
+```bash
+cargo run -p daw-cli -- project info "River.songproj"    # section start times
+cargo run -p daw-cli -- project click "River.songproj" --out test-renders/headphones.wav --cues
+```
+
 ---
 
 ## Repository Guide
 
 | File | Purpose |
 | --- | --- |
-| [`Cargo.toml`](Cargo.toml) | Root Rust workspace (`tonewood-dsp`, `tonewood-kernel`, `tonewood-ffi`, `tonewood-macos`, `daw-cli`) |
+| [`Cargo.toml`](Cargo.toml) | Root Rust workspace (`tonewood-dsp`, `tonewood-kernel`, `tonewood-ffi`, `tonewood-macos`, `tonewood-project`, `daw-cli`) |
 | [`docs/SPECIFICATION.md`](docs/SPECIFICATION.md) | Complete Product & Engineering Requirements Specification |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | Performance budgets, hardware rig, and 8-Phase Milestone matrix |
 | [`daw_prototype.html`](daw_prototype.html) | Self-contained interactive 4-Lens & 6-Band-Part UI reference blueprint (open directly in any browser) |

@@ -1,0 +1,822 @@
+//! The typed edit operations. Each one is applied to a copy of the song, which
+//! is then validated, so a failing operation changes nothing.
+
+use crate::model::*;
+
+/// One edit. New objects receive ids from the song; see
+/// [`Applied::created`](crate::Applied).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Op {
+    SetTitle(String),
+    SetKey {
+        tonic: String,
+        mode: String,
+    },
+    SetTempo {
+        milli_bpm: u32,
+    },
+    SetTimeSignature {
+        beats: u32,
+        unit: u32,
+    },
+
+    /// Creates a section at `index` of an arrangement's order.
+    AddSection {
+        arrangement: Id,
+        index: usize,
+        name: String,
+        length_ticks: i64,
+        time_signature: Option<(u32, u32)>,
+    },
+    /// Lists an existing section (of another arrangement) in this one.
+    PlaceSection {
+        arrangement: Id,
+        section: Id,
+        index: usize,
+    },
+    RenameSection {
+        section: Id,
+        name: String,
+    },
+    SetSectionLength {
+        section: Id,
+        length_ticks: i64,
+    },
+    SetSectionTimeSignature {
+        section: Id,
+        time_signature: Option<(u32, u32)>,
+    },
+    MoveSection {
+        arrangement: Id,
+        section: Id,
+        to_index: usize,
+    },
+    /// Replaces a section's tempo points; none returns it to the song tempo.
+    SetSectionTempo {
+        section: Id,
+        points: Vec<TempoPoint>,
+    },
+    /// Replaces the signature changes inside a section.
+    SetSectionSignatures {
+        section: Id,
+        changes: Vec<SignatureChange>,
+    },
+    /// Copies a section with its clips, words, adjustments, snapshot
+    /// assignment and curves, right after the original.
+    DuplicateSection {
+        arrangement: Id,
+        section: Id,
+    },
+    /// Removes a section from an arrangement with what that arrangement
+    /// stored for it. Once no arrangement lists it, its clips and words go
+    /// too; audio stays.
+    DeleteSection {
+        arrangement: Id,
+        section: Id,
+    },
+
+    /// A copy of `copy_of`: same sections, its own order and mix changes.
+    AddArrangement {
+        name: String,
+        copy_of: Id,
+    },
+    RenameArrangement {
+        arrangement: Id,
+        name: String,
+    },
+    DeleteArrangement {
+        arrangement: Id,
+    },
+    SetActiveArrangement {
+        arrangement: Id,
+    },
+    SetFadeOut {
+        arrangement: Id,
+        fade_out: Option<FadeOut>,
+    },
+
+    AddPart {
+        name: String,
+    },
+    RemovePart {
+        part: Id,
+    },
+    RenamePart {
+        part: Id,
+        name: String,
+    },
+    /// Sets all four badges.
+    SetBadges {
+        part: Id,
+        tuning: Option<String>,
+        capo: Option<u8>,
+        pickup: Option<String>,
+        mic: Option<String>,
+    },
+    SetMute {
+        part: Id,
+        mute: bool,
+    },
+    SetSolo {
+        part: Id,
+        solo: bool,
+    },
+    SetLevel {
+        part: Id,
+        centi_db: i32,
+    },
+    SetPan {
+        part: Id,
+        pan: i32,
+    },
+    SetDistance {
+        part: Id,
+        distance: i32,
+    },
+    AddLane {
+        part: Id,
+        name: String,
+    },
+    RenameLane {
+        lane: Id,
+        name: String,
+    },
+    SetBlend {
+        lane: Id,
+        blend: i32,
+    },
+    RemoveLane {
+        lane: Id,
+    },
+
+    /// Lists a file already in `Audio/`. Use
+    /// [`Project::adopt_take`](crate::Project::adopt_take) for a new one.
+    AddTake {
+        file: String,
+        name: String,
+        frames: u64,
+        sample_rate: u32,
+        channels: u16,
+    },
+    RenameTake {
+        take: Id,
+        name: String,
+    },
+    /// Drops a take no clip uses from the list. The file stays.
+    RemoveTake {
+        take: Id,
+    },
+
+    AddClip {
+        part: Id,
+        lane: Option<Id>,
+        take: Id,
+        at: Position,
+        source_offset_frames: u64,
+        length_frames: u64,
+    },
+    MoveClip {
+        clip: Id,
+        part: Id,
+        lane: Option<Id>,
+        at: Position,
+    },
+    TrimClip {
+        clip: Id,
+        at: Position,
+        source_offset_frames: u64,
+        length_frames: u64,
+    },
+    SetClipFades {
+        clip: Id,
+        fade_in_frames: u64,
+        fade_out_frames: u64,
+    },
+    SetClipGain {
+        clip: Id,
+        centi_db: i32,
+    },
+    RemoveClip {
+        clip: Id,
+    },
+
+    AddLine {
+        kind: String,
+        at: Position,
+        text: String,
+    },
+    SetLine {
+        line: Id,
+        at: Position,
+        text: String,
+    },
+    RemoveLine {
+        line: Id,
+    },
+
+    AddSnapshot {
+        name: String,
+        values: Vec<SnapshotValue>,
+    },
+    SetSnapshot {
+        snapshot: Id,
+        name: String,
+        values: Vec<SnapshotValue>,
+    },
+    RemoveSnapshot {
+        snapshot: Id,
+    },
+    AssignSnapshot {
+        arrangement: Id,
+        section: Id,
+        snapshot: Option<Id>,
+    },
+    /// Sets or, with `None`, clears a section adjustment.
+    SetAdjustment {
+        arrangement: Id,
+        section: Id,
+        target: Target,
+        value: Option<i64>,
+    },
+    /// Replaces a curve's points; no points removes the curve.
+    SetCurve {
+        arrangement: Id,
+        section: Option<Id>,
+        target: Target,
+        points: Vec<CurvePoint>,
+    },
+}
+
+struct Ids<'a> {
+    next: &'a mut Id,
+    created: &'a mut Vec<Id>,
+}
+
+impl Ids<'_> {
+    fn mint(&mut self) -> Id {
+        let id = self.hidden();
+        self.created.push(id);
+        id
+    }
+
+    /// An id for a copy that the caller did not ask for by itself.
+    fn hidden(&mut self) -> Id {
+        let id = *self.next;
+        *self.next += 1;
+        id
+    }
+}
+
+macro_rules! finder {
+    ($fn:ident, $field:ident, $ty:ty, $what:literal) => {
+        fn $fn(song: &mut Song, id: Id) -> Result<&mut $ty, String> {
+            song.$field
+                .iter_mut()
+                .find(|x| x.id == id)
+                .ok_or_else(|| format!(concat!("no ", $what, " {}"), id))
+        }
+    };
+}
+finder!(part, parts, Part, "band part");
+finder!(section, sections, Section, "section");
+finder!(arrangement, arrangements, Arrangement, "arrangement");
+finder!(take, takes, Take, "take");
+finder!(clip, clips, Clip, "clip");
+finder!(line, lines, Line, "line");
+finder!(snapshot, mix_snapshots, MixSnapshot, "mix snapshot");
+
+fn lane(song: &mut Song, id: Id) -> Result<&mut Lane, String> {
+    song.parts
+        .iter_mut()
+        .flat_map(|p| p.lanes.iter_mut())
+        .find(|l| l.id == id)
+        .ok_or_else(|| format!("no lane {id}"))
+}
+
+fn remove<T>(list: &mut Vec<T>, found: impl Fn(&T) -> bool, what: &str) -> Result<(), String> {
+    let at = list
+        .iter()
+        .position(found)
+        .ok_or_else(|| format!("no such {what}"))?;
+    list.remove(at);
+    Ok(())
+}
+
+fn index_in(order: &[Id], section: Id) -> Result<usize, String> {
+    order
+        .iter()
+        .position(|&s| s == section)
+        .ok_or_else(|| format!("section {section} is not in this arrangement"))
+}
+
+fn check_index(index: usize, len: usize) -> Result<(), String> {
+    if index <= len {
+        Ok(())
+    } else {
+        Err(format!("position {index} is past the end"))
+    }
+}
+
+/// Carries the fields of a newer version over to the value replacing theirs.
+fn keep_extra(old: Option<&Extra>, new: Option<&mut Extra>) {
+    if let (Some(old), Some(new)) = (old, new) {
+        for (key, value) in old {
+            new.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+    }
+}
+
+/// Forgets what was stored about removed parts or lanes.
+fn drop_targets(song: &mut Song, gone: &[Id]) {
+    let hit = |t: &Target| t.owner.is_some_and(|o| gone.contains(&o));
+    song.adjustments.retain(|a| !hit(&a.target));
+    song.curves.retain(|c| !hit(&c.target));
+    for s in &mut song.mix_snapshots {
+        s.values.retain(|v| !hit(&v.target));
+    }
+}
+
+fn duplicate_section(song: &mut Song, arr: Id, from: Id, ids: &mut Ids) -> Result<(), String> {
+    let at = index_in(&arrangement(song, arr)?.order, from)?;
+    let mut copy = section(song, from)?.clone();
+    copy.id = ids.mint();
+    let to = copy.id;
+    song.sections.push(copy);
+    arrangement(song, arr)?.order.insert(at + 1, to);
+
+    macro_rules! copy_rows {
+        ($list:ident, $test:expr, $set:expr) => {{
+            let test = $test;
+            let set = $set;
+            let mut copies: Vec<_> = song.$list.iter().filter(|x| test(x)).cloned().collect();
+            for c in &mut copies {
+                c.id = ids.hidden();
+                set(c);
+            }
+            song.$list.append(&mut copies);
+        }};
+    }
+    copy_rows!(
+        clips,
+        |x: &&Clip| x.at.section == Some(from),
+        |x: &mut Clip| x.at.section = Some(to)
+    );
+    copy_rows!(
+        lines,
+        |x: &&Line| x.at.section == Some(from),
+        |x: &mut Line| x.at.section = Some(to)
+    );
+    copy_rows!(
+        snapshot_assignments,
+        |x: &&SnapshotAssignment| x.arrangement == arr && x.section == from,
+        |x: &mut SnapshotAssignment| x.section = to
+    );
+    copy_rows!(
+        adjustments,
+        |x: &&Adjustment| x.arrangement == arr && x.section == from,
+        |x: &mut Adjustment| x.section = to
+    );
+    copy_rows!(
+        curves,
+        |x: &&Curve| x.arrangement == arr && x.section == Some(from),
+        |x: &mut Curve| x.section = Some(to)
+    );
+    Ok(())
+}
+
+/// Removes what `arr` stored for `sec`, then the section itself if unlisted.
+fn forget_section(song: &mut Song, arr: Id, sec: Id) {
+    song.snapshot_assignments
+        .retain(|x| !(x.arrangement == arr && x.section == sec));
+    song.adjustments
+        .retain(|x| !(x.arrangement == arr && x.section == sec));
+    song.curves
+        .retain(|x| !(x.arrangement == arr && x.section == Some(sec)));
+    if song.arrangements.iter().all(|a| !a.order.contains(&sec)) {
+        song.sections.retain(|s| s.id != sec);
+        song.clips.retain(|c| c.at.section != Some(sec));
+        song.lines.retain(|l| l.at.section != Some(sec));
+    }
+}
+
+/// Performs `op` on `song`. The caller validates the result and discards
+/// `song` on any error.
+pub(crate) fn perform(
+    song: &mut Song,
+    op: &Op,
+    next_id: &mut Id,
+    created: &mut Vec<Id>,
+) -> Result<(), String> {
+    let mut ids = Ids {
+        next: next_id,
+        created,
+    };
+    let signature = |ts: Option<(u32, u32)>| ts.map(|(b, u)| TimeSignature::new(b, u));
+    match op.clone() {
+        Op::SetTitle(title) => song.header.title = title,
+        Op::SetKey { tonic, mode } => {
+            song.header.key.tonic = tonic;
+            song.header.key.mode = mode;
+        }
+        Op::SetTempo { milli_bpm } => song.header.tempo_milli_bpm = milli_bpm,
+        Op::SetTimeSignature { beats, unit } => {
+            song.header.time_signature.beats = beats;
+            song.header.time_signature.unit = unit;
+        }
+        Op::AddSection {
+            arrangement: a,
+            index,
+            name,
+            length_ticks,
+            time_signature,
+        } => {
+            let id = ids.mint();
+            let order = &mut arrangement(song, a)?.order;
+            check_index(index, order.len())?;
+            order.insert(index, id);
+            song.sections.push(Section {
+                id,
+                name,
+                length_ticks,
+                time_signature: signature(time_signature),
+                tempo: Vec::new(),
+                signatures: Vec::new(),
+                extra: Extra::new(),
+            });
+        }
+        Op::PlaceSection {
+            arrangement: a,
+            section: s,
+            index,
+        } => {
+            section(song, s)?;
+            let order = &mut arrangement(song, a)?.order;
+            check_index(index, order.len())?;
+            order.insert(index, s);
+        }
+        Op::RenameSection { section: s, name } => section(song, s)?.name = name,
+        Op::SetSectionLength {
+            section: s,
+            length_ticks,
+        } => section(song, s)?.length_ticks = length_ticks,
+        Op::SetSectionTimeSignature {
+            section: s,
+            time_signature,
+        } => {
+            let old = &mut section(song, s)?.time_signature;
+            let mut new = signature(time_signature);
+            keep_extra(
+                old.as_ref().map(|t| &t.extra),
+                new.as_mut().map(|t| &mut t.extra),
+            );
+            *old = new;
+        }
+        Op::SetSectionTempo {
+            section: s,
+            mut points,
+        } => {
+            let old = &mut section(song, s)?.tempo;
+            for new in &mut points {
+                let before = old.iter().find(|p| p.tick == new.tick);
+                keep_extra(before.map(|p| &p.extra), Some(&mut new.extra));
+            }
+            *old = points;
+        }
+        Op::SetSectionSignatures {
+            section: s,
+            mut changes,
+        } => {
+            let old = &mut section(song, s)?.signatures;
+            for new in &mut changes {
+                let before = old.iter().find(|c| c.tick == new.tick);
+                keep_extra(before.map(|c| &c.extra), Some(&mut new.extra));
+            }
+            *old = changes;
+        }
+        Op::MoveSection {
+            arrangement: a,
+            section: s,
+            to_index,
+        } => {
+            let order = &mut arrangement(song, a)?.order;
+            let from = index_in(order, s)?;
+            order.remove(from);
+            check_index(to_index, order.len())?;
+            order.insert(to_index, s);
+        }
+        Op::DuplicateSection {
+            arrangement: a,
+            section: s,
+        } => duplicate_section(song, a, s, &mut ids)?,
+        Op::DeleteSection {
+            arrangement: a,
+            section: s,
+        } => {
+            let order = &mut arrangement(song, a)?.order;
+            let at = index_in(order, s)?;
+            order.remove(at);
+            forget_section(song, a, s);
+        }
+        Op::AddArrangement { name, copy_of } => {
+            let mut new = arrangement(song, copy_of)?.clone();
+            new.id = ids.mint();
+            new.name = name;
+            let to = new.id;
+            song.arrangements.push(new);
+            macro_rules! copy_rows {
+                ($list:ident) => {{
+                    let mut copies: Vec<_> = song
+                        .$list
+                        .iter()
+                        .filter(|x| x.arrangement == copy_of)
+                        .cloned()
+                        .collect();
+                    for c in &mut copies {
+                        c.id = ids.hidden();
+                        c.arrangement = to;
+                    }
+                    song.$list.append(&mut copies);
+                }};
+            }
+            copy_rows!(snapshot_assignments);
+            copy_rows!(adjustments);
+            copy_rows!(curves);
+        }
+        Op::RenameArrangement {
+            arrangement: a,
+            name,
+        } => arrangement(song, a)?.name = name,
+        Op::DeleteArrangement { arrangement: a } => {
+            let order = arrangement(song, a)?.order.clone();
+            remove(&mut song.arrangements, |x| x.id == a, "arrangement")?;
+            for s in order {
+                forget_section(song, a, s);
+            }
+            song.curves.retain(|c| c.arrangement != a);
+            if song.header.active_arrangement == a {
+                if let Some(first) = song.arrangements.first() {
+                    song.header.active_arrangement = first.id;
+                }
+            }
+        }
+        Op::SetActiveArrangement { arrangement: a } => song.header.active_arrangement = a,
+        Op::SetFadeOut {
+            arrangement: a,
+            mut fade_out,
+        } => {
+            let old = &mut arrangement(song, a)?.fade_out;
+            keep_extra(
+                old.as_ref().map(|f| &f.extra),
+                fade_out.as_mut().map(|f| &mut f.extra),
+            );
+            *old = fade_out;
+        }
+
+        Op::AddPart { name } => {
+            let id = ids.mint();
+            song.parts.push(Part::new(id, &name));
+        }
+        Op::RemovePart { part: p } => {
+            if song.clips.iter().any(|c| c.part == p) {
+                return Err("move or remove the band part's clips first".to_string());
+            }
+            let mut gone: Vec<Id> = part(song, p)?.lanes.iter().map(|l| l.id).collect();
+            gone.push(p);
+            remove(&mut song.parts, |x| x.id == p, "band part")?;
+            drop_targets(song, &gone);
+        }
+        Op::RenamePart { part: p, name } => part(song, p)?.name = name,
+        Op::SetBadges {
+            part: p,
+            tuning,
+            capo,
+            pickup,
+            mic,
+        } => {
+            let badges = &mut part(song, p)?.badges;
+            badges.tuning = tuning;
+            badges.capo = capo;
+            badges.pickup = pickup;
+            badges.mic = mic;
+        }
+        Op::SetMute { part: p, mute } => part(song, p)?.mute = mute,
+        Op::SetSolo { part: p, solo } => part(song, p)?.solo = solo,
+        Op::SetLevel { part: p, centi_db } => part(song, p)?.level_centi_db = centi_db,
+        Op::SetPan { part: p, pan } => part(song, p)?.pan = pan,
+        Op::SetDistance { part: p, distance } => part(song, p)?.distance = distance,
+        Op::AddLane { part: p, name } => {
+            let id = ids.mint();
+            part(song, p)?.lanes.push(Lane {
+                id,
+                name,
+                blend: 500,
+                extra: Extra::new(),
+            });
+        }
+        Op::RenameLane { lane: l, name } => lane(song, l)?.name = name,
+        Op::SetBlend { lane: l, blend } => lane(song, l)?.blend = blend,
+        Op::RemoveLane { lane: l } => {
+            if song.clips.iter().any(|c| c.lane == Some(l)) {
+                return Err("move or remove the lane's clips first".to_string());
+            }
+            lane(song, l)?;
+            for p in &mut song.parts {
+                p.lanes.retain(|x| x.id != l);
+            }
+            drop_targets(song, &[l]);
+        }
+
+        Op::AddTake {
+            file,
+            name,
+            frames,
+            sample_rate,
+            channels,
+        } => song.takes.push(Take {
+            id: ids.mint(),
+            file,
+            name,
+            frames,
+            sample_rate,
+            channels,
+            extra: Extra::new(),
+        }),
+        Op::RenameTake { take: t, name } => take(song, t)?.name = name,
+        Op::RemoveTake { take: t } => {
+            if song.clips.iter().any(|c| c.take == t) {
+                return Err("a clip still uses this take".to_string());
+            }
+            remove(&mut song.takes, |x| x.id == t, "take")?;
+        }
+
+        Op::AddClip {
+            part,
+            lane,
+            take,
+            at,
+            source_offset_frames,
+            length_frames,
+        } => song.clips.push(Clip {
+            id: ids.mint(),
+            part,
+            lane,
+            take,
+            at,
+            source_offset_frames,
+            length_frames,
+            fade_in_frames: 0,
+            fade_out_frames: 0,
+            gain_centi_db: 0,
+            extra: Extra::new(),
+        }),
+        Op::MoveClip {
+            clip: c,
+            part,
+            lane,
+            at,
+        } => {
+            let c = clip(song, c)?;
+            c.part = part;
+            c.lane = lane;
+            c.at.section = at.section;
+            c.at.tick = at.tick;
+        }
+        Op::TrimClip {
+            clip: c,
+            at,
+            source_offset_frames,
+            length_frames,
+        } => {
+            let c = clip(song, c)?;
+            c.at.section = at.section;
+            c.at.tick = at.tick;
+            c.source_offset_frames = source_offset_frames;
+            c.length_frames = length_frames;
+            c.fade_in_frames = c.fade_in_frames.min(length_frames);
+            c.fade_out_frames = c.fade_out_frames.min(length_frames - c.fade_in_frames);
+        }
+        Op::SetClipFades {
+            clip: c,
+            fade_in_frames,
+            fade_out_frames,
+        } => {
+            let c = clip(song, c)?;
+            c.fade_in_frames = fade_in_frames;
+            c.fade_out_frames = fade_out_frames;
+        }
+        Op::SetClipGain { clip: c, centi_db } => clip(song, c)?.gain_centi_db = centi_db,
+        Op::RemoveClip { clip: c } => remove(&mut song.clips, |x| x.id == c, "clip")?,
+
+        Op::AddLine { kind, at, text } => song.lines.push(Line {
+            id: ids.mint(),
+            kind,
+            at,
+            text,
+            extra: Extra::new(),
+        }),
+        Op::SetLine { line: l, at, text } => {
+            let l = line(song, l)?;
+            l.at.section = at.section;
+            l.at.tick = at.tick;
+            l.text = text;
+        }
+        Op::RemoveLine { line: l } => remove(&mut song.lines, |x| x.id == l, "line")?,
+
+        Op::AddSnapshot { name, values } => song.mix_snapshots.push(MixSnapshot {
+            id: ids.mint(),
+            name,
+            values,
+            extra: Extra::new(),
+        }),
+        Op::SetSnapshot {
+            snapshot: s,
+            name,
+            values,
+        } => {
+            let s = snapshot(song, s)?;
+            s.name = name;
+            s.values = values;
+        }
+        Op::RemoveSnapshot { snapshot: s } => {
+            remove(&mut song.mix_snapshots, |x| x.id == s, "mix snapshot")?;
+            song.snapshot_assignments.retain(|a| a.snapshot != s);
+        }
+        Op::AssignSnapshot {
+            arrangement: a,
+            section: sec,
+            snapshot: snap,
+        } => {
+            let at = song
+                .snapshot_assignments
+                .iter()
+                .position(|x| x.arrangement == a && x.section == sec);
+            match (at, snap) {
+                (Some(i), Some(s)) => song.snapshot_assignments[i].snapshot = s,
+                (Some(i), None) => {
+                    song.snapshot_assignments.remove(i);
+                }
+                (None, Some(s)) => song.snapshot_assignments.push(SnapshotAssignment {
+                    id: ids.mint(),
+                    arrangement: a,
+                    section: sec,
+                    snapshot: s,
+                    extra: Extra::new(),
+                }),
+                (None, None) => {}
+            }
+        }
+        Op::SetAdjustment {
+            arrangement: a,
+            section: sec,
+            target,
+            value,
+        } => {
+            let at = song
+                .adjustments
+                .iter()
+                .position(|x| x.arrangement == a && x.section == sec && x.target.same(&target));
+            match (at, value) {
+                (Some(i), Some(v)) => song.adjustments[i].value = v,
+                (Some(i), None) => {
+                    song.adjustments.remove(i);
+                }
+                (None, Some(value)) => song.adjustments.push(Adjustment {
+                    id: ids.mint(),
+                    arrangement: a,
+                    section: sec,
+                    target,
+                    value,
+                    extra: Extra::new(),
+                }),
+                (None, None) => {}
+            }
+        }
+        Op::SetCurve {
+            arrangement: a,
+            section: sec,
+            target,
+            points,
+        } => {
+            let at = song
+                .curves
+                .iter()
+                .position(|x| x.arrangement == a && x.section == sec && x.target.same(&target));
+            match (at, points.is_empty()) {
+                (Some(i), false) => song.curves[i].points = points,
+                (Some(i), true) => {
+                    song.curves.remove(i);
+                }
+                (None, false) => song.curves.push(Curve {
+                    id: ids.mint(),
+                    arrangement: a,
+                    section: sec,
+                    target,
+                    points,
+                    extra: Extra::new(),
+                }),
+                (None, true) => {}
+            }
+        }
+    }
+    Ok(())
+}
