@@ -51,6 +51,16 @@ pub enum Op {
         section: Id,
         to_index: usize,
     },
+    /// Replaces a section's tempo points; none returns it to the song tempo.
+    SetSectionTempo {
+        section: Id,
+        points: Vec<TempoPoint>,
+    },
+    /// Replaces the signature changes inside a section.
+    SetSectionSignatures {
+        section: Id,
+        changes: Vec<SignatureChange>,
+    },
     /// Copies a section with its clips, words, adjustments, snapshot
     /// assignment and curves, right after the original.
     DuplicateSection {
@@ -429,6 +439,8 @@ pub(crate) fn perform(
                 name,
                 length_ticks,
                 time_signature: signature(time_signature),
+                tempo: Vec::new(),
+                signatures: Vec::new(),
                 extra: Extra::new(),
             });
         }
@@ -458,6 +470,28 @@ pub(crate) fn perform(
                 new.as_mut().map(|t| &mut t.extra),
             );
             *old = new;
+        }
+        Op::SetSectionTempo {
+            section: s,
+            mut points,
+        } => {
+            let old = &mut section(song, s)?.tempo;
+            for new in &mut points {
+                let before = old.iter().find(|p| p.tick == new.tick);
+                keep_extra(before.map(|p| &p.extra), Some(&mut new.extra));
+            }
+            *old = points;
+        }
+        Op::SetSectionSignatures {
+            section: s,
+            mut changes,
+        } => {
+            let old = &mut section(song, s)?.signatures;
+            for new in &mut changes {
+                let before = old.iter().find(|c| c.tick == new.tick);
+                keep_extra(before.map(|c| &c.extra), Some(&mut new.extra));
+            }
+            *old = changes;
         }
         Op::MoveSection {
             arrangement: a,

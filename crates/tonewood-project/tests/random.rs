@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use tonewood_project::model::CurvePoint;
+use tonewood_project::model::{CurvePoint, SignatureChange, TempoPoint};
 use tonewood_project::{Id, Op, Options, Position, Project, ProjectError, Song, Target, PPQ};
 
 fn random_op(rng: &mut Rng, song: &Song) -> Option<Op> {
@@ -33,7 +33,26 @@ fn random_op(rng: &mut Rng, song: &Song) -> Option<Op> {
         Some(s) if rng.below(4) > 0 => Position::in_section(s, tick),
         _ => Position::in_song(tick),
     };
-    Some(match rng.below(36) {
+    Some(match rng.below(39) {
+        36 => Op::SetSectionTempo {
+            section: any_section?,
+            points: (0..rng.below(3))
+                .map(|i| {
+                    TempoPoint::new(i as i64 * PPQ, 60_000 + n as u32, (n % 2 == 0).then_some(n))
+                })
+                .collect(),
+        },
+        37 => Op::SetSectionSignatures {
+            section: any_section?,
+            changes: (n % 3 > 0)
+                .then(|| SignatureChange::new(4 * PPQ * (1 + i64::from(n % 3)), 2, 4))
+                .into_iter()
+                .collect(),
+        },
+        38 => Op::SetSectionLength {
+            section: any_section?,
+            length_ticks: (1 + rng.below(32)) as i64 * PPQ,
+        },
         0 => Op::SetTitle(format!("song {n}")),
         1 => Op::SetTempo {
             milli_bpm: 60_000 + n as u32,

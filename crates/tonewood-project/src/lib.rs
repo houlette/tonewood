@@ -1,6 +1,6 @@
 //! The `.songproj` bundle (Spec Sections 1.1, 8 and 8.1): the song model, the
 //! single edit API, crash-proof saving and undo that survives restarts. Never
-//! used on the audio thread. The format is described in
+//! used on the audio thread; [`Timeline`] builds what the audio thread reads. The format is described in
 //! `docs/SONGPROJ_FORMAT.md`.
 //!
 //! ```no_run
@@ -25,6 +25,7 @@ mod patch;
 mod project;
 mod saver;
 mod store;
+pub mod timeline;
 mod validate;
 
 pub use disk::{Hook, Step};
@@ -35,3 +36,4 @@ pub use ops::Op;
 pub use project::{inspect, Applied, Inspection, Options, Project};
 pub use saver::SaveStatus;
 pub use store::OpenReport;
+pub use timeline::Timeline;

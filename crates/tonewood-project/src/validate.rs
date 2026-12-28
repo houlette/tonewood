@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use tonewood_dsp::{MAX_BPM, MIN_BPM};
+use tonewood_dsp::{MAX_BEND, MAX_BPM, MIN_BPM};
 
 use crate::model::*;
 
@@ -44,6 +44,50 @@ fn signature(ts: &TimeSignature) -> Check {
     })
 }
 
+fn tempo(what: &str, milli_bpm: u32) -> Check {
+    let (low, high) = ((MIN_BPM * 1000.0) as i64, (MAX_BPM * 1000.0) as i64);
+    range(what, milli_bpm.into(), low, high)
+}
+
+/// Bar lines are counted from the section's start and each change before.
+/// Errors name the section, as any edit to it or to the song's signature can
+/// cause them.
+fn section_map(s: &Section, song_signature: &TimeSignature) -> Check {
+    let at = |tick: i64| format!("section {:?}: the {{}} at tick {tick}", s.name);
+    let mut previous = None;
+    for p in &s.tempo {
+        let what = at(p.tick).replace("{}", "tempo point");
+        ensure((0..=s.length_ticks).contains(&p.tick), || {
+            format!("{what} is outside the section; move or remove it first")
+        })?;
+        ensure(previous < Some(p.tick), || {
+            format!("{what} is out of order or twice there")
+        })?;
+        previous = Some(p.tick);
+        tempo("tempo (milli-BPM)", p.milli_bpm)?;
+        let bend = i64::from(p.bend.unwrap_or(0));
+        range("curve bend", bend, (-MAX_BEND).into(), MAX_BEND.into())?;
+    }
+    let first = s.time_signature.as_ref().unwrap_or(song_signature);
+    let (mut start, mut bar) = (0, first.bar_ticks());
+    for c in &s.signatures {
+        let what = at(c.tick).replace("{}", "signature change");
+        ensure(c.tick > 0 && c.tick < s.length_ticks, || {
+            format!("{what} is not inside the section; move or remove it first")
+        })?;
+        ensure(c.tick > start, || {
+            format!("{what} is out of order or twice there")
+        })?;
+        ensure((c.tick - start) % bar == 0, || {
+            format!("{what} would not be on a bar line; move or remove it first")
+        })?;
+        let new = TimeSignature::new(c.beats, c.unit);
+        signature(&new)?;
+        (start, bar) = (c.tick, new.bar_ticks());
+    }
+    Ok(())
+}
+
 /// `Audio/<plain file name>`: no absolute paths, `..`, or nested folders.
 pub(crate) fn audio_name(file: &str) -> Option<&str> {
     let name = file.strip_prefix("Audio/")?;
@@ -60,8 +104,7 @@ pub(crate) fn validate(song: &Song) -> Check {
     text("the title", &h.title)?;
     name("the key", &h.key.tonic)?;
     name("the mode", &h.key.mode)?;
-    let (low, high) = ((MIN_BPM * 1000.0) as i64, (MAX_BPM * 1000.0) as i64);
-    range("tempo (milli-BPM)", h.tempo_milli_bpm.into(), low, high)?;
+    tempo("tempo (milli-BPM)", h.tempo_milli_bpm)?;
     signature(&h.time_signature)?;
 
     let mut ids = HashSet::new();
@@ -104,6 +147,7 @@ pub(crate) fn validate(song: &Song) -> Check {
         if let Some(ts) = &s.time_signature {
             signature(ts)?;
         }
+        section_map(s, &h.time_signature)?;
     }
 
     ensure(!song.arrangements.is_empty(), || {
