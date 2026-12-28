@@ -1,7 +1,8 @@
 /// Something Cmd+K can do. Only what works is listed.
 public struct Command: Equatable, Identifiable {
     public enum Action: Equatable {
-        case go(Lens), playOrStop, toStart, reverb, setUp, foldTone, edit(BandPart)
+        case newSong, openSong, songSettings, undo, redo
+        case go(Lens), playOrStop, toStart, reverb, setUp, foldTone, edit(BandPart.ID)
     }
 
     public var title: String
@@ -15,7 +16,21 @@ public struct Command: Equatable, Identifiable {
 
     public var id: String { title }
 
-    public static let all: [Command] = [
+    /// Those for a song with these parts.
+    public static func all(parts: [BandPart]) -> [Command] {
+        fixed + parts.map {
+            Command(title: "Edit \($0.name)", words: "open select", action: .edit($0.id), isCommon: false)
+        }
+    }
+
+    private static let fixed: [Command] = [
+        Command(title: "New song…", key: "⌘N", words: "create start blank", action: .newSong),
+        Command(title: "Open a song…", key: "⌘O", words: "load file recent", action: .openSong),
+        Command(
+            title: "Change title, key or tempo", words: "song settings name bpm time signature rename",
+            action: .songSettings),
+        Command(title: "Undo", key: "⌘Z", words: "back revert", action: .undo),
+        Command(title: "Redo", key: "⇧⌘Z", words: "again", action: .redo),
         Command(title: "Go to Write", key: "⌘1", words: "songbook lyrics chords sheet", action: .go(.write)),
         Command(title: "Go to Track", key: "⌘2", words: "perform teleprompter input level", action: .go(.track)),
         Command(title: "Go to Sculpt", key: "⌘3", words: "edit timeline tone", action: .go(.sculpt)),
@@ -27,12 +42,10 @@ public struct Command: Equatable, Identifiable {
             title: "Set up inputs and outputs", words: "interface speakers headphones motu audio device mic",
             action: .setUp),
         Command(title: "Fold or unfold Tone", words: "hide show strip", action: .foldTone),
-    ] + BandPart.allCases.map {
-        Command(title: "Edit \($0.name)", words: "open select", action: .edit($0), isCommon: false)
-    }
+    ]
 
     /// The commands every typed word fits the start of a word of.
-    public static func matching(_ query: String) -> [Command] {
+    public static func matching(_ query: String, in all: [Command]) -> [Command] {
         let skipped: Set = ["the", "a", "my", "please", "to"]
         let typed = words(in: query).filter { !skipped.contains($0) }
         guard !typed.isEmpty else { return all.filter(\.isCommon) }
@@ -57,10 +70,13 @@ public struct Palette: Equatable {
         didSet { if query != oldValue { index = 0 } }
     }
     public private(set) var index = 0
+    private let commands: [Command]
 
-    public init() {}
+    public init(parts: [BandPart]) {
+        commands = Command.all(parts: parts)
+    }
 
-    public var found: [Command] { Command.matching(query) }
+    public var found: [Command] { Command.matching(query, in: commands) }
     public var chosen: Command? { found.indices.contains(index) ? found[index] : nil }
 
     /// Moves the choice, around the ends.

@@ -57,6 +57,20 @@ jobs:
           target/Tonewood.app/Contents/MacOS/Tonewood --simulated & pid=$!
           sleep 5
           kill "$pid"
+      - name: Check that it opens a song from the Finder
+        run: |
+          song="$RUNNER_TEMP/Coyote Creek.songproj"
+          cargo run --locked -q -p daw-cli -- project new "$song" --title "Coyote Creek"
+          open -a "$PWD/target/Tonewood.app" "$song" --args --simulated
+          # The app holds the song's lock while it is open.
+          for _ in $(seq 20); do
+            sleep 1
+            if ! python3 -c 'import fcntl, sys; fcntl.flock(open(sys.argv[1], "r+"), fcntl.LOCK_EX | fcntl.LOCK_NB)' "$song/.lock" 2>/dev/null; then
+              echo "open in the app"; opened=1; break
+            fi
+          done
+          pkill -x Tonewood
+          test -n "${opened:-}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

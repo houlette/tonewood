@@ -2,7 +2,7 @@
 
 **A musician-first native macOS Digital Audio Workstation (DAW)** for solo folk-rock and Americana production—built to capture multi-part vocal harmonies, layered acoustic and electric guitars, live V-Drums, piano, Wurlitzer, and Hammond B3 organ without spreadsheet track sprawl or 1970s patchbay routing.
 
-> **Status:** Phase 1 in progress — P1.1 (Rust workspace, lock-free queues, RTSan gate, headless `daw-cli`) and P1.2 (dynamic RCU-swapped audio DAG, automatic PDC, parallel scheduler) merged; P1.3 (direct-from-disk SSD streaming, BWF capture, sample-accurate click & Tap Tempo) merged; P1.4 (monitoring, CoreAudio and CoreMIDI) implemented, hardware testing pending for `#4`. P2.1 (`#5`) has the C bridge and a first version of the macOS app, which **cannot open songs or record yet**.
+> **Status:** Phase 1 in progress — P1.1 (Rust workspace, lock-free queues, RTSan gate, headless `daw-cli`) and P1.2 (dynamic RCU-swapped audio DAG, automatic PDC, parallel scheduler) merged; P1.3 (direct-from-disk SSD streaming, BWF capture, sample-accurate click & Tap Tempo) merged; P1.4 (monitoring, CoreAudio and CoreMIDI) implemented, hardware testing pending for `#4`. P2.1 (`#5`) has the C bridge and a first version of the macOS app, which opens and saves songs but **cannot play their recordings or record yet**.
 
 ---
 
@@ -128,9 +128,11 @@ On a Mac with Xcode 16 or later and Rust:
 open target/Tonewood.app --args --simulated
 ```
 
-**What works:** the four lenses (`Cmd+1` to `Cmd+4`), the `Cmd+K` command palette, choosing the audio interface and saying what is plugged into it, hearing an input in the headphones with balance and reverb, live input level in Track, and Play, which moves the playhead over an empty Metal timeline and plays the click in the headphones at 120 BPM.
+**What works:** creating, opening and saving `.songproj` songs, changing their title, key, tempo and time signature with undo that survives restarts, the four lenses (`Cmd+1` to `Cmd+4`), the `Cmd+K` command palette, choosing the audio interface and saying what is plugged into it, hearing an input in the headphones with balance and reverb, live input level in Track, and Play, which moves the playhead over an empty Metal timeline and plays the click in the headphones, following the song's tempo and time signatures.
 
-**What does not:** opening, saving or playing songs, and recording. Those places say so. The layout follows the UI prototype.
+Every change saves itself. The app opens the last song when it starts, and asks before quitting if changes could not be saved.
+
+**What does not:** playing a song's recordings, showing its sections, words and chords, and recording. Those places say so. The layout follows the UI prototype.
 
 The app has no logic for audio: `app/Shell` asks the Rust engine through the bridge below and holds what the windows show, `app/UI` draws it, `app/App` starts it. `app/Shell` has no UI in it and is also tested on Linux:
 
@@ -146,13 +148,14 @@ On a Mac, `TONEWOOD_PICTURES=<folder> swift test` also saves a picture of every 
 
 - **One control thread** owns the device, session and MIDI. The app queues commands (each returns a request id, answered by exactly one result event), polls events, and copies a tear-free status struct every frame: state, latch, playhead with its host time, peak meters. No call waits for the control thread except destroy. The app never processes audio.
 - **Safety** stays with the session: the bridge only retries a punch-in while the speakers are muting. A new input kind or output role on an open device applies at the next open; until then the status says so, software monitoring is switched off (a take in progress carries on), and arm, punch-in and turning monitoring on are refused. Saving labels never replaces a file that was not loaded first.
+- **Songs** (`tonewood_song_*`) are handles beside the bridge: create, open, edit, undo, save, and the song as JSON. Those that wait for the disk say so, and belong on a thread that may wait. Handed to the bridge, a song's tempo map drives the click; recordings are not played yet.
 - **Events** that are never polled are eventually dropped and counted. Read meters and events from one place each, since reading consumes them.
 - **Simulated device** (`tonewood-simulated`): listed only when asked for at creation and marked as simulated, for tests, previews and Linux. Its inputs are silent, or loop its outputs back.
 - The header is generated: `TONEWOOD_WRITE_HEADER=1 cargo test -p tonewood-ffi --test c_abi` rewrites it, and the same test fails if it is stale.
 
 ### The `.songproj` song file (P2.2, headless)
 
-`tonewood-project` holds the song model, one edit API with named undo steps, crash-proof saving and undo that survives restarts. No UI uses it yet. On macOS only its automated tests have run, and it has not been tested against power loss. The format is in [`docs/SONGPROJ_FORMAT.md`](docs/SONGPROJ_FORMAT.md); `./scripts/verify-p2-2.sh` runs its gates.
+`tonewood-project` holds the song model, one edit API with named undo steps, crash-proof saving and undo that survives restarts. The app uses it. On macOS only its automated tests have run, and it has not been tested against power loss. The format is in [`docs/SONGPROJ_FORMAT.md`](docs/SONGPROJ_FORMAT.md); `./scripts/verify-p2-2.sh` runs its gates.
 
 ```bash
 cargo run -p daw-cli -- project new "River.songproj" --title "River"
@@ -162,9 +165,9 @@ cargo run -p daw-cli -- project check "River.songproj"   # non-zero exit if dama
 
 An edit counts as saved once its journal record is synced; `Project::status` reports saved, saving or failed. After a failed write no further edits are accepted until a retry succeeds.
 
-### Tempo, click and section cues (P2.5, headless)
+### Tempo, click and section cues (P2.5)
 
-Each section can carry its own tempo (held or curved) and signature changes, and `tonewood-project`'s `Timeline` turns an arrangement into the `TempoMap` of `tonewood-dsp`. A click follows the map, and section cues (the next section's name, then a count) go to the headphone cue bus only. Cues use a built-in chime, or speech buffers handed in by the app; no speech is generated yet. **None of this is connected to live audio or a UI**, and on macOS only its automated tests run. `./scripts/verify-p2-5.sh` runs its gates.
+Each section can carry its own tempo (held or curved) and signature changes, and `tonewood-project`'s `Timeline` turns an arrangement into the `TempoMap` of `tonewood-dsp`. A click follows the map, and section cues (the next section's name, then a count) go to the headphone cue bus only. Cues use a built-in chime, or speech buffers handed in by the app; no speech is generated yet. In the app the click follows a song's tempo map; **cues are not connected to live audio**, and none of it has been heard on an audio interface. `./scripts/verify-p2-5.sh` runs its gates.
 
 ```bash
 cargo run -p daw-cli -- project info "River.songproj"    # section start times

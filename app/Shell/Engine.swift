@@ -142,6 +142,12 @@ public final class Engine {
         expect(tonewood_set_bpm(bridge, bpm), done)
     }
 
+    /// Makes the click follow the song's tempo and signatures as they are now,
+    /// or without one `setTempo`'s.
+    public func setSong(_ song: SongFile?, done: Completion? = nil) {
+        expect(tonewood_set_song(bridge, song?.handle), done)
+    }
+
     /// -1 is all "me", 1 all "band".
     public func setTilt(_ tilt: Float, done: Completion? = nil) {
         expect(tonewood_set_tilt(bridge, tilt), done)

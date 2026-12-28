@@ -1,0 +1,199 @@
+import Foundation
+import Tonewood
+
+/// What the app shows of a song. The field names are `project.json`'s.
+public struct Song: Decodable, Equatable {
+    public struct Key: Decodable, Equatable {
+        public var tonic: String
+        public var mode: String
+    }
+
+    public struct TimeSignature: Decodable, Hashable, CustomStringConvertible {
+        public var beats: Int
+        public var unit: Int
+
+        public init(beats: Int, unit: Int) {
+            self.beats = beats
+            self.unit = unit
+        }
+
+        public var description: String { "\(beats)/\(unit)" }
+    }
+
+    public struct Named: Decodable, Equatable {
+        public var id: UInt64
+        public var name: String
+    }
+
+    public struct Clip: Decodable, Equatable {
+        public var part: UInt64
+    }
+
+    /// Words and chords.
+    public struct Line: Decodable, Equatable {
+        public var text: String
+    }
+
+    public var title: String
+    public var key: Key
+    public var tempoMilliBpm: Int
+    public var timeSignature: TimeSignature
+    public var parts: [Named]
+    public var sections: [Named]
+    public var clips: [Clip]
+    public var lines: [Line]
+
+    /// Quarter notes a minute, without needless decimals.
+    public var tempo: String {
+        let whole = tempoMilliBpm / 1000
+        let rest = String(tempoMilliBpm % 1000 + 1000).dropFirst()
+        let decimals = String(rest.reversed().drop { $0 == "0" }.reversed())
+        return decimals.isEmpty ? "\(whole)" : "\(whole).\(decimals)"
+    }
+
+    public var summary: String { "\(key.tonic) \(key.mode) · \(tempo) BPM · \(timeSignature)" }
+}
+
+/// A change to the song. The names are those of `Op` in the engine's
+/// `tonewood-project`.
+public enum SongEdit: Equatable {
+    case title(String)
+    case key(tonic: String, mode: String)
+    case tempo(milliBpm: Int)
+    case timeSignature(Song.TimeSignature)
+
+    /// What undoing it is called.
+    var label: String {
+        switch self {
+        case .title: "Title changed"
+        case .key: "Key changed"
+        case .tempo: "Tempo changed"
+        case .timeSignature: "Time signature changed"
+        }
+    }
+
+    var operation: [String: Any] {
+        switch self {
+        case .title(let title): ["set_title": title]
+        case .key(let tonic, let mode): ["set_key": ["tonic": tonic, "mode": mode]]
+        case .tempo(let milliBpm): ["set_tempo": ["milli_bpm": milliBpm]]
+        case .timeSignature(let to): ["set_time_signature": ["beats": to.beats, "unit": to.unit]]
+        }
+    }
+}
+
+public enum SaveState: Equatable {
+    case saved, saving
+    case failed(String)
+}
+
+/// A song file open for writing. Edits save themselves. Use it from any
+/// thread; what waits for the disk says so.
+public final class SongFile: @unchecked Sendable {
+    /// Why something could not be done.
+    public struct Problem: Error, Equatable {
+        public var code: Int32
+        public var text: String
+    }
+
+    /// A song and what its file told about it.
+    struct Contents: Decodable {
+        var song: Song
+        var undo: String?
+        var redo: String?
+        var recoveredEdits: Int
+        var problems: [String]
+        var missingAudio: [String]
+    }
+
+    public let url: URL
+    let handle: OpaquePointer
+
+    private init(_ url: URL, _ handle: OpaquePointer) {
+        self.url = url
+        self.handle = handle
+    }
+
+    /// Waits for the disk if the song was not saved just before.
+    deinit { tonewood_song_close(handle) }
+
+    /// Waits for the disk. `url` must not exist yet.
+    static func create(at url: URL, title: String) -> Result<SongFile, Problem> {
+        make(url) { tonewood_song_create(url.path, title, $0) }
+    }
+
+    /// Waits for the disk.
+    static func open(_ url: URL) -> Result<SongFile, Problem> {
+        make(url) { tonewood_song_open(url.path, $0) }
+    }
+
+    private static func make(
+        _ url: URL, _ call: (UnsafeMutablePointer<TonewoodSongResult>) -> OpaquePointer?
+    ) -> Result<SongFile, Problem> {
+        var handle: OpaquePointer?
+        if let problem = problem(of: { handle = call($0) }) { return .failure(problem) }
+        guard let handle else { return .failure(Problem(code: TONEWOOD_SONG_INTERNAL, text: "")) }
+        return .success(SongFile(url, handle))
+    }
+
+    private static func problem(of call: (UnsafeMutablePointer<TonewoodSongResult>) -> Void) -> Problem? {
+        var result = TonewoodSongResult()
+        call(&result)
+        return result.code == TONEWOOD_SONG_OK ? nil : Problem(code: result.code, text: string(result.text))
+    }
+
+    func contents() -> Contents? {
+        guard let json = tonewood_song_json(handle) else { return nil }
+        defer { tonewood_string_free(json) }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try? decoder.decode(Contents.self, from: Data(bytes: json, count: strlen(json)))
+    }
+
+    func edit(_ edit: SongEdit) -> Problem? {
+        guard let data = try? JSONSerialization.data(withJSONObject: [edit.operation]) else {
+            return Problem(code: TONEWOOD_SONG_BAD_ARGUMENT, text: "")
+        }
+        let operations = String(decoding: data, as: UTF8.self)
+        return Self.problem { tonewood_song_edit(handle, edit.label, operations, $0) }
+    }
+
+    func undo() -> Problem? { Self.problem { tonewood_song_undo(handle, 0, $0) } }
+    func redo() -> Problem? { Self.problem { tonewood_song_undo(handle, 1, $0) } }
+
+    /// Writes the whole song and waits for the disk. A problem only if a change
+    /// is not on disk in any form.
+    func save() -> Problem? {
+        let problem = Self.problem { tonewood_song_save(handle, $0) }
+        var status = TonewoodSaveStatus()
+        if problem != nil, tonewood_song_save_status(handle, &status) == TONEWOOD_OK, status.unsaved == 0 {
+            return nil
+        }
+        return problem
+    }
+
+    var saveState: SaveState {
+        var status = TonewoodSaveStatus()
+        guard tonewood_song_save_status(handle, &status) == TONEWOOD_OK else { return .saving }
+        switch status.state {
+        case UInt32(TONEWOOD_SAVE_SAVED): return .saved
+        case UInt32(TONEWOOD_SAVE_SAVING): return .saving
+        default: return .failed(string(status.text))
+        }
+    }
+
+    /// Where a transport frame is in the song. Does not wait for the disk.
+    func place(atFrame frame: Double, sampleRate: Double) -> SongPlace? {
+        var place = TonewoodPlace()
+        guard tonewood_song_place(handle, UInt32(sampleRate), frame, &place) == TONEWOOD_OK else { return nil }
+        return SongPlace(
+            position: SongPosition(bar: Int(place.bar), beat: Int(place.beat)), barPart: place.bar_part)
+    }
+
+    /// The beats in each of `count` bars from `firstBar`, counted from 0.
+    func beatsInBars(from firstBar: Int, count: Int) -> [Int]? {
+        var beats = [UInt32](repeating: 0, count: count)
+        let code = tonewood_song_bars(handle, Int64(firstBar) + 1, &beats, UInt32(count))
+        return code == TONEWOOD_OK ? beats.map(Int.init) : nil
+    }
+}

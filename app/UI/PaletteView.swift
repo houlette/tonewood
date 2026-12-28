@@ -41,7 +41,7 @@ struct PaletteView: View {
     }
 
     @ViewBuilder private var results: some View {
-        let palette = model.palette ?? Palette()
+        let palette = model.palette ?? Palette(parts: model.parts)
         if palette.found.isEmpty {
             Text("No match for “\(palette.query)”")
                 .foregroundStyle(Theme.faint)

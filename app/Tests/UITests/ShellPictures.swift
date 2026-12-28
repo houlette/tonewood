@@ -38,6 +38,14 @@ final class ShellPictures: XCTestCase {
 
         try await wait { model.devices.contains(where: \.isSimulated) && model.notice != nil }
         try save(RootView(model: model), "0-not-connected")
+        try FileManager.default.createDirectory(
+            at: labels.deletingLastPathComponent(), withIntermediateDirectories: true)
+        model.newSong(at: labels.deletingLastPathComponent().appendingPathComponent("Coyote Creek.songproj"))
+        try await wait { model.song != nil && !model.waitingForDisk }
+        model.edit(.key(tonic: "G", mode: "major"))
+        model.edit(.tempo(milliBpm: 184_000))
+        model.edit(.timeSignature(Song.TimeSignature(beats: 3, unit: 4)))
+        try await wait { model.saveState == .saved }
         model.use(try XCTUnwrap(model.devices.first(where: \.isSimulated)))
         try await wait { model.isReady }
         model.setUse(.output(.headphones), channel: 0)
@@ -56,6 +64,9 @@ final class ShellPictures: XCTestCase {
         model.palette = nil
         try save(HeadphonesView(model: model) {}, "6-headphones", size: nil)
         try save(SetupView(model: model), "7-setup", size: nil)
+        try save(SongSettings(model: model), "9-song-settings", size: nil)
+        model.go(to: .write)
+        try save(RootView(model: model), "10-smallest-window", size: CGSize(width: 1100, height: 640))
     }
 
     func testTheTimelineIsDrawn() throws {
@@ -66,7 +77,10 @@ final class ShellPictures: XCTestCase {
         description.usage = [.renderTarget, .shaderRead]
         description.storageMode = .shared
         let texture = try XCTUnwrap(renderer.device.makeTexture(descriptor: description))
-        let quads = Timeline(width: Double(width), height: Double(height)).quads(beats: 24, selected: .drums)
+        let quads = Timeline(width: Double(width), height: Double(height)).quads(
+            place: SongPlace(position: SongPosition(bar: 7, beat: 1), barPart: 0),
+            beatsInBars: [Int](repeating: 4, count: 12), parts: BandPart.ofNewSong,
+            selected: BandPart.ofNewSong[5].id)
         let commands = try XCTUnwrap(
             renderer.draw(quads, size: SIMD2(Float(width), Float(height)), into: texture))
         commands.commit()

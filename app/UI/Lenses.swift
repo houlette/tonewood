@@ -2,12 +2,57 @@ import SwiftUI
 import TonewoodShell
 
 struct WriteView: View {
+    var model: AppModel
+
     var body: some View {
         Panel(title: "Song sheet") {
         } content: {
-            NotBuiltYet(text: "Sections, chords and words will be here. The app can't open or save songs yet.")
+            if let song = model.song {
+                VStack(spacing: 8) {
+                    Text(song.title).font(.system(size: 28, weight: .bold)).lineLimit(2)
+                    Text(song.summary).font(.system(size: 14)).foregroundStyle(Theme.secondary)
+                    Button("Change title, key or tempo") { model.showsSongSettings = true }
+                        .buttonStyle(ShellButtonStyle())
+                        .padding(.top, 8)
+                    NotBuiltYet(text: notShown(song))
+                }
+                .padding()
+            } else {
+                noSong
+            }
         }
         .padding(12)
+    }
+
+    private func notShown(_ song: Song) -> String {
+        let counts = [(song.sections.count, "section"), (song.lines.count, "line of words or chords")]
+            .filter { $0.0 > 0 }
+            .map { count, name in
+                count == 1 ? "1 \(name)" : "\(count) " + (name == "section" ? "sections" : "lines of words or chords")
+            }
+        return counts.isEmpty
+            ? "Sections, chords and words will be here."
+            : "This song has \(counts.joined(separator: " and ")). The app can't show them yet."
+    }
+
+    private var noSong: some View {
+        VStack(spacing: 12) {
+            Text(model.waitingForDisk ? "Opening…" : "No song is open.").font(.system(size: 20, weight: .semibold))
+            OpenButtons(model: model)
+            if !model.recentSongs.isEmpty {
+                Text("Recent songs")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.faint)
+                    .padding(.top, 12)
+                ForEach(model.recentSongs.prefix(5), id: \.self) { url in
+                    Button(AppModel.name(of: url)) { model.openSong(at: url) }
+                        .buttonStyle(ShellButtonStyle())
+                        .disabled(model.waitingForDisk)
+                        .help(url.path)
+                }
+            }
+        }
+        .padding()
     }
 }
 
@@ -20,7 +65,7 @@ struct StageView: View {
             }
             Panel(title: "Levels") {
             } content: {
-                NotBuiltYet(text: "Each part's level will be here, once the app can open songs.")
+                NotBuiltYet(text: "Each part's level will be here.")
             }
         }
         .padding(12)
@@ -97,9 +142,12 @@ struct SculptView: View {
     var body: some View {
         VStack(spacing: 12) {
             timeline.frame(minHeight: 260).layoutPriority(1)
-            Panel(title: model.selectedPart.name) {
+            Panel(title: model.part.name) {
             } content: {
-                NotBuiltYet(text: "Nothing is recorded for \(model.selectedPart.name) yet. Its editor will be here.")
+                NotBuiltYet(
+                    text: model.hasRecordings(model.part)
+                        ? "\(model.part.name) has recordings. The app can't show or play them yet."
+                        : "Nothing is recorded for \(model.part.name) yet. Its editor will be here.")
             }
             .frame(minHeight: 110, maxHeight: 230)
             ToneStrip(model: model)
@@ -125,9 +173,9 @@ struct SculptView: View {
             Theme.border.frame(height: 1)
             HStack(spacing: 0) {
                 VStack(spacing: 0) {
-                    ForEach(BandPart.allCases) { part in
-                        PartHeader(part: part, selected: model.selectedPart == part) {
-                            model.selectedPart = part
+                    ForEach(model.parts) { part in
+                        PartHeader(part: part, selected: model.part == part) {
+                            model.selectedPart = part.id
                         }
                     }
                 }
@@ -150,7 +198,7 @@ private struct PartHeader: View {
         Button(action: select) {
             HStack(spacing: 6) {
                 Circle().fill(part.tint).frame(width: 9, height: 9)
-                Text(part.name).font(.system(size: 13, weight: .semibold))
+                Text(part.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                 Spacer()
             }
             .padding(.leading, 13)
@@ -175,7 +223,7 @@ private struct ToneStrip: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Text("Tone").font(.system(size: 13, weight: .semibold))
-                Chip(text: model.selectedPart.name)
+                Chip(text: model.part.name)
                 Spacer()
                 Button(model.toneFolded ? "▴ Unfold" : "▾ Fold") { model.toneFolded.toggle() }
                     .buttonStyle(ShellButtonStyle())
