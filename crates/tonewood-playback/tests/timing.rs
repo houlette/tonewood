@@ -6,9 +6,10 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::*;
+use tonewood_dsp::ClearBand;
 use tonewood_playback::PlayerConfig;
 
-/// Six parts, all in the studio room, and `sources` lanes, each with back-to-back crossfaded clips.
+/// Six parts, all in the studio room and two of them making room, and `sources` lanes, each with back-to-back crossfaded clips.
 fn song(sources: usize) -> Rig {
     let mut rig = Rig::new("timing");
     for part in &mut rig.song.parts {
@@ -27,6 +28,10 @@ fn song(sources: usize) -> Rig {
             clip.fade_out_frames = 3000;
             clip.gain_centi_db = -100;
         }
+    }
+    for (part, band) in [(1, ClearBand::Vocal), (4, ClearBand::Kick)] {
+        let key = rig.part(0);
+        rig.make_room(part, key, band, 400);
     }
     rig
 }

@@ -257,6 +257,14 @@ fn unevaluated(song: &Song) -> Vec<String> {
             StudioRoom::default().title()
         ));
     }
+    for part in &song.parts {
+        for band in part.make_room.iter().filter_map(|m| m.known_band().err()) {
+            notes.push(format!(
+                "{:?} makes room in a band this version does not have, {band:?}; it is not applied",
+                part.name
+            ));
+        }
+    }
     let count = |n: usize, what: &str| (n > 0).then(|| format!("{n} {what} not applied"));
     notes.extend(count(
         song.snapshot_assignments

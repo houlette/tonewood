@@ -33,6 +33,12 @@ git, commit `project.json` and ignore `journal/` and `.lock`.
   a dB; pan is -1000 to 1000; distance and blend are 0 to 1000.
 - `studio_room` is `barn` (also when absent), `booth` or `plate`. Any other
   name is kept, for a newer version that has such a room.
+- A part's `make_room`, left out when empty, lists what it steps back for:
+  `{ "for": id, "band": "vocal", "amount": 350 }`. `for` is another part or a
+  lane of one, `band` is `vocal` or `kick`, and `amount` is 0 to 600
+  thousandths. A pair of `for` and `band` appears once per part. An unknown
+  band is kept. `for` may name something that is gone, as a version without
+  this field can remove it; such an entry does nothing.
 - `tempo_milli_bpm` is thousandths of a **quarter note** per minute, whatever
   the time signature, from 20000 to 400000.
 - A position is `{ "section": id, "tick": n }`, or without `section` it counts
@@ -121,6 +127,18 @@ constant power. A lane pair set by one slider, such as DI/amp, stores `a` and
 the near side at either end. Mute wins over solo, and with any part soloed the
 others are silent. Lanes are summed into their part and parts into the master,
 both at 64 bits; there is no limiter.
+
+**Making room.** While what an entry of `make_room` is for is heard in the
+band, the part is turned down there, before its level, pan and distance: by
+`amount` at the centre of the band (600 is 8 dB) and less towards its edges
+(there 600 is 2.4 dB). The bands are 1 to 3.5 kHz for `vocal` and 50 to 110 Hz
+for `kick`. Left and right are turned down alike, with no delay. How far depends on the level of the other
+sound within the band, after its clip gain, fades and blend but before its
+part's fader, so moving that fader does not change it; muted, not soloed or
+at -12000 it gets no room. Two parts may make room for each other, as each is
+listened to before its own cuts. At 0, or once the other sound has been quiet
+for a while, the part is left exactly as is. The levels and times are defined
+by [`carve.rs`](../crates/tonewood-dsp/src/carve.rs) and may be retuned.
 
 **Studio room and distance.** The song has one room. Each part sends it its
 sound after level, pan, mute and solo, times `d`; what comes back is added to
