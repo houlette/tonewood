@@ -110,7 +110,7 @@ No CoreAudio HAL or CoreMIDI binding yet, and nothing here has been tested on an
 
 ### The `.songproj` song file (P2.2, headless)
 
-`tonewood-project` holds the song model, one edit API with named undo steps, crash-proof saving and undo that survives restarts. No UI uses it yet, and it has not been run on macOS or tested against power loss. The format is in [`docs/SONGPROJ_FORMAT.md`](docs/SONGPROJ_FORMAT.md); `./scripts/verify-p2-2.sh` runs its gates.
+`tonewood-project` holds the song model, one edit API with named undo steps, crash-proof saving and undo that survives restarts. No UI uses it yet. On macOS only its automated tests have run, and it has not been tested against power loss. The format is in [`docs/SONGPROJ_FORMAT.md`](docs/SONGPROJ_FORMAT.md); `./scripts/verify-p2-2.sh` runs its gates.
 
 ```bash
 cargo run -p daw-cli -- project new "River.songproj" --title "River"
@@ -122,7 +122,7 @@ An edit counts as saved once its journal record is synced; `Project::status` rep
 
 ### Tempo, click and section cues (P2.5, headless)
 
-Each section can carry its own tempo (held or curved) and signature changes, and `tonewood-project`'s `Timeline` turns an arrangement into the `TempoMap` of `tonewood-dsp`. A click follows the map, and section cues (the next section's name, then a count) go to the headphone cue bus only. Cues use a built-in chime, or speech buffers handed in by the app; no speech is generated yet. **None of this is connected to live audio or a UI**, and it has not been run on macOS. `./scripts/verify-p2-5.sh` runs its gates.
+Each section can carry its own tempo (held or curved) and signature changes, and `tonewood-project`'s `Timeline` turns an arrangement into the `TempoMap` of `tonewood-dsp`. A click follows the map, and section cues (the next section's name, then a count) go to the headphone cue bus only. Cues use a built-in chime, or speech buffers handed in by the app; no speech is generated yet. **None of this is connected to live audio or a UI**, and on macOS only its automated tests run. `./scripts/verify-p2-5.sh` runs its gates.
 
 ```bash
 cargo run -p daw-cli -- project info "River.songproj"    # section start times

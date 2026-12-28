@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # P2.5 verification gates (headless half): the flexible tempo map, the click
 # that follows it and section cues, on top of every earlier gate. No UI, no
-# live audio session, and not run on macOS.
+# live audio session.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
