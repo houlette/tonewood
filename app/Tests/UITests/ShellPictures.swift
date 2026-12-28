@@ -54,8 +54,8 @@ final class ShellPictures: XCTestCase {
         model.togglePalette()
         try save(RootView(model: model), "5-commands")
         model.palette = nil
-        try save(HeadphonesView(model: model) {}, "6-headphones", size: CGSize(width: 320, height: 240))
-        try save(SetupView(model: model), "7-setup", size: CGSize(width: 760, height: 600))
+        try save(HeadphonesView(model: model) {}, "6-headphones", size: nil)
+        try save(SetupView(model: model), "7-setup", size: nil)
     }
 
     func testTheTimelineIsDrawn() throws {
@@ -92,10 +92,12 @@ final class ShellPictures: XCTestCase {
         try write(NSBitmapImageRep(cgImage: XCTUnwrap(image)), "8-timeline", to: folder)
     }
 
+    /// Without a `size`, the view takes what it needs.
     private func save(
-        _ view: some View, _ name: String, size: CGSize = CGSize(width: 1470, height: 890)
+        _ view: some View, _ name: String, size: CGSize? = CGSize(width: 1470, height: 890)
     ) throws {
         let host = NSHostingView(rootView: view.preferredColorScheme(.dark).background(Theme.deep))
+        let size = size ?? host.fittingSize
         host.frame = CGRect(origin: .zero, size: size)
         let window = NSWindow(
             contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)

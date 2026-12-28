@@ -18,7 +18,7 @@ struct TimelineCanvas: NSViewRepresentable {
     }
 }
 
-final class TimelineCanvasView: NSView, @preconcurrency CAMetalDisplayLinkDelegate {
+final class TimelineCanvasView: NSView, CAMetalDisplayLinkDelegate {
     private let model: AppModel
     private let renderer = TimelineRenderer()
     private let metalLayer = CAMetalLayer()
