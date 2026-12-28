@@ -1,7 +1,7 @@
 //! The typed edit operations. Each one is applied to a copy of the song, which
 //! is then validated, so a failing operation changes nothing.
 
-use tonewood_dsp::StudioRoom;
+use tonewood_dsp::{ClearBand, StudioRoom};
 
 use crate::model::*;
 
@@ -135,6 +135,14 @@ pub enum Op {
     SetDistance {
         part: Id,
         distance: i32,
+    },
+    /// Has a part step back for `key`, another part or a lane of one, or with
+    /// `None` no longer.
+    SetMakeRoom {
+        part: Id,
+        key: Id,
+        band: ClearBand,
+        amount: Option<i32>,
     },
     AddLane {
         part: Id,
@@ -336,6 +344,9 @@ fn drop_targets(song: &mut Song, gone: &[Id]) {
     song.curves.retain(|c| !hit(&c.target));
     for s in &mut song.mix_snapshots {
         s.values.retain(|v| !hit(&v.target));
+    }
+    for p in &mut song.parts {
+        p.make_room.retain(|m| !gone.contains(&m.key));
     }
 }
 
@@ -608,6 +619,37 @@ pub(crate) fn perform(
         Op::SetLevel { part: p, centi_db } => part(song, p)?.level_centi_db = centi_db,
         Op::SetPan { part: p, pan } => part(song, p)?.pan = pan,
         Op::SetDistance { part: p, distance } => part(song, p)?.distance = distance,
+        Op::SetMakeRoom {
+            part: p,
+            key,
+            band,
+            amount,
+        } => {
+            let owner = song.part_of(key).map(|x| x.id);
+            let list = &mut part(song, p)?.make_room;
+            let at = list
+                .iter()
+                .position(|m| m.key == key && m.band == band.name());
+            match (at, amount) {
+                (Some(i), None) => {
+                    list.remove(i);
+                }
+                (None, None) => {}
+                (_, Some(_)) if owner.is_none() => {
+                    return Err(format!("no band part or lane {key}"));
+                }
+                (_, Some(_)) if owner == Some(p) => {
+                    return Err("a band part cannot make room for itself".to_string());
+                }
+                (Some(i), Some(amount)) => list[i].amount = amount,
+                (None, Some(amount)) => list.push(MakeRoom {
+                    key,
+                    band: band.name().to_string(),
+                    amount,
+                    extra: Extra::new(),
+                }),
+            }
+        }
         Op::AddLane { part: p, name } => {
             let id = ids.mint();
             part(song, p)?.lanes.push(Lane {

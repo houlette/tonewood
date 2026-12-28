@@ -139,6 +139,15 @@ pub(crate) fn validate(song: &Song) -> Check {
         range("level", p.level_centi_db.into(), -12_000, 1_200)?;
         range("pan", p.pan.into(), -1000, 1000)?;
         range("distance", p.distance.into(), 0, 1000)?;
+        // What room is made for is not looked up: see `MakeRoom::key`.
+        let mut room = HashSet::new();
+        for m in &p.make_room {
+            name("the band to make room in", &m.band)?;
+            range("make room", m.amount.into(), 0, MAX_MAKE_ROOM.into())?;
+            ensure(room.insert((m.key, m.band.as_str())), || {
+                format!("{:?} makes room for {} twice", p.name, m.key)
+            })?;
+        }
         for lane in &p.lanes {
             unique(lane.id)?;
             lanes.insert(lane.id, p.id);
