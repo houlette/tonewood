@@ -156,7 +156,10 @@ pub struct Part {
     pub mute: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub solo: bool,
+    /// -12000 is silence.
     pub level_centi_db: i32,
+    /// Constant power, unity at the centre: left `sqrt(1 - pan / 1000)`, right
+    /// `sqrt(1 + pan / 1000)`, applied to each side of the part's stereo sum.
     pub pan: i32,
     pub distance: i32,
     #[serde(default)]
@@ -170,7 +173,9 @@ pub struct Part {
 pub struct Lane {
     pub id: Id,
     pub name: String,
-    /// Share of this source in the part's blend.
+    /// Share of this source in the part's blend, as a linear gain of
+    /// `blend / 500`: 500 is unity, 0 silent and 1000 is +6 dB. A two-source
+    /// slider such as DI/amp sets `a` and `1000 - a`.
     pub blend: i32,
     #[serde(flatten)]
     pub extra: Extra,

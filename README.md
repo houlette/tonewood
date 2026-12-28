@@ -64,8 +64,12 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # safety latch, headphone limiter, cue tilt, unprinted reverb, hardware-direct
 # mode, MIDI timing,
 # .songproj round trip, undo across restarts, torn journal, newer format,
-# tempo map round trip, curves, odd bars, block size, cues off the mains)
+# tempo map round trip, curves, odd bars, block size, cues off the mains,
+# song playback null, clip placement, crossfade power, locate, 1000 clips)
 cargo run -p daw-cli -- verify
+
+# Render a saved song as it plays
+cargo run --release -p daw-cli -- project render "River.songproj" --out test-renders/river.wav
 
 # Render a deterministic Open-G Broadcast WAV (BWF) offline
 cargo run -p daw-cli -- render --output test-renders/folk.wav --scene folk-chord --sample-rate 48000 --duration-secs 1.0 --bit-depth 32f
@@ -145,13 +149,23 @@ cargo run -p daw-cli -- project info "River.songproj"    # section start times
 cargo run -p daw-cli -- project click "River.songproj" --out test-renders/headphones.wav --cues
 ```
 
+### Playing a song (P4.1, first headless part)
+
+`tonewood-playback` plays a saved song's active arrangement: clips streamed from disk per source (a lane, or a part's clips without one) and mixed into Band Parts and the master, with level, pan, blend, mute and solo, clip gain and equal-power fades. Edits, locates and mix changes work while it plays, and the number of open audio files is bounded however many clips there are. What the values mean is in [`docs/SONGPROJ_FORMAT.md`](docs/SONGPROJ_FORMAT.md#how-a-song-plays).
+
+**It only renders offline so far: nothing is connected to live audio or a UI.** There is no resampling, and distance, the studio room, section mix changes, automation, the fade-out, effects and looping are not applied; `project render` says which of the stored settings it left out. On macOS only its automated tests run. `./scripts/verify-p4-1.sh` runs its gates.
+
+```bash
+cargo run -p daw-cli -- project render "River.songproj" --out test-renders/river.wav --bit-depth 24
+```
+
 ---
 
 ## Repository Guide
 
 | File | Purpose |
 | --- | --- |
-| [`Cargo.toml`](Cargo.toml) | Root Rust workspace (`tonewood-dsp`, `tonewood-kernel`, `tonewood-ffi`, `tonewood-macos`, `tonewood-project`, `daw-cli`) |
+| [`Cargo.toml`](Cargo.toml) | Root Rust workspace (`tonewood-dsp`, `tonewood-kernel`, `tonewood-ffi`, `tonewood-macos`, `tonewood-project`, `tonewood-playback`, `daw-cli`) |
 | [`docs/SPECIFICATION.md`](docs/SPECIFICATION.md) | Complete Product & Engineering Requirements Specification |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | Performance budgets, hardware rig, and 8-Phase Milestone matrix |
 | [`daw_prototype.html`](daw_prototype.html) | Self-contained interactive 4-Lens & 6-Band-Part UI reference blueprint (open directly in any browser) |

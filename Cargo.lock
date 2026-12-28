@@ -49,6 +49,7 @@ dependencies = [
  "tonewood-ffi",
  "tonewood-kernel",
  "tonewood-macos",
+ "tonewood-playback",
  "tonewood-project",
 ]
 
@@ -458,6 +459,16 @@ dependencies = [
  "rtsan-standalone",
  "tonewood-dsp",
  "tonewood-kernel",
+]
+
+[[package]]
+name = "tonewood-playback"
+version = "0.1.0"
+dependencies = [
+ "rtsan-standalone",
+ "tonewood-dsp",
+ "tonewood-kernel",
+ "tonewood-project",
 ]
 
 [[package]]
