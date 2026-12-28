@@ -112,6 +112,9 @@ pub(crate) fn validate(song: &Song) -> Check {
     name("the mode", &h.key.mode)?;
     tempo("tempo (milli-BPM)", h.tempo_milli_bpm)?;
     signature(&h.time_signature)?;
+    if let Some(room) = &h.studio_room {
+        name("the studio room", room)?;
+    }
 
     let mut ids = HashSet::new();
     let mut unique = |id: Id| ensure(ids.insert(id), || format!("id {id} is used twice"));

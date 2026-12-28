@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tonewood_dsp::StudioRoom;
 
 /// Ticks per quarter note.
 pub const PPQ: i64 = tonewood_dsp::TICKS_PER_QUARTER;
@@ -67,6 +68,11 @@ pub struct Header {
     pub tempo_milli_bpm: u32,
     pub time_signature: TimeSignature,
     pub active_arrangement: Id,
+    /// The room every Band Part is heard in, by [`StudioRoom::name`]. Absent
+    /// is the first one. A newer Tonewood may have rooms this one does not
+    /// know; see [`Song::studio_room`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub studio_room: Option<String>,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -161,6 +167,7 @@ pub struct Part {
     /// Constant power, unity at the centre: left `sqrt(1 - pan / 1000)`, right
     /// `sqrt(1 + pan / 1000)`, applied to each side of the part's stereo sum.
     pub pan: i32,
+    /// From 0, close and dry, to 1000, at the back of the studio room.
     pub distance: i32,
     #[serde(default)]
     pub lanes: Vec<Lane>,
@@ -459,6 +466,7 @@ impl Document {
                     tempo_milli_bpm: 120_000,
                     time_signature: TimeSignature::new(4, 4),
                     active_arrangement: arrangement,
+                    studio_room: None,
                     extra: Extra::new(),
                 },
                 parts,
@@ -501,6 +509,14 @@ impl Part {
 }
 
 impl Song {
+    /// The studio room, or the name of one this version does not know.
+    pub fn studio_room(&self) -> Result<StudioRoom, &str> {
+        match &self.header.studio_room {
+            None => Ok(StudioRoom::default()),
+            Some(name) => StudioRoom::from_name(name).ok_or(name),
+        }
+    }
+
     pub fn part(&self, id: Id) -> Option<&Part> {
         self.parts.iter().find(|p| p.id == id)
     }

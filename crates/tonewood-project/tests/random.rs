@@ -4,6 +4,7 @@
 mod common;
 
 use common::*;
+use tonewood_dsp::StudioRoom;
 use tonewood_project::model::{CurvePoint, SignatureChange, TempoPoint};
 use tonewood_project::{Id, Op, Options, Position, Project, ProjectError, Song, Target, PPQ};
 
@@ -33,7 +34,7 @@ fn random_op(rng: &mut Rng, song: &Song) -> Option<Op> {
         Some(s) if rng.below(4) > 0 => Position::in_section(s, tick),
         _ => Position::in_song(tick),
     };
-    Some(match rng.below(39) {
+    Some(match rng.below(41) {
         36 => Op::SetSectionTempo {
             section: any_section?,
             points: (0..rng.below(3))
@@ -182,6 +183,8 @@ fn random_op(rng: &mut Rng, song: &Song) -> Option<Op> {
             name: format!("R{n}"),
         },
         34 => Op::RemoveTake { take: take? },
+        39 => Op::SetStudioRoom(StudioRoom::ALL[n as usize % 3]),
+        40 => Op::SetDistance { part, distance: n },
         _ => Op::SetKey {
             tonic: "D".into(),
             mode: "dorian".into(),

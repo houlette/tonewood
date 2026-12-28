@@ -1,6 +1,8 @@
 //! The typed edit operations. Each one is applied to a copy of the song, which
 //! is then validated, so a failing operation changes nothing.
 
+use tonewood_dsp::StudioRoom;
+
 use crate::model::*;
 
 /// One edit. New objects receive ids from the song; see
@@ -19,6 +21,7 @@ pub enum Op {
         beats: u32,
         unit: u32,
     },
+    SetStudioRoom(StudioRoom),
 
     /// Creates a section at `index` of an arrangement's order.
     AddSection {
@@ -414,6 +417,7 @@ pub(crate) fn perform(
     let signature = |ts: Option<(u32, u32)>| ts.map(|(b, u)| TimeSignature::new(b, u));
     match op.clone() {
         Op::SetTitle(title) => song.header.title = title,
+        Op::SetStudioRoom(room) => song.header.studio_room = Some(room.name().to_string()),
         Op::SetKey { tonic, mode } => {
             song.header.key.tonic = tonic;
             song.header.key.mode = mode;
