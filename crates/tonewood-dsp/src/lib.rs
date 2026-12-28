@@ -12,6 +12,7 @@ pub mod sample_rate;
 pub mod section_cue;
 pub mod signal;
 pub mod smoothing;
+pub mod studio_room;
 pub mod tempo_map;
 pub mod verify;
 pub mod wav;
@@ -30,6 +31,7 @@ pub use sample_rate::{InvalidSampleRateError, SampleRate};
 pub use section_cue::{SectionCues, SpokenCues};
 pub use signal::{write_dirac_impulse, FolkChordSynthesizer, SineGenerator};
 pub use smoothing::OnePoleSmoother;
+pub use studio_room::{StudioRoom, StudioRooms};
 pub use tempo_map::{
     Beat, MeterChange, TempoChange, TempoMap, TempoMapError, MAX_BEND, MAX_MAP_TICK,
     TICKS_PER_QUARTER,
