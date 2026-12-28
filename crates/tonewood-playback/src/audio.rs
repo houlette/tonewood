@@ -7,8 +7,9 @@ use rtsan_standalone::nonblocking;
 use tonewood_kernel::{ParallelScheduler, SwapReceiver};
 
 use crate::mix::transport_gain;
-use crate::plan::Plan;
+use crate::plan::{Plan, STRIP};
 use crate::ring::{next_generation, Cursor, MAX_POSITION};
+use crate::room::SharedRoom;
 
 #[derive(Default)]
 pub(crate) struct Underruns {
@@ -26,6 +27,9 @@ pub(crate) struct Underruns {
 /// Each takes [`FADE_MS`](crate::FADE_MS), or less if the one before it was cut
 /// short, and needs [`Self::process`] to go on being called.
 ///
+/// The studio room fades with everything else and is empty again once a
+/// fade-out is over, so nothing rings on from the place before.
+///
 /// [`Self::position`] is the next frame to be played as part of the song. It
 /// moves only while the song plays, including during a fade-in. Stop freezes
 /// it and locate sets it at once; it then holds through the fade-out and
@@ -35,6 +39,7 @@ pub struct PlayerAudio {
     pub(crate) swaps: SwapReceiver<Plan>,
     pub(crate) scheduler: ParallelScheduler,
     pub(crate) cursor: Arc<Cursor>,
+    pub(crate) room: Arc<SharedRoom>,
     pub(crate) underruns: Arc<Underruns>,
     pub(crate) generation: u32,
     pub(crate) position: i64,
@@ -96,6 +101,7 @@ impl PlayerAudio {
         self.playing = false;
         self.level = 0;
         self.tail = None;
+        self.clear_room();
         if self.moved {
             self.jump();
         }
@@ -166,6 +172,9 @@ impl PlayerAudio {
                 self.apply_fade(outputs, done, n);
                 self.level -= n;
                 self.tail = (self.level > 0).then_some(from + n as i64);
+                if self.tail.is_none() {
+                    self.clear_room();
+                }
                 if self.tail.is_none() && self.moved {
                     self.jump();
                 }
@@ -207,7 +216,15 @@ impl PlayerAudio {
     }
 
     #[nonblocking]
+    fn clear_room(&mut self) {
+        // SAFETY: this is the audio thread, and no block is being processed.
+        unsafe { self.room.clear() };
+    }
+
+    /// Settles every control where it is set; for when nothing is sounding.
+    #[nonblocking]
     fn snap(&mut self) {
+        self.clear_room();
         let plan = &*self.plan;
         let blends = plan.sources.iter().filter_map(|s| s.blend.as_ref());
         for control in blends.chain(plan.strips.iter().flatten()) {
@@ -244,7 +261,7 @@ impl PlayerAudio {
                 }
             }
         }
-        for (strip, buffer) in plan.strips.iter().zip(faders.chunks_exact_mut(2 * max)) {
+        for (strip, buffer) in plan.strips.iter().zip(faders.chunks_exact_mut(STRIP * max)) {
             for (control, side) in strip.iter().zip(buffer.chunks_exact_mut(max)) {
                 // SAFETY: this is the audio thread.
                 unsafe { control.ramp(&mut side[..n]) };

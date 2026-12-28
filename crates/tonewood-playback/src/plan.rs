@@ -10,11 +10,12 @@ use std::sync::Arc;
 use rtsan_standalone::nonblocking;
 use tonewood_dsp::{OnePoleSmoother, SampleRate};
 use tonewood_kernel::{
-    AtomicF32, CompiledGraph, GraphConfig, GraphError, GraphSpec, NodeKind, Port,
+    AtomicF32, CompiledGraph, GraphConfig, GraphError, GraphSpec, NodeKind, Port, SharedProcessor,
     DEFAULT_SMOOTHING_MS,
 };
 
 use crate::ring::Ring;
+use crate::room::SharedRoom;
 
 /// One smoothed gain.
 pub(crate) struct Control {
@@ -73,15 +74,17 @@ pub(crate) struct PlanSource {
     pub part: usize,
 }
 
-/// A Band Part's fader, left and right: level, pan, mute and solo together.
-pub(crate) type Strip = [Arc<Control>; 2];
+/// A Band Part's fader, with level, pan, mute, solo and distance together:
+/// left and right of its direct sound, then of what it sends to the room.
+pub(crate) type Strip = [Arc<Control>; STRIP];
+pub(crate) const STRIP: usize = 4;
 
 pub(crate) struct Plan {
     pub sources: Vec<PlanSource>,
     pub strips: Vec<Strip>,
     pub graph: CompiledGraph,
-    /// Planar graph inputs: two channels per source, then two per part
-    /// carrying its fader's ramp.
+    /// Planar graph inputs: two channels per source, then [`STRIP`] per part
+    /// carrying its fader's ramps.
     pub staging: Vec<f32>,
     /// Room for a slice per input, refilled each block without allocating.
     pub inputs: Vec<&'static [f32]>,
@@ -92,21 +95,28 @@ impl Plan {
     pub fn new(
         sources: Vec<PlanSource>,
         strips: Vec<Strip>,
+        room: &Arc<SharedRoom>,
         max_frames: usize,
     ) -> Result<Self, GraphError> {
         let mut spec = GraphSpec::new();
         let master = spec.add_node(NodeKind::MasterOutput);
+        // SAFETY: once in this graph, and a player's plans are only ever
+        // processed by its one audio half, one at a time.
+        let studio = unsafe { spec.add_shared(Arc::clone(room) as Arc<dyn SharedProcessor>) };
+        spec.connect(studio, master);
         let buses: Vec<_> = (0..strips.len())
             .map(|i| {
                 let bus = spec.add_node(NodeKind::GroupBus);
-                let ramp = spec.add_node(NodeKind::Input {
-                    first_channel: 2 * (sources.len() + i),
-                });
-                // The fader multiplies the part's sum by its ramp.
-                let fader = spec.add_node(NodeKind::SidechainVca);
-                spec.connect(bus, fader)
-                    .connect_with(ramp, fader, Port::Sidechain, 1.0)
-                    .connect(fader, master);
+                for (pair, to) in [master, studio].into_iter().enumerate() {
+                    let ramp = spec.add_node(NodeKind::Input {
+                        first_channel: 2 * sources.len() + STRIP * i + 2 * pair,
+                    });
+                    // Multiplies the part's sum by the ramp.
+                    let fader = spec.add_node(NodeKind::SidechainVca);
+                    spec.connect(bus, fader)
+                        .connect_with(ramp, fader, Port::Sidechain, 1.0)
+                        .connect(fader, to);
+                }
                 bus
             })
             .collect();
@@ -120,7 +130,7 @@ impl Plan {
             num_channels: 2,
             max_frames,
         })?;
-        let channels = 2 * (sources.len() + strips.len());
+        let channels = 2 * sources.len() + STRIP * strips.len();
         Ok(Self {
             sources,
             strips,

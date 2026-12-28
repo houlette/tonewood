@@ -8,9 +8,12 @@ use std::time::{Duration, Instant};
 use common::*;
 use tonewood_playback::PlayerConfig;
 
-/// Six parts and `sources` lanes, each with back-to-back crossfaded clips.
+/// Six parts, all in the studio room, and `sources` lanes, each with back-to-back crossfaded clips.
 fn song(sources: usize) -> Rig {
     let mut rig = Rig::new("timing");
+    for part in &mut rig.song.parts {
+        part.distance = 300;
+    }
     let mut random = Random::new(1);
     let take = rig.take(&[
         noise(&mut random, 96_000, 0.1),

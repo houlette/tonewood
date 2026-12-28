@@ -23,7 +23,7 @@ git, commit `project.json` and ignore `journal/` and `.lock`.
 ```
 
 `song` holds `title`, `key`, `tempo_milli_bpm`, `time_signature`,
-`active_arrangement` and these lists: `parts` (each with its `lanes`),
+`active_arrangement`, an optional `studio_room` and these lists: `parts` (each with its `lanes`),
 `sections`, `arrangements`, `takes`, `clips`, `lines` (chords and lyrics),
 `mix_snapshots`, `snapshot_assignments`, `adjustments` and `curves`.
 
@@ -31,6 +31,8 @@ git, commit `project.json` and ignore `journal/` and `.lock`.
 - There are no floating-point numbers. Musical time is in ticks, 960 per
   quarter note; audio time is in frames; levels and gains are in hundredths of
   a dB; pan is -1000 to 1000; distance and blend are 0 to 1000.
+- `studio_room` is `barn` (also when absent), `booth` or `plate`. Any other
+  name is kept, for a newer version that has such a room.
 - `tempo_milli_bpm` is thousandths of a **quarter note** per minute, whatever
   the time signature, from 20000 to 400000.
 - A position is `{ "section": id, "tick": n }`, or without `section` it counts
@@ -109,6 +111,7 @@ Clips of one source that overlap are added together.
 | lane `blend` | `blend / 500` (500 unity, 0 silent, 1000 +6 dB) |
 | part `level_centi_db` | `10^(value / 2000)`; -12000 is silence |
 | part `pan`, `p = pan / 1000` | left `sqrt(1 - p)`, right `sqrt(1 + p)` |
+| part `distance`, `d = distance / 1000` | direct `10^(-9d / 20)`, room `d` |
 
 For a fade-in `x` runs from 0 on the clip's first frame to 1 at
 `fade_in_frames`; for a fade-out it is the frames left in the clip over
@@ -119,13 +122,26 @@ the near side at either end. Mute wins over solo, and with any part soloed the
 others are silent. Lanes are summed into their part and parts into the master,
 both at 64 bits; there is no limiter.
 
+**Studio room and distance.** The song has one room. Each part sends it its
+sound after level, pan, mute and solo, times `d`; what comes back is added to
+the master. At distance 0 nothing is sent and the part is left exactly as is;
+at 1000 its direct sound is 9 dB down. The direct sound is never delayed. What
+the parts send is filtered together on its way in, 24 dB/octave below 180 Hz
+and 12 dB/octave above 5 kHz, to keep mud and sibilance out of the room. The
+rooms and their exact sound are defined by
+[`studio_room.rs`](../crates/tonewood-dsp/src/studio_room.rs) and may be
+retuned. Changing the room lets the old one ring out. The room goes on ringing
+through edits, but is empty after a stop or a locate. A render goes on after
+the last clip of a part with any distance until the room has died away. A room
+this version does not know is played as `barn`, and playback says so.
+
 **Play, stop and locate** fade over 10 ms, so they do not click. Play starts
 once the disk side is ready and fades in. Stop, and a locate while sounding,
 fade out over the audio that follows the playhead, but the reported position
 does not move with that fade: it stays where playback stopped, or shows the new
 place at once. A render has no such fades.
 
-**Not yet applied:** `distance`, mix snapshots, adjustments, curves and the
+**Not yet applied:** mix snapshots, adjustments, curves and the
 fade-out. Playback says which of these a song uses.
 
 **Audio that cannot be played** (missing, unreadable, shorter than its take,
