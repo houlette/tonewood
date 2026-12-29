@@ -1,0 +1,366 @@
+import XCTest
+
+@testable import TonewoodShell
+
+/// The app's model driving the real engine on its simulated device, whose
+/// inputs carry its outputs.
+@MainActor
+final class AppModelTests: XCTestCase {
+    private var folder = URL(fileURLWithPath: "/")
+    private var suite = ""
+
+    override func setUp() async throws {
+        suite = "tonewood-tests-\(UUID().uuidString)"
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+    }
+
+    override func tearDown() async throws {
+        UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    private var labelFile: URL { folder.appendingPathComponent("labels/io-aliases.txt") }
+
+    private func makeModel() throws -> AppModel {
+        AppModel(
+            engine: try XCTUnwrap(Engine(simulated: true, loopback: true)),
+            settings: try XCTUnwrap(UserDefaults(suiteName: suite)), labelFile: labelFile)
+    }
+
+    /// Ticks as the app does until `condition` holds.
+    private func wait(
+        _ model: AppModel, _ what: String, line: UInt = #line, until condition: () -> Bool
+    ) async throws {
+        for _ in 0..<1_000 {
+            model.tick()
+            if condition() { return }
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTFail("never: \(what). Message: \(model.message ?? "none")", line: line)
+        throw CancellationError()
+    }
+
+    private func openSimulated(_ model: AppModel) async throws {
+        try await wait(model, "listed") { model.devices.contains(where: \.isSimulated) }
+        model.use(try XCTUnwrap(model.devices.first(where: \.isSimulated)))
+        try await wait(model, "open") { model.isReady }
+    }
+
+    func testNothingOpensUntilAnInterfaceIsChosen() async throws {
+        let model = try makeModel()
+        try await wait(model, "listed") { !model.devices.isEmpty }
+        for _ in 0..<20 { model.tick() }
+        XCTAssertEqual(model.state, .closed)
+        XCTAssertEqual(model.notice?.fix, .setUp)
+        model.playOrStop()
+        XCTAssertNotNil(model.message)
+        XCTAssertFalse(model.playing)
+    }
+
+    func testTheInterfaceAndItsLabelsAreRemembered() async throws {
+        do {
+            let model = try makeModel()
+            try await openSimulated(model)
+            XCTAssertTrue(model.simulated)
+            XCTAssertFalse(model.hasHeadphones)
+            model.setUse(.output(.headphones), channel: 1)
+            model.setUse(.input(.mic), channel: 0)
+            try await wait(model, "labelled") { model.hasHeadphones && model.inputKind(0) == .mic }
+            try await wait(model, "saved and reopened") {
+                model.isReady
+                    && FileManager.default.fileExists(atPath: self.labelFile.path)
+            }
+            XCTAssertNil(model.message)
+        }
+        let model = try makeModel()
+        try await wait(model, "opened by itself") { model.isReady }
+        XCTAssertEqual(model.outputRole(1), .headphones)
+        XCTAssertEqual(model.outputRole(0), .unknown)
+        XCTAssertEqual(model.inputKind(0), .mic)
+        XCTAssertEqual(model.channelName(1, input: false), "Output 2")
+    }
+
+    func testSpeakersAreOnlyCalledOnOnceTheirOutputIsKnown() async throws {
+        let model = try makeModel()
+        try await openSimulated(model)
+        try await wait(model, "unlabelled") { model.speakerState == "Speakers not set" }
+        model.setUse(.output(.speakers), channel: 0)
+        try await wait(model, "labelled") { model.isReady && model.outputRole(0) == .speakers }
+        try await wait(model, "on") { model.speakerState == "Speakers on" }
+    }
+
+    func testLabelsThatCannotBeReadAreNotWrittenOver() async throws {
+        try FileManager.default.createDirectory(
+            at: labelFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let damaged = Data("not a label file".utf8)
+        try damaged.write(to: labelFile)
+        let model = try makeModel()
+        try await openSimulated(model)
+        XCTAssertNotNil(model.message)
+        model.setUse(.output(.headphones), channel: 0)
+        for _ in 0..<50 {
+            model.tick()
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+        XCTAssertEqual(try Data(contentsOf: labelFile), damaged)
+        XCTAssertFalse(model.hasHeadphones)
+    }
+
+    func testPlayingMovesTheBarsAndIsHeardInTheHeadphonesOnly() async throws {
+        let model = try makeModel()
+        try await openSimulated(model)
+        XCTAssertTrue(model.press(.space, typing: false))
+        try await wait(model, "bar 1 beat 2") { model.position == SongPosition(bar: 1, beat: 2) }
+        XCTAssertEqual(model.level.lit, 0, "the click reached an output that is not headphones")
+        XCTAssertTrue(model.playing)
+        XCTAssertTrue(model.press(.space, typing: false))
+        try await wait(model, "stopped") { !model.playing }
+        model.goToStart()
+        try await wait(model, "back at the start") { model.position == SongPosition(bar: 1, beat: 1) }
+
+        model.setUse(.output(.headphones), channel: 0)
+        try await wait(model, "reopened") { model.hasHeadphones && model.isReady }
+        model.playOrStop()
+        try await wait(model, "the click") { model.level.verdict == .good }
+        XCTAssertNil(model.message)
+    }
+
+    func testHearingAnInputEndsWhenItIsRelabelled() async throws {
+        let model = try makeModel()
+        try await openSimulated(model)
+        model.setHeard(true, input: 3)
+        try await wait(model, "heard") { model.heard == [3] }
+        model.setHeard(false, input: 3)
+        try await wait(model, "not heard") { model.heard.isEmpty }
+        model.setHeard(true, input: 3)
+        try await wait(model, "heard again") { model.heard == [3] }
+        model.setUse(.input(.mic), channel: 3)
+        try await wait(model, "relabelled and off") { model.inputKind(3) == .mic && model.heard.isEmpty }
+    }
+
+    func testKeysReachThePaletteFirst() async throws {
+        let model = try makeModel()
+        XCTAssertFalse(model.press(.enter, typing: false))
+        XCTAssertFalse(model.press(.space, typing: true))
+        model.togglePalette()
+        XCTAssertFalse(model.press(.space, typing: true), "a space cannot be typed")
+        model.palette?.query = "edit bass"
+        XCTAssertTrue(model.press(.enter, typing: true))
+        XCTAssertNil(model.palette)
+        XCTAssertEqual(model.lens, .sculpt)
+        XCTAssertEqual(model.part.name, "Bass")
+        model.togglePalette()
+        XCTAssertTrue(model.press(.escape, typing: true))
+        XCTAssertNil(model.palette)
+        XCTAssertEqual(model.lens, .sculpt)
+    }
+
+    func testEveryCommandDoesSomething() async throws {
+        let model = try makeModel()
+        try await openSimulated(model)
+        var asked: [AppModel.FileQuestion] = []
+        model.ask = { asked.append($0) }
+        model.newSong(at: try songURL("Every"))
+        try await wait(model, "a song") { model.song != nil }
+        model.setTempo("90")
+        for command in Command.all(parts: model.parts) {
+            model.lens = .track
+            model.settingUp = false
+            let before = (model.lens, model.reverb, model.toneFolded, model.settingUp)
+            model.run(command)
+            switch command.action {
+            case .newSong:
+                XCTAssertEqual(asked, [.newSong])
+            case .openSong:
+                XCTAssertEqual(asked, [.newSong, .openSong])
+            case .songSettings:
+                XCTAssertTrue(model.showsSongSettings)
+            case .undo:
+                XCTAssertEqual(model.song?.tempo, "120")
+            case .redo:
+                XCTAssertEqual(model.song?.tempo, "90")
+            case .edit(let part):
+                XCTAssertEqual(model.selectedPart, part)
+            case .playOrStop:
+                try await wait(model, "playing") { model.playing }
+            case .toStart:
+                try await wait(model, "bar 1") { model.position.bar == 1 }
+            case .go(let lens):
+                XCTAssertEqual(model.lens, lens)
+            default:
+                let after = (model.lens, model.reverb, model.toneFolded, model.settingUp)
+                XCTAssertFalse(before == after, command.title)
+            }
+        }
+    }
+
+    // MARK: Songs
+
+    private func songURL(_ name: String) throws -> URL {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder.appendingPathComponent("\(name).songproj")
+    }
+
+    func testASongIsMadeChangedAndOpenedAgain() async throws {
+        let url = try songURL("Coyote Creek")
+        do {
+            let model = try makeModel()
+            model.openLastSong()
+            XCTAssertFalse(model.waitingForDisk, "there is no last song")
+            model.setTitle("x")
+            XCTAssertNotNil(model.message, "nothing to change yet")
+            model.newSong(at: url)
+            try await wait(model, "made") { model.song != nil }
+            XCTAssertEqual(model.song?.title, "Coyote Creek")
+            XCTAssertEqual(model.parts, BandPart.ofNewSong)
+            XCTAssertNil(model.undoLabel)
+            model.setTitle("  Coyote Creek ")
+            XCTAssertNil(model.undoLabel, "the same title is no change")
+            model.edit(.key(tonic: "G", mode: "major"))
+            model.setTempo("92,5")
+            model.edit(.timeSignature(.init(beats: 3, unit: 4)))
+            model.setTitle("Coyote “Creek” \\ Zoë")
+            XCTAssertEqual(model.undoLabel, "Title changed")
+            model.undo()
+            XCTAssertEqual(model.redoLabel, "Title changed")
+            XCTAssertEqual(model.song?.summary, "G major · 92.5 BPM · 3/4")
+            model.setTempo("fast")
+            XCTAssertEqual(model.message, "A tempo is a number from 20 to 400.")
+            try await wait(model, "saved") { model.saveState == .saved }
+            // Quit without closing: every change is on disk already.
+        }
+        let model = try makeModel()
+        XCTAssertEqual(model.recentSongs.map(\.path), [url.path])
+        model.openLastSong()
+        try await wait(model, "opened again") { model.song != nil }
+        XCTAssertEqual(model.song?.summary, "G major · 92.5 BPM · 3/4")
+        model.redo()
+        XCTAssertEqual(model.song?.title, "Coyote “Creek” \\ Zoë")
+    }
+
+    func testTheClickAndTheBarsFollowTheSong() async throws {
+        let model = try makeModel()
+        try await openSimulated(model)
+        model.newSong(at: try songURL("Waltz"))
+        try await wait(model, "made") { model.song != nil }
+        model.edit(.timeSignature(.init(beats: 3, unit: 4)))
+        model.setTempo("400")
+        XCTAssertEqual(model.beatsInBars, [Int](repeating: 3, count: 12))
+        model.playOrStop()
+        // Bar 3 of 4/4 at 120 would take 4 seconds, not 0.9.
+        let start = Date()
+        try await wait(model, "bar 3") { model.position.bar == 3 }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 3)
+        XCTAssertLessThanOrEqual(model.position.beat, 3)
+        model.undo()
+        model.undo()
+        XCTAssertEqual(model.beatsInBars, [Int](repeating: 4, count: 12))
+        // Another song starts from its beginning, stopped.
+        model.newSong(at: try songURL("Next"))
+        try await wait(model, "the next song") {
+            model.song?.title == "Next" && !model.playing && model.position == SongPosition(bar: 1, beat: 1)
+        }
+    }
+
+    func testSongsAreSwitchedAndRememberedInOrder() async throws {
+        let (a, b) = (try songURL("A"), try songURL("B"))
+        let model = try makeModel()
+        model.newSong(at: a)
+        // Asked for while the first is still being made.
+        model.openSong(at: b)
+        try await wait(model, "tried both") { model.song != nil && !model.waitingForDisk }
+        XCTAssertEqual(model.song?.title, "A", "a song that isn't there replaced the open one")
+        XCTAssertNotNil(model.message)
+        model.newSong(at: b)
+        try await wait(model, "B") { model.song?.title == "B" }
+        model.openSong(at: a)
+        try await wait(model, "A again") { model.song?.title == "A" }
+        XCTAssertEqual(model.recentSongs.map(\.lastPathComponent), ["A.songproj", "B.songproj"])
+        model.newSong(at: b)
+        XCTAssertFalse(model.waitingForDisk, "a song was about to be written over")
+        XCTAssertEqual(model.song?.title, "A")
+        try FileManager.default.removeItem(at: b)
+        XCTAssertEqual(try makeModel().recentSongs.map(\.lastPathComponent), ["A.songproj"])
+    }
+
+    func testSongsThatCannotBeOpenedSayWhy() async throws {
+        let model = try makeModel()
+        let holder = try makeModel()
+        let used = try songURL("Used")
+        holder.newSong(at: used)
+        try await wait(holder, "made") { holder.song != nil }
+        func why(_ url: URL) async throws -> String {
+            model.openSong(at: url)
+            try await wait(model, "tried") { !model.waitingForDisk }
+            XCTAssertNil(model.song)
+            return model.message ?? ""
+        }
+        var said = try await why(used)
+        XCTAssertTrue(said.contains("already open"), said)
+        let damaged = try songURL("Damaged")
+        try FileManager.default.createDirectory(at: damaged, withIntermediateDirectories: true)
+        try Data("{".utf8).write(to: damaged.appendingPathComponent("project.json"))
+        said = try await why(damaged)
+        XCTAssertTrue(said.contains("damaged"), said)
+        try Data(#"{"format_version": 99}"#.utf8).write(to: damaged.appendingPathComponent("project.json"))
+        said = try await why(damaged)
+        XCTAssertTrue(said.contains("newer"), said)
+        XCTAssertEqual(model.recentSongs, [])
+    }
+
+    func testChangesThatCannotBeSavedAreNotLostSilently() async throws {
+        let url = try songURL("Full disk")
+        let model = try makeModel()
+        try await openSimulated(model)
+        model.newSong(at: url)
+        try await wait(model, "made") { model.song != nil }
+        // A file where the journal's folder goes makes saving fail.
+        let (journal, aside) = (url.appendingPathComponent("journal"), folder.appendingPathComponent("aside"))
+        try FileManager.default.moveItem(at: journal, to: aside)
+        try Data().write(to: journal)
+        model.save()
+        try await wait(model, "failed") { model.notice?.fix == .saveAgain }
+        model.setTempo("90")
+        XCTAssertEqual(model.song?.tempo, "120", "changed, though it can't be saved")
+        // Nothing is lost, as every change made is still on disk.
+        var lost: String?? = nil
+        model.finish { lost = $0 }
+        try await wait(model, "answered") { lost != nil }
+        XCTAssertEqual(lost, .some(nil))
+
+        try FileManager.default.removeItem(at: journal)
+        try FileManager.default.moveItem(at: aside, to: journal)
+        model.fix(.saveAgain)
+        try await wait(model, "saved") { model.saveState == .saved && model.notice == nil }
+        model.setTempo("90")
+        XCTAssertEqual(model.song?.tempo, "90")
+    }
+
+    func testMissingRecordingsAreReported() async throws {
+        let url = try songURL("Lost take")
+        do {
+            let model = try makeModel()
+            model.newSong(at: url)
+            try await wait(model, "made") { model.song != nil }
+            var saved = false
+            model.finish { saved = $0 == nil }
+            try await wait(model, "saved") { saved }
+        }
+        let project = url.appendingPathComponent("project.json")
+        var text = try String(contentsOf: project, encoding: .utf8)
+        text = text.replacingOccurrences(
+            of: #""takes": []"#,
+            with: #""takes": [{"id": 3000, "file": "Audio/Lead 1.wav", "name": "Lead 1", "frames": 9, "sample_rate": 48000, "channels": 1}]"#
+        ).replacingOccurrences(of: #""next_id": 8"#, with: #""next_id": 3001"#)
+        try Data(text.utf8).write(to: project)
+        try? FileManager.default.removeItem(at: url.appendingPathComponent("journal"))
+        let model = try makeModel()
+        try await openSimulated(model)
+        model.openSong(at: url)
+        try await wait(model, "opened") { model.song != nil }
+        XCTAssertEqual(model.notice?.title, "A recording is missing.")
+        XCTAssertEqual(model.notice?.detail, "Audio/Lead 1.wav")
+        model.fix(.dismiss)
+        XCTAssertNil(model.notice)
+    }
+}

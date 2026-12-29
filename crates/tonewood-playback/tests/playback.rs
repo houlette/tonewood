@@ -384,7 +384,9 @@ fn what_is_not_evaluated_is_said_in_plain_words() {
 
     let arrangement = rig.song.arrangements[0].id;
     let part = rig.part(0);
+    // Distance is evaluated; a room from a later version is not.
     rig.song.parts[0].distance = 400;
+    rig.song.header.studio_room = Some("cathedral".into());
     let id = rig.id();
     rig.song.adjustments.push(Adjustment {
         id,
@@ -415,7 +417,8 @@ fn what_is_not_evaluated_is_said_in_plain_words() {
     });
     let (player, _audio) = rig.open(config());
     let notes = player.notes().join("; ");
-    for word in ["distance", "adjustment", "curve", "fade-out", "Vocals"] {
+    assert!(!notes.contains("distance"), "{notes}");
+    for word in ["cathedral", "Wood Barn", "adjustment", "curve", "fade-out"] {
         assert!(notes.contains(word), "{word}: {notes}");
     }
 }

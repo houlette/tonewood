@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # P4.1 verification gates (first headless part): playing a saved song through
-# its Band Part mix, on top of every earlier gate. No UI, no live audio
+# its Band Part mix and studio room, on top of every earlier gate. No UI, no live audio
 # session.
 set -euo pipefail
 cd "$(dirname "$0")/.."

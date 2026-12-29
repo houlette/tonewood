@@ -124,16 +124,38 @@ impl MidiStreamParser {
     }
 }
 
-/// Decodes a MIDI 1.0 channel voice Universal MIDI Packet word (message type
-/// 2). Returns `None` for other types and malformed words. The group is
-/// ignored.
+/// Decodes a one-word Universal MIDI Packet: a system common or real-time
+/// message (message type 1: clock, start, stop and so on) or a MIDI 1.0
+/// channel voice message (type 2). Returns `None` for other types and
+/// malformed words. The group is ignored.
 #[nonblocking]
 pub fn decode_ump_word(word: u32) -> Option<MidiMessage> {
     let [kind_group, status, d1, d2] = word.to_be_bytes();
-    if kind_group >> 4 != 2 || !(0x80..0xf0).contains(&status) || (d1 | d2) & 0x80 != 0 {
+    if (d1 | d2) & 0x80 != 0 {
         return None;
     }
-    MidiMessage::channel_voice(status, d1, d2)
+    match kind_group >> 4 {
+        1 => system_message(status, d1, d2),
+        2 if (0x80..0xf0).contains(&status) => MidiMessage::channel_voice(status, d1, d2),
+        _ => None,
+    }
+}
+
+#[nonblocking]
+fn system_message(status: u8, d1: u8, d2: u8) -> Option<MidiMessage> {
+    Some(match status {
+        0xf1 => MidiMessage::TimeCode(d1),
+        0xf2 => MidiMessage::SongPosition(u16::from(d1) | (u16::from(d2) << 7)),
+        0xf3 => MidiMessage::SongSelect(d1),
+        0xf6 => MidiMessage::TuneRequest,
+        0xf8 => MidiMessage::Clock,
+        0xfa => MidiMessage::Start,
+        0xfb => MidiMessage::Continue,
+        0xfc => MidiMessage::Stop,
+        0xfe => MidiMessage::ActiveSensing,
+        0xff => MidiMessage::SystemReset,
+        _ => return None,
+    })
 }
 
 /// Words in a packet of each message type.

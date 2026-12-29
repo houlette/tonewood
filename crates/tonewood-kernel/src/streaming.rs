@@ -118,6 +118,8 @@ impl From<WavError> for StreamError {
 #[derive(Default)]
 struct VoiceShared {
     restart_req: AtomicU64,
+    /// Clip frame the pending restart continues from.
+    restart_frame: AtomicU64,
     restart_ack: AtomicU64,
     drained: AtomicU64,
     underrun_frames: AtomicU64,
@@ -171,6 +173,8 @@ pub struct StreamVoice {
     position: u64,
     playing: bool,
     tail_touched: bool,
+    /// Clip frame of the first sample the ring holds or will hold.
+    tail_start: u64,
     generation: u64,
     state: TailState,
     owed_samples: usize,
@@ -184,7 +188,6 @@ pub struct DiskVoice {
     file: File,
     layout: WavLayout,
     channels: usize,
-    head_frames: u64,
     next_frame: u64,
     generation: u64,
     awaiting_drain: bool,
@@ -227,6 +230,7 @@ pub fn open_stream(
         position: 0,
         playing: false,
         tail_touched: false,
+        tail_start: head_frames as u64,
         generation: 0,
         state: TailState::Ready,
         owed_samples: 0,
@@ -237,7 +241,6 @@ pub fn open_stream(
         ring: ring_tx,
         file,
         channels: ch,
-        head_frames: head_frames as u64,
         next_frame: head_frames as u64,
         generation: 0,
         awaiting_drain: false,
@@ -286,17 +289,40 @@ impl StreamVoice {
     /// thread while the resident head plays.
     #[nonblocking]
     pub fn play_from_start(&mut self) {
-        if self.tail_touched || self.position > 0 {
-            self.generation += 1;
-            self.shared
-                .restart_req
-                .store(self.generation, Ordering::Release);
-            self.state = TailState::Draining;
-            self.tail_touched = false;
+        if self.tail_touched || self.position > 0 || self.tail_start != self.head_frames as u64 {
+            self.restart_tail(self.head_frames as u64);
         }
         self.position = 0;
         self.owed_samples = 0;
         self.playing = true;
+    }
+
+    /// Moves to `frame` of the clip (capped at its end) without changing
+    /// whether it is playing. Past the resident head, output is silent (and
+    /// counted as underrun) until the disk thread has caught up; the voice
+    /// stays on the timeline.
+    #[nonblocking]
+    pub fn locate(&mut self, frame: u64) {
+        let frame = frame.min(self.total_frames);
+        let tail = frame.max(self.head_frames as u64);
+        if self.tail_touched || self.tail_start != tail {
+            self.restart_tail(tail);
+        }
+        self.position = frame;
+        self.owed_samples = 0;
+    }
+
+    /// Asks the disk thread to drop the queued tail and continue from `frame`.
+    #[nonblocking]
+    fn restart_tail(&mut self, frame: u64) {
+        self.generation += 1;
+        self.shared.restart_frame.store(frame, Ordering::Relaxed);
+        self.shared
+            .restart_req
+            .store(self.generation, Ordering::Release);
+        self.state = TailState::Draining;
+        self.tail_touched = false;
+        self.tail_start = frame;
     }
 
     #[nonblocking]
@@ -441,9 +467,10 @@ impl DiskVoice {
     pub fn service(&mut self) -> io::Result<usize> {
         let req = self.shared.restart_req.load(Ordering::Acquire);
         if req != self.generation {
-            // Handshake step 2: stop stale writes, rewind to the tail start.
+            // Handshake step 2: stop stale writes, move to the new tail start.
+            // A newer request seen here only means another pass rewinds again.
             self.generation = req;
-            self.next_frame = self.head_frames;
+            self.next_frame = self.shared.restart_frame.load(Ordering::Relaxed);
             self.awaiting_drain = true;
             self.shared.restart_ack.store(req, Ordering::Release);
             return Ok(0);

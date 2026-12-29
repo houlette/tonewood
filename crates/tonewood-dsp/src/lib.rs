@@ -4,6 +4,8 @@
 
 pub mod amp;
 pub mod buffer;
+pub mod cabinet;
+pub mod carve;
 pub mod click;
 pub mod compressor;
 pub mod cue;
@@ -13,6 +15,7 @@ pub mod limiter;
 pub mod loudness;
 pub mod map_click;
 mod oversample;
+mod resample;
 pub mod reverb;
 pub mod sample_rate;
 pub mod saturation;
@@ -20,6 +23,7 @@ pub mod section_cue;
 pub mod signal;
 pub mod smoothing;
 pub mod spectrum;
+pub mod studio_room;
 pub mod tempo_map;
 mod true_peak;
 pub mod verify;
@@ -28,6 +32,10 @@ pub mod wav_stream;
 
 pub use amp::{Amp, AmpKind, AmpSettings, AMP_GAIN, AMP_OUTPUT_DB, AMP_TONE_DB};
 pub use buffer::{MasterBusAccumulator64, PlanarAudioBuffer};
+pub use cabinet::{
+    Cabinet, CabinetError, CabinetIr, CabinetSettings, CAB_BLEND, CAB_OUTPUT_DB, MAX_CAB_IR_SECS,
+};
+pub use carve::{Carve, ClearBand};
 pub use click::{
     mix_click, ClickConfig, ClickGenerator, ClickRouting, TapTempo, MAX_BPM, MIN_BPM,
     TEMPO_HISTORY_CAPACITY,
@@ -53,6 +61,7 @@ pub use smoothing::OnePoleSmoother;
 pub use spectrum::{
     spectrum_hz, Averaging, Spectrum, SpectrumAnalyzer, SPECTRUM_HZ, SPECTRUM_POINTS,
 };
+pub use studio_room::{StudioRoom, StudioRooms};
 pub use tempo_map::{
     Beat, MeterChange, TempoChange, TempoMap, TempoMapError, MAX_BEND, MAX_MAP_TICK,
     TICKS_PER_QUARTER,
