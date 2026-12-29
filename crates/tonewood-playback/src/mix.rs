@@ -1,4 +1,7 @@
-//! The gain laws of the song file's mix values (`docs/SONGPROJ_FORMAT.md`).
+//! The gain laws of the song file's mix values (`docs/SONGPROJ_FORMAT.md`),
+//! and the transport's fades.
+
+use rtsan_standalone::nonblocking;
 
 /// A level or gain in hundredths of a dB as a linear factor; 0 is exactly 1.
 pub fn gain_from_centi_db(centi_db: i32) -> f32 {
@@ -33,6 +36,21 @@ pub fn pan_gains(pan: i32) -> [f32; 2] {
 pub fn fade_gain(x: f64) -> f64 {
     let x = x.clamp(0.0, 1.0);
     (x * x * (3.0 - 2.0 * x)).sqrt()
+}
+
+/// How long playback takes to fade in or out on play, stop and locate.
+pub const FADE_MS: f64 = 10.0;
+
+/// The gain `level` frames into a transport fade of `fade` frames. Level at
+/// both ends, so neither end has a corner; the steepest step is `1.5 / fade`.
+#[inline]
+#[nonblocking]
+pub(crate) fn transport_gain(level: usize, fade: usize) -> f32 {
+    if level >= fade {
+        return 1.0;
+    }
+    let x = level as f64 / fade as f64;
+    (x * x * (3.0 - 2.0 * x)) as f32
 }
 
 #[cfg(test)]

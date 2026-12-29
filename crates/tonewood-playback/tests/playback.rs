@@ -167,7 +167,9 @@ fn mix_changes_ramp_the_same_at_any_block_size() {
     let run = |rig: &mut Rig, block: usize| {
         let before = rig.song.clone();
         let (mut player, mut audio) = rig.open(config());
+        // Past the fade-in by whole disk chunks, so a block can be a ring long.
         audio.play();
+        step(&mut player, &mut audio, RING / 8);
         let mut out = [Vec::new(), Vec::new()];
         let mut at = 0;
         for change in 0..6 {
@@ -227,23 +229,29 @@ fn locating_gives_the_audio_that_playing_through_does() {
     let (from, to) = player.extent();
     assert_eq!(from, -100 * TICK);
     audio.play();
+    let mut transport = Transport::default();
+    transport.play();
     let mut random = Random::new(4);
     for _ in 0..60 {
         // Backwards, forwards, onto the same frame, before the pickup.
         let at = random.range(from - 3000, to + 1000);
         audio.locate(at);
+        transport.locate(at);
         assert_eq!(audio.position(), at);
-        let n = random.range(1, 3000) as usize;
-        let got = step(&mut player, &mut audio, n);
-        let want = [0, 1].map(|side| {
-            (at..at + n as i64)
-                .map(|f| {
-                    let i = usize::try_from(f - from).ok();
-                    i.and_then(|i| whole[side].get(i)).copied().unwrap_or(0.0)
-                })
-                .collect()
-        });
-        assert_same(&got, &want, "located");
+        // The fade-out, then, in the next block, the new place.
+        for n in [random.range(1, 600), random.range(1, 3000)] {
+            let got = step(&mut player, &mut audio, n as usize);
+            let frames = transport.block(n as usize);
+            let want = [0, 1].map(|side| {
+                let sound = |(frame, gain): (i64, f32)| {
+                    let i = usize::try_from(frame - from).ok();
+                    gain * i.and_then(|i| whole[side].get(i)).copied().unwrap_or(0.0)
+                };
+                frames.iter().map(|f| f.map_or(0.0, sound)).collect()
+            });
+            assert_same(&got, &want, "located");
+            assert_eq!(audio.position(), transport.position);
+        }
     }
     assert_eq!(audio.underrun_frames(), 0);
 }
@@ -260,11 +268,15 @@ fn stop_holds_the_position_and_priming_is_reported() {
     assert_eq!(process(&mut audio, 100)[0], vec![0.0; 100]);
     assert_eq!(audio.position(), 0);
     audio.play();
+    process(&mut audio, FADE);
     assert_eq!(process(&mut audio, 100)[0], vec![0.5; 100]);
     audio.stop();
     assert!(!audio.is_playing());
+    let after = FADE as i64 + 100;
+    process(&mut audio, FADE);
+    assert_eq!(audio.position(), after);
     assert_eq!(process(&mut audio, 100)[0], vec![0.0; 100]);
-    assert_eq!(audio.position(), 100);
+    assert_eq!(audio.position(), after);
     audio.locate(-7);
     assert!(!audio.is_primed());
     player.fill();
@@ -278,10 +290,12 @@ fn an_edit_swaps_in_without_touching_the_other_sources() {
     busy(&mut rig);
     let (mut player, mut audio) = rig.open(config());
     let mut reference = Reference::new(&rig);
+    let mut transport = Transport::default();
     audio.play();
+    transport.play();
     assert_same(
         &step(&mut player, &mut audio, 1000),
-        &reference.play(0, 1000),
+        &transport.play_block(&mut reference, 1000),
         "before",
     );
     // Move and re-gain one clip of the first part.
@@ -312,9 +326,8 @@ fn edits_faster_than_the_audio_thread_takes_them_end_on_the_last() {
         rig.song.clips[0].gain_centi_db = -gain * 100;
         player.update(&rig.song).unwrap();
     }
-    audio.play();
     // The queue was full, so the last edit goes out once there is room.
-    step(&mut player, &mut audio, 64);
+    fade_in(&mut player, &mut audio);
     let got = step(&mut player, &mut audio, 64);
     assert_eq!(got[0], vec![0.005; 64]);
 
