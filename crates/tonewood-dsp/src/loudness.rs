@@ -21,6 +21,7 @@ use std::f64::consts::PI;
 use rtsan_standalone::nonblocking;
 
 use crate::sample_rate::SampleRate;
+use crate::true_peak::Interpolator;
 use crate::verify::linear_to_dbfs;
 
 /// 10 ms slots in the momentary and short-term windows.
@@ -36,9 +37,6 @@ const BINS: usize = 8_000;
 
 /// Original samples each interpolated one is made from.
 const TAPS: usize = 32;
-const MAX_PHASES: usize = 7;
-/// Kaiser window: pass band to beyond 20 kHz at 44.1 kHz.
-const KAISER_BETA: f64 = 5.0;
 
 /// Mean square, summed over the sides, as LUFS; silence is `-inf`.
 #[inline]
@@ -112,53 +110,16 @@ fn k_weighting(rate: SampleRate) -> [Biquad; 2] {
     [shelf, high_pass]
 }
 
-/// Modified Bessel function of the first kind, order zero.
-fn bessel_i0(x: f64) -> f64 {
-    let mut term = 1.0;
-    let mut sum = 1.0;
-    let mut k = 1.0;
-    while term > sum * 1.0e-16 {
-        term *= (x / (2.0 * k)).powi(2);
-        sum += term;
-        k += 1.0;
-    }
-    sum
-}
-
 /// The largest absolute value of one side, between its samples too.
 struct TruePeak {
-    /// Windowed-sinc weights of each point between two samples, oldest sample
-    /// first.
-    phases: [[f32; TAPS]; MAX_PHASES],
-    used: usize,
-    /// The last `TAPS` samples, held twice over so that they are always in one
-    /// piece.
-    history: [f32; 2 * TAPS],
-    pos: usize,
+    between: Interpolator<TAPS>,
     peak: f32,
 }
 
 impl TruePeak {
     fn new(rate: SampleRate) -> Self {
-        let factor = if rate.as_hz() > 48_000 { 4 } else { 8 };
-        let mut phases = [[0.0; TAPS]; MAX_PHASES];
-        for (p, phase) in phases.iter_mut().take(factor - 1).enumerate() {
-            let between = (p + 1) as f64 / factor as f64;
-            let half = TAPS as f64 / 2.0;
-            let weights: [f64; TAPS] = std::array::from_fn(|i| {
-                // Distance from the point to sample `i`.
-                let d = i as f64 - (half - 1.0) - between;
-                let window = bessel_i0(KAISER_BETA * (1.0 - (d / half).powi(2)).max(0.0).sqrt());
-                window * (PI * d).sin() / (PI * d)
-            });
-            let sum: f64 = weights.iter().sum();
-            *phase = weights.map(|w| (w / sum) as f32);
-        }
         Self {
-            phases,
-            used: factor - 1,
-            history: [0.0; 2 * TAPS],
-            pos: 0,
+            between: Interpolator::new(rate),
             peak: 0.0,
         }
     }
@@ -166,26 +127,12 @@ impl TruePeak {
     #[inline]
     #[nonblocking]
     fn next(&mut self, x: f32) {
-        self.history[self.pos] = x;
-        self.history[self.pos + TAPS] = x;
-        self.pos = (self.pos + 1) % TAPS;
-        self.peak = self.peak.max(x.abs());
-        let recent = &self.history[self.pos..self.pos + TAPS];
-        for phase in &self.phases[..self.used] {
-            // Eight sums at a time, which the compiler turns into SIMD.
-            let mut sums = [0.0_f32; 8];
-            for (x, w) in recent.chunks_exact(8).zip(phase.chunks_exact(8)) {
-                for ((sum, x), w) in sums.iter_mut().zip(x).zip(w) {
-                    *sum += x * w;
-                }
-            }
-            self.peak = self.peak.max(sums.iter().sum::<f32>().abs());
-        }
+        self.peak = self.peak.max(x.abs()).max(self.between.next(x));
     }
 
     #[nonblocking]
     fn reset(&mut self) {
-        self.history = [0.0; 2 * TAPS];
+        self.between.reset();
         self.peak = 0.0;
     }
 }
@@ -403,7 +350,10 @@ mod tests {
     /// minutes of audio is slow without optimization.
     fn loudness_only(rate: SampleRate) -> LoudnessMeter {
         let mut meter = LoudnessMeter::new(rate);
-        meter.peaks.iter_mut().for_each(|p| p.used = 0);
+        meter
+            .peaks
+            .iter_mut()
+            .for_each(|p| p.between.at_samples_only());
         meter
     }
 

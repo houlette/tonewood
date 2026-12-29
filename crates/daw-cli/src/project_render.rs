@@ -5,7 +5,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use tonewood_dsp::{
-    BwfStreamWriter, LoudnessMeter, LoudnessReport, SampleRate, WavBitDepth, WavSpec,
+    BwfStreamWriter, LoudnessMeter, LoudnessReport, SampleRate, TruePeakLimiter, WavBitDepth,
+    WavSpec,
 };
 use tonewood_playback::{Player, PlayerConfig, Problem};
 use tonewood_project::inspect;
@@ -19,6 +20,10 @@ pub struct RenderOptions {
     pub depth: WavBitDepth,
     /// Render with silence for audio that cannot be played.
     pub allow_missing: bool,
+    /// Applied to the whole mix, before the limiter.
+    pub gain_db: f64,
+    /// The ceiling of a true-peak limiter; `None` leaves peaks alone.
+    pub limit_dbtp: Option<f64>,
 }
 
 /// Whether `folder`, or the closest of its parents that exists, is in `bundle`.
@@ -130,18 +135,42 @@ pub fn render_song(song: &Path, out: &Path, options: RenderOptions) -> Result<()
     aside.push(format!(".{}.part", std::process::id()));
     let aside = folder.join(aside);
     let text = |e: tonewood_dsp::WavError| format!("{}: {e}", out.display());
+    let mut limiter = options
+        .limit_dbtp
+        .map(|ceiling| TruePeakLimiter::new(rate, ceiling));
     let rendered = (|| {
         let mut wav = BwfStreamWriter::create(&aside, &spec).map_err(text)?;
         let mut interleaved = Vec::with_capacity(2 * BLOCK);
         let mut peak = 0.0_f32;
         let mut meter = LoudnessMeter::new(rate);
-        player.render(&mut audio, from, to, BLOCK, |left, right| {
+        let mut write = |left: &[f32], right: &[f32]| {
             interleaved.clear();
             interleaved.extend(left.iter().zip(right).flat_map(|(&l, &r)| [l, r]));
             peak = interleaved.iter().fold(peak, |p, x| p.max(x.abs()));
             meter.process(left, right);
             wav.write_interleaved(&interleaved).map_err(text)
-        })?;
+        };
+        let gain = 10.0_f64.powf(options.gain_db / 20.0);
+        // What the limiter gives out before the song's first frame is dropped,
+        // and as much silence sent after its last, so nothing moves.
+        let late = limiter.as_ref().map_or(0, TruePeakLimiter::latency_frames);
+        let mut early = late;
+        let (mut l, mut r) = (Vec::with_capacity(BLOCK), Vec::with_capacity(BLOCK));
+        let mut master = |left: &[f32], right: &[f32]| {
+            for (to, from) in [(&mut l, left), (&mut r, right)] {
+                to.clear();
+                to.extend(from.iter().map(|&x| (f64::from(x) * gain) as f32));
+            }
+            if let Some(limiter) = &mut limiter {
+                limiter.process(&mut l, &mut r);
+            }
+            let skip = early.min(l.len());
+            early -= skip;
+            write(&l[skip..], &r[skip..])
+        };
+        player.render(&mut audio, from, to, BLOCK, &mut master)?;
+        let silence = vec![0.0; late];
+        master(&silence, &silence)?;
         wav.finalize().map_err(text)?;
         let problems = player.problems();
         if !options.allow_missing && !problems.is_empty() {
@@ -167,6 +196,13 @@ pub fn render_song(song: &Path, out: &Path, options: RenderOptions) -> Result<()
     if peak > 0.0 {
         println!("  peak {:.2} dBFS", 20.0 * f64::from(peak).log10());
         println!("  {}", loudness(&measured));
+        if let Some(limiter) = &mut limiter {
+            println!(
+                "  limited to {:.2} dBTP, by {:.1} dB at most",
+                limiter.ceiling_dbtp(),
+                limiter.take_reduction_db().abs()
+            );
+        }
     } else {
         println!("  the render is silent");
     }

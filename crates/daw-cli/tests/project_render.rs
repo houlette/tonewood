@@ -132,6 +132,38 @@ fn a_pickup_is_announced_and_a_hot_mix_warned_about() {
 }
 
 #[test]
+fn a_limited_render_stays_under_the_ceiling_and_in_place() {
+    let dir = Temp::new("limit");
+    let bundle = song(&dir.0);
+    let read = |name: &str, flags: &[&str]| {
+        let out = dir.0.join(name);
+        let (output, said) = render(&bundle, &out, flags);
+        assert!(output.status.success(), "{said}");
+        (read_bwf_wav(&out).unwrap().channels, said)
+    };
+    let (plain, _) = read("plain.wav", &["--gain-db", "-6"]);
+    let (left_alone, said) = read("alone.wav", &["--gain-db", "-6", "--limit", "-1"]);
+    assert!(said.contains("by 0.0 dB at most"), "{said}");
+    assert!(left_alone == plain, "a quiet mix was changed or moved");
+
+    let (hot, said) = read("hot.wav", &["--gain-db", "6", "--limit", "-1"]);
+    assert!(said.contains("limited to -1.00 dBTP, by 1"), "{said}");
+    assert!(!said.contains("warning"), "{said}");
+    assert_eq!(hot[0].len(), plain[0].len());
+    let ceiling = 10.0_f32.powf(-1.0 / 20.0);
+    assert!(hot[0].iter().all(|x| x.abs() <= ceiling));
+    // The clips end where they did.
+    assert!(hot[0][47_999] > 0.5 && hot[0][48_000] == 0.0);
+
+    let out = dir.0.join("refused.wav");
+    for flags in [["--limit", "1"], ["--limit", "NaN"], ["--gain-db", "inf"]] {
+        let (output, said) = render(&bundle, &out, &flags);
+        assert!(!output.status.success() && said.contains("from"), "{said}");
+    }
+    assert!(!out.exists());
+}
+
+#[test]
 fn missing_audio_is_refused_unless_allowed() {
     let dir = Temp::new("missing");
     let bundle = song(&dir.0);
