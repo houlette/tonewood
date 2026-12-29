@@ -6,6 +6,7 @@ pub mod buffer;
 pub mod click;
 pub mod cue;
 pub mod delay;
+pub mod eq;
 pub mod limiter;
 pub mod loudness;
 pub mod map_click;
@@ -27,6 +28,9 @@ pub use click::{
 };
 pub use cue::tilt_gains;
 pub use delay::DelayLine;
+pub use eq::{
+    Band, BandKind, Dynamics, Note, ParametricEq, Placement, EQ_GAIN_DB, EQ_HZ, EQ_Q, MAX_EQ_BANDS,
+};
 pub use limiter::{TruePeakLimiter, MAX_CEILING_DBTP, MIN_CEILING_DBTP};
 pub use loudness::{LoudnessMeter, LoudnessReport};
 pub use map_click::MapClick;
