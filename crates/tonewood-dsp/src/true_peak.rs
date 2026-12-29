@@ -12,7 +12,7 @@ const MAX_PHASES: usize = 7;
 const KAISER_BETA: f64 = 5.0;
 
 /// Modified Bessel function of the first kind, order zero.
-fn bessel_i0(x: f64) -> f64 {
+pub(crate) fn bessel_i0(x: f64) -> f64 {
     let mut term = 1.0;
     let mut sum = 1.0;
     let mut k = 1.0;
