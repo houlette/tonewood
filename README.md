@@ -71,6 +71,7 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # compressor curves, null, release and automation, saturation harmonics, null,
 # wrong notes and automation, cabinet null, timing, sample rates, files and
 # automation, amp tone, overdrive, wrong notes and automation,
+# de-esser curve, null, level and automation,
 # loudness and true-peak limiter)
 cargo run -p daw-cli -- verify
 
@@ -298,6 +299,18 @@ cargo run -p daw-cli -- amp --input guitar-di.wav --output test-renders/guitar-c
 ```
 
 These are simple stages voiced for a purpose, not models of particular amps: there is no sagging power supply, hum or noise, and no reverb or tremolo. High gain also brings up the noise of the recording. At full gain, wrong notes from tones up to 4.7 kHz at -12 dBFS stay at least 88 dB below them. An amp takes 2 to 3% of one core at 48 kHz on a Linux VM. It has no blend of its own yet. The voicing was set by judgment, **nobody has listened to it**, and it has not been tried with a real guitar or bass. **No song uses it yet**, as with the other effects.
+
+### The de-esser (P4.3, headless)
+
+`DeEsser` in `tonewood-dsp` turns down the highs of a voice while an "s" or "sh" sounds, and leaves everything below them alone. It compares the highs with the whole voice instead of a fixed level, so quiet and loud singing are treated alike. It adds no latency, keeps the stereo image in place, and is bit for bit out of the way in between. `listen` plays only what is being taken out, to find the right frequency.
+
+```bash
+# Soften the "s" of a vocal, by 6 dB at most; add --listen to hear what goes
+cargo run -p daw-cli -- de-ess --input vocal.wav --output test-renders/vocal-soft.wav \
+  --hz 5500 --threshold -8 --most 6
+```
+
+It has only met synthetic sounds so far: no real vocal, and nobody has judged it by ear. **No song uses it yet**, as with the EQ and the compressor.
 
 ### Loudness, true peak and the limiter (P6.2, headless)
 

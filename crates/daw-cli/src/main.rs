@@ -9,6 +9,8 @@ mod cabinet_checks;
 mod cabinet_cmd;
 mod compress_checks;
 mod compress_cmd;
+mod de_ess_checks;
+mod de_ess_cmd;
 mod eq_checks;
 mod eq_cmd;
 mod graph_checks;
@@ -392,6 +394,7 @@ fn run_verify(json: bool) -> bool {
     // 48-51. P4.3 saturation: harmonics, null and blend, wrong notes, automation
     // 52-56. P4.3 cabinet: null, timing, sample rates, files, automation
     // 57-60. P4.3 amp: curves, off and overdrive, wrong notes, automation
+    // 61-64. P4.3 de-esser: curve, null, what it touches, automation
     // Last: P6.2 loudness and true-peak calibration, true-peak limiter
     for c in graph_checks::run_graph_checks()
         .into_iter()
@@ -407,6 +410,7 @@ fn run_verify(json: bool) -> bool {
         .chain(saturate_checks::run_saturate_checks())
         .chain(cabinet_checks::run_cabinet_checks())
         .chain(amp_checks::run_amp_checks())
+        .chain(de_ess_checks::run_de_ess_checks())
         .chain(loudness_checks::run_loudness_checks())
     {
         results.push(GateResult {
@@ -1021,6 +1025,13 @@ fn main() -> ExitCode {
             }
         },
         "amp" => match amp_cmd::run_amp_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        "de-ess" => match de_ess_cmd::run_de_ess_cmd(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");
