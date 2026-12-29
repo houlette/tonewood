@@ -9,11 +9,11 @@ use crate::graph_checks::GraphCheck;
 use crate::project_checks::{ensure, run, Outcome};
 use crate::saturate_cmd::saturated;
 
-fn db(level: f64) -> f64 {
+pub(crate) fn db(level: f64) -> f64 {
     20.0 * level.max(1.0e-12).log10()
 }
 
-fn tone(rate: SampleRate, hz: f64, height: f64, frames: usize) -> Vec<f32> {
+pub(crate) fn tone(rate: SampleRate, hz: f64, height: f64, frames: usize) -> Vec<f32> {
     (0..frames)
         .map(|i| (height * (TAU * hz * i as f64 / rate.as_f64()).sin()) as f32)
         .collect()
@@ -34,7 +34,7 @@ fn steady(rate: SampleRate, settings: Saturation, hz: f64, height: f64) -> Vec<f
 }
 
 /// How high the part at `hz` is.
-fn height(x: &[f32], hz: f64, rate: SampleRate) -> f64 {
+pub(crate) fn height(x: &[f32], hz: f64, rate: SampleRate) -> f64 {
     let mut sums = [0.0; 2];
     for (i, &x) in x.iter().enumerate() {
         let (sin, cos) = (TAU * hz * i as f64 / rate.as_f64()).sin_cos();

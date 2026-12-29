@@ -22,7 +22,7 @@ use std::f64::consts::{PI, TAU};
 use rtsan_standalone::nonblocking;
 
 use crate::compressor::{keep, within};
-use crate::true_peak::bessel_i0;
+use crate::oversample::{settled, tanh, Points, Weights, LATENCY, LOUDEST, MAX_POINTS, TAPS};
 use crate::SampleRate;
 
 /// Settings outside these are moved to the nearest one inside.
@@ -32,12 +32,6 @@ pub const SAT_OUTPUT_DB: [f64; 2] = [-24.0, 24.0];
 
 /// Time constant of each of the two halves of a value's glide, as in the EQ.
 const GLIDE_SECS: f64 = 0.003;
-/// Frames that each point between two is made from, and the other way round.
-const TAPS: usize = 32;
-const MAX_POINTS: usize = 8;
-/// Kaiser window: what would come back as wrong notes is down by 80 dB.
-const KAISER_BETA: f64 = 8.0;
-const LATENCY: usize = TAPS - 1;
 /// A character that starts up is heard once its filters are full and settled.
 const WARM_UP: usize = 2 * TAPS + 32;
 /// Tape gets its highs louder, up to 3 times (9.5 dB) from the first corner to
@@ -47,10 +41,6 @@ const TAPE_HZ: [f64; 2] = [3180.0, 9540.0];
 const TUBE_BIAS: f64 = 0.2;
 /// Below this, the constant offset that a lopsided curve makes is taken out.
 const OFFSET_HZ: f64 = 5.0;
-/// Louder samples than this, +120 dBFS, are bent as if they were this loud.
-const LOUDEST: f32 = 1.0e6;
-/// Quieter than this, -400 dBFS, is silence: dying away must not become slow.
-const SILENCE: f64 = 1.0e-20;
 const NEPERS_PER_DB: f64 = std::f64::consts::LN_10 / 20.0;
 
 /// What kind of harmonics a [`Saturator`] adds.
@@ -152,76 +142,6 @@ impl Values {
     }
 }
 
-/// A value for each point after a frame. At 4 points per frame, only the first
-/// 4 are used.
-type Points = [f32; MAX_POINTS];
-
-/// The weights of the filters up to the high rate and back down.
-#[derive(Debug, Clone)]
-struct Weights {
-    /// Points per frame.
-    points: usize,
-    /// What each of the frames around a point, oldest first, adds to it. The
-    /// first point is a frame itself.
-    up: [Points; TAPS],
-    /// What the points of each of the frames around one, oldest first, add to
-    /// it.
-    down: [Points; TAPS],
-}
-
-impl Weights {
-    fn new(rate: SampleRate) -> Self {
-        let points = if rate.as_hz() > 48_000 { 4 } else { 8 };
-        let half = TAPS as f64 / 2.0;
-        // By the distance in frames.
-        let weight = |d: f64| {
-            let window = bessel_i0(KAISER_BETA * (1.0 - (d / half).powi(2)).max(0.0).sqrt());
-            let sinc = if d == 0.0 {
-                1.0
-            } else {
-                (PI * d).sin() / (PI * d)
-            };
-            window * sinc
-        };
-        let mut up = [[0.0; MAX_POINTS]; TAPS];
-        let mut down = [[0.0; MAX_POINTS]; TAPS];
-        for p in 0..points {
-            let after = p as f64 / points as f64;
-            let row: [f64; TAPS] = std::array::from_fn(|i| weight(i as f64 - (half - 1.0) - after));
-            let sum: f64 = row.iter().sum();
-            for i in 0..TAPS {
-                up[i][p] = (row[i] / sum) as f32;
-                down[i][p] = weight(i as f64 - half + after);
-            }
-        }
-        let sum: f64 = down.as_flattened().iter().sum();
-        let down = down.map(|row| row.map(|w| (w / sum) as f32));
-        Self { points, up, down }
-    }
-}
-
-/// The hyperbolic tangent to within 1e-10, without calls or branches, so that
-/// the compiler can turn it into SIMD. The same on every
-/// machine, too.
-#[inline]
-#[nonblocking]
-fn tanh<const N: usize>(v: [f64; N]) -> [f64; N] {
-    /// Adding this leaves a whole number in the lowest bits.
-    const ROUND: f64 = 6_755_399_441_055_744.0;
-    v.map(|v| {
-        // By way of e^2v, which is 2^n e^r.
-        let x = 2.0 * v.clamp(-20.0, 20.0);
-        let n = x * std::f64::consts::LOG2_E + ROUND;
-        let r = x - (n - ROUND) * std::f64::consts::LN_2;
-        let power = f64::from_bits((n.to_bits() << 52).wrapping_add(1.0_f64.to_bits()));
-        let mut series = 1.0;
-        for k in [9.0, 8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0] {
-            series = 1.0 + series * r * (1.0 / k);
-        }
-        1.0 - 2.0 / (power * series + 1.0)
-    })
-}
-
 /// A first-order shelf and its exact inverse.
 #[derive(Debug, Clone, Copy)]
 struct Tilt {
@@ -254,16 +174,6 @@ impl Tilt {
         let y = settled((x + self.a * last[0] - self.b[1] * last[1]) / self.b[0]);
         *last = [x, y];
         y
-    }
-}
-
-#[inline]
-#[nonblocking]
-fn settled(x: f64) -> f64 {
-    if x.abs() < SILENCE {
-        0.0
-    } else {
-        x
     }
 }
 
@@ -328,12 +238,7 @@ impl Side {
         self.before[at] = x;
         self.before[at + TAPS] = x;
         let recent = at + 1..at + 1 + TAPS;
-        let mut points = [0.0_f32; N];
-        for (x, up) in self.before[recent.clone()].iter().zip(&fixed.weights.up) {
-            for (point, w) in points.iter_mut().zip(up) {
-                *point += x * w;
-            }
-        }
+        let points = fixed.weights.up::<N>(&self.before[recent.clone()]);
 
         let v = points.map(|x| f64::from(x) * drive);
         let t = tanh(v);
@@ -356,13 +261,7 @@ impl Side {
 
         self.after[at] = change;
         self.after[at + TAPS] = change;
-        let mut sums = [0.0_f32; N];
-        for (after, down) in self.after[recent].iter().zip(&fixed.weights.down) {
-            for ((sum, x), w) in sums.iter_mut().zip(after).zip(down) {
-                *sum += x * w;
-            }
-        }
-        let sum: f32 = sums.iter().sum();
+        let sum = fixed.weights.down::<N>(&self.after[recent]);
         match character {
             Warmth::Tape => fixed.tilt.lower(&mut self.lowered, f64::from(sum)),
             Warmth::Tube => {
@@ -539,22 +438,5 @@ impl Saturator {
         self.sides = [[Side::EMPTY; 2]; 2];
         self.dry = [[0.0; TAPS]; 2];
         self.at = 0;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tanh_is_close_enough() {
-        for i in -60_000..=60_000 {
-            let v = f64::from(i) * 0.0005;
-            let off = (tanh([v; 4])[2] - v.tanh()).abs();
-            assert!(off < 1.0e-10, "{v}: {off}");
-        }
-        for v in [f64::MAX, f64::INFINITY, 1.0e9] {
-            assert_eq!(tanh([v, -v, 0.0, -0.0]), [1.0, -1.0, 0.0, 0.0]);
-        }
     }
 }
