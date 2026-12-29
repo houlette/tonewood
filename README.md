@@ -78,6 +78,7 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # convolution reverb null, timing, files and automation,
 # delay timing, null, ducking and automation,
 # tremolo beat and depth, phaser notches, modulation null and automation,
+# tuner notes, strobe and silence,
 # loudness and true-peak limiter)
 cargo run -p daw-cli -- verify
 
@@ -414,6 +415,19 @@ cargo run -p daw-cli -- modulate --kind tremolo --input guitar.wav \
 ```
 
 The command takes the start of the file as a beat, has one tempo for the whole file and does not read a song's tempo map. The slowest note is a dotted half; anything slower has to be set in Hz. The chorus's second voice loses some of the highest treble. Nobody has judged the defaults by ear. **No song uses it yet**, as with the EQ and the compressor.
+
+### The strobe tuner (P4.3, headless)
+
+`Tuner` in `tonewood-dsp` listens to one string or voice and gives the nearest note from B0 to G6, how many cents off it is, and where a strobe stands: still in tune, turning forwards if the string is sharp and backwards if it is flat. It updates 40 times a second and shows a new note about 125 ms after it starts. A4 can be set from 400 to 480 Hz.
+
+On steady test tones it is within 0.1 cents, or 0.2 on the lowest bass notes if their fundamental is very weak, and within 1 cent with noise 30 dB below the note. The fundamental may be weak up to C#5; a higher note without a clear one can show as nothing or as its octave. It tunes the fundamental, not the partials, which are a little sharp on a real string. Silence and noise show no note. It is for one string at a time: two notes that ring together, such as a fifth or a third, can read as one lower note. It allocates nothing after it is made.
+
+```bash
+# Each note in a recording, and how far off it is
+cargo run -p daw-cli -- tune --input open-strings.wav --a4 440
+```
+
+It has only heard synthetic tones, never a real instrument. It knows equal temperament and no particular tunings: for Open G, look for D G D G B D. **Nothing shows it or feeds it live audio yet**; an analysis is too much work for one small block on the audio thread, so that needs a tap like the spectrum's.
 
 ### Loudness, true peak and the limiter (P6.2, headless)
 

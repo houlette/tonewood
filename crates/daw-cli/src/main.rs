@@ -40,6 +40,8 @@ mod stream_checks;
 mod tempo_checks;
 mod transient_checks;
 mod transient_cmd;
+mod tune_checks;
+mod tune_cmd;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -413,6 +415,7 @@ fn run_verify(json: bool) -> bool {
     // 77-80. P4.3 convolution reverb: null, timing, files, automation
     // 81-84. P4.3 channel delay: timing, null, ducking, automation
     // 85-89. P4.3 chorus, phaser, tremolo: beat, depth, notches, null, automation
+    // 90-92. P4.3 tuner: notes, strobe, silence and block size
     // Last: P6.2 loudness and true-peak calibration, true-peak limiter
     for c in graph_checks::run_graph_checks()
         .into_iter()
@@ -435,6 +438,7 @@ fn run_verify(json: bool) -> bool {
         .chain(convolve_checks::run_convolve_checks())
         .chain(delay_checks::run_delay_checks())
         .chain(modulate_checks::run_modulate_checks())
+        .chain(tune_checks::run_tune_checks())
         .chain(loudness_checks::run_loudness_checks())
     {
         results.push(GateResult {
@@ -631,6 +635,7 @@ fn print_usage() {
                       [--rate <HZ> | --note 1/8 --bpm 120] [--depth 0.5] [--width <0-1>]\n\
                       [--feedback 0.3 (phaser)] [--shape 0 (tremolo)] [--blend <0-1>]\n\
                       [--bit-depth 32f|24]\n\
+           daw-cli tune --input <PATH> [--a4 440]\n\
            daw-cli project new <NAME.songproj> [--title <TITLE>]\n\
            daw-cli project info|check <NAME.songproj>\n\
            daw-cli project click <NAME.songproj> --out <PATH> [--sample-rate 48000] [--cues]\n\
@@ -1097,6 +1102,13 @@ fn main() -> ExitCode {
             }
         },
         "modulate" => match modulate_cmd::run_modulate_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        "tune" => match tune_cmd::run_tune_cmd(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");
