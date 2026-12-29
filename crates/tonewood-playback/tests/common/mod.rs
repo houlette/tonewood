@@ -8,10 +8,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use tonewood_dsp::{
-    read_bwf_wav, write_bwf_wav, OnePoleSmoother, SampleRate, WavBitDepth, WavSpec,
+    read_bwf_wav, write_bwf_wav, ClearBand, OnePoleSmoother, SampleRate, WavBitDepth, WavSpec,
 };
 use tonewood_playback::{Player, PlayerAudio, PlayerConfig};
-use tonewood_project::model::{Clip, Document, Extra, Lane, Section, Take};
+use tonewood_project::model::{Clip, Document, Extra, Lane, MakeRoom, Section, Take};
 use tonewood_project::{Id, Position, Song, Timeline, PPQ};
 
 /// Frames per tick at 48 kHz and the default 120 BPM.
@@ -101,6 +101,16 @@ impl Rig {
     }
 
     /// Adds a section to the active arrangement.
+    /// Has the part at `index` step back for part or lane `key`.
+    pub fn make_room(&mut self, index: usize, key: Id, band: ClearBand, amount: i32) {
+        self.song.parts[index].make_room.push(MakeRoom {
+            key,
+            band: band.name().into(),
+            amount,
+            extra: Default::default(),
+        });
+    }
+
     pub fn section(&mut self, length_ticks: i64) -> Id {
         let id = self.id();
         self.song.sections.push(Section {

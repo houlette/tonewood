@@ -309,6 +309,50 @@ fn daw_cli_monitor_renders_latched_mains_and_cue() {
     assert!(c.channels[0][closed..].iter().any(|&s| s != 0.0));
 }
 
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn hardware_commands_fail_clearly_off_macos() {
+    let bin = env!("CARGO_BIN_EXE_daw-cli");
+    for args in [
+        &["devices"][..],
+        &["io-label"],
+        &["tone", "--output", "1"],
+        &["latency", "--output", "1", "--input", "1"],
+        &["latch-test", "--input", "1"],
+        &["record", "--input", "1", "--output-file", "take.wav"],
+        &["midi-monitor", "--secs", "1"],
+    ] {
+        let output = Command::new(bin).args(args).output().expect("daw-cli");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{args:?}");
+        assert!(stderr.contains("needs macOS"), "{args:?}: {stderr}");
+        // Nothing was offered to be played.
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("Continue?"));
+    }
+}
+
+/// Runs on machines with no audio or MIDI devices too.
+#[cfg(target_os = "macos")]
+#[test]
+fn devices_lists_without_hardware() {
+    let bin = env!("CARGO_BIN_EXE_daw-cli");
+    let output = Command::new(bin).arg("devices").output().expect("daw-cli");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Audio devices:"));
+}
+
+#[test]
+fn test_signals_above_minus_20_dbfs_are_rejected_before_anything_opens() {
+    let bin = env!("CARGO_BIN_EXE_daw-cli");
+    let output = Command::new(bin)
+        .args(["tone", "--output", "1", "--level", "-6"])
+        .output()
+        .expect("daw-cli");
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("-20 dBFS"));
+}
+
 #[test]
 fn daw_cli_project_new_info_check() {
     let bin = env!("CARGO_BIN_EXE_daw-cli");

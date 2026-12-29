@@ -10,7 +10,9 @@
 //! offset, clip gain and fades, sums overlaps, and writes finished stereo
 //! into one lock-free ring per source, so the number of open files does not
 //! grow with the number of clips. The audio thread copies from the rings and
-//! mixes: sources -> Band Part -> master.
+//! mixes: sources -> Band Part -> master, with each part also feeding the one
+//! studio room as far as its distance says. A part that makes room for another
+//! is carved before its fader.
 //!
 //! Rings are addressed by timeline frame. A late disk therefore costs
 //! silence, never a shift, and a locate starts a new generation so nothing
@@ -21,15 +23,19 @@
 //! stop and locate are left out of a render.
 
 mod audio;
+mod carve;
 mod disk;
 mod mix;
 mod plan;
 mod player;
 mod ring;
+mod room;
 mod schedule;
 
 pub use audio::PlayerAudio;
-pub use mix::{blend_gain, fade_gain, gain_from_centi_db, level_gain, pan_gains, FADE_MS};
+pub use mix::{
+    blend_gain, distance_gains, fade_gain, gain_from_centi_db, level_gain, pan_gains, FADE_MS,
+};
 pub use player::{Player, PlayerConfig};
 pub use schedule::{PlaybackError, Problem, ProblemKind};
 

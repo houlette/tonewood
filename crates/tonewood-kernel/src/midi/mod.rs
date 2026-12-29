@@ -2,15 +2,19 @@
 //! Universal MIDI Packet parsing, and lock-free per-port queues merged into
 //! sample-accurate per-block events.
 //!
-//! The CoreMIDI binding that feeds these is not part of this module.
+//! The CoreMIDI binding that feeds these lives in `tonewood-macos`; its
+//! platform-independent parts (port identity, packet walking, host time) are
+//! here.
 
 mod parse;
+mod ports;
 mod queue;
 
 pub use parse::{decode_ump_word, MidiStreamParser, UmpDecoder};
+pub use ports::{for_each_event_packet, HostClock, PortAction, PortRegistry, SourceId, SourceInfo};
 pub use queue::{
-    midi_input, BlockMidiEvent, ClockAnchor, MidiMerger, MidiPortInput, DEFAULT_BLOCK_EVENTS,
-    MAX_MIDI_PORTS,
+    midi_input, BlockMidiEvent, ClockAnchor, MidiMerger, MidiPortInput, PortResetHandle,
+    DEFAULT_BLOCK_EVENTS, MAX_MIDI_PORTS,
 };
 
 /// Index of an input port, in the order given to [`midi_input`].

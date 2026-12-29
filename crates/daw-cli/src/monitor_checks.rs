@@ -12,7 +12,7 @@ use tonewood_dsp::{
 use tonewood_kernel::{
     build_monitor, capture_channel, midi_input, CaptureConfig, CaptureStatus, ClockAnchor,
     InputKind, LatchReason, MidiMessage, MonitorBlock, MonitorConfig, MonitorController,
-    MonitorEngine, MonitorSettings, MonitoringMode, OutputRole, PortId,
+    MonitorEngine, MonitorSettings, MonitoringMode, OutputRole, PortId, HEADPHONE_CEILING,
 };
 
 use crate::graph_checks::GraphCheck;
@@ -334,10 +334,49 @@ fn midi_timing() -> Result<String, String> {
     Ok("2 ports (bytes + UMP), 8 events, sample-exact offsets in time order".into())
 }
 
+/// The cue mix is bit-identical below the headphone ceiling and held at it
+/// above, on both sides alike.
+fn headphone_limiter() -> Result<String, String> {
+    let rate = SampleRate::Hz48000;
+    let total = 48_000;
+    let silent_mic = vec![0.0_f32; total];
+    let render = |level: f64| -> Result<(Vec<f32>, Vec<Vec<f32>>), String> {
+        let playback = sine(rate, 997.0, level, total);
+        let (mut engine, mut ctl) = monitor(rate);
+        ctl.configure(settings(true)).map_err(|e| e.to_string())?;
+        let out = run(&mut engine, &silent_mic, &playback, &[], BLOCK, |_, _| {
+            Ok(())
+        })?;
+        Ok((playback, out))
+    };
+    let (quiet, out) = render(0.8)?;
+    ensure(
+        out[2] == quiet && out[3] == quiet,
+        "cue changed below the ceiling",
+    )?;
+    let (loud, out) = render(4.0)?;
+    let peak = out[2]
+        .iter()
+        .chain(&out[3])
+        .fold(0.0_f32, |m, s| m.max(s.abs()));
+    ensure(
+        peak <= HEADPHONE_CEILING && peak > HEADPHONE_CEILING * 0.999,
+        format!("cue peak {peak} with a +12 dB input"),
+    )?;
+    ensure(out[2] == out[3], "sides limited differently")?;
+    // Zero latency: the loud render's first sample is already limited in place.
+    ensure(
+        out[2][0] == loud[0].clamp(-HEADPHONE_CEILING, HEADPHONE_CEILING),
+        "limiter delays the signal",
+    )?;
+    Ok("bit-identical at -1.9 dBFS; +12 dBFS held at -1 dBFS, no latency, linked".into())
+}
+
 pub fn run_monitor_checks() -> Vec<GraphCheck> {
     vec![
         check_latch(),
         check("headphone_cue_tilt", cue_tilt()),
+        check("headphone_limiter", headphone_limiter()),
         check("comfort_reverb_not_printed", reverb_not_printed()),
         check("hardware_direct_monitoring", hardware_direct()),
         check("midi_timing_merge", midi_timing()),
