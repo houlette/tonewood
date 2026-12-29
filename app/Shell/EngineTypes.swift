@@ -1,0 +1,200 @@
+import Tonewood
+
+/// Where the transport was at a moment, to work out where it is at another.
+public struct Transport: Equatable {
+    public var playing = false
+    public var frame: UInt64 = 0
+    /// When `frame` was, on `Engine.hostTime`'s clock.
+    public var hostTime: UInt64 = 0
+    public var sampleRate: Double = 48_000
+
+    public init(playing: Bool = false, frame: UInt64 = 0, hostTime: UInt64 = 0, sampleRate: Double = 48_000) {
+        self.playing = playing
+        self.frame = frame
+        self.hostTime = hostTime
+        self.sampleRate = sampleRate
+    }
+
+    /// Follows the clock while playing, for at most half a second past the
+    /// last block, so that a device that stops does not leave the playhead
+    /// running.
+    public func frame(at time: UInt64) -> Double {
+        guard playing else { return Double(frame) }
+        let since = time >= hostTime ? Double(time - hostTime) : -Double(hostTime - time)
+        return max(0, Double(frame) + min(since / 1e9, 0.5) * sampleRate)
+    }
+}
+
+/// Why the audio device stopped by itself.
+public enum Fault: Equatable {
+    case unplugged, slept, changed, stopped
+}
+
+/// The part of the engine's status the app uses.
+public struct EngineStatus: Equatable {
+    public enum State: Equatable {
+        case closed, opening, open, closing, faulted(Fault), failed
+    }
+
+    public var state = State.closed
+    public var transport = Transport()
+    /// Every output that is not headphones is silent.
+    public var speakersMuted = false
+    public var simulated = false
+    /// A channel was relabelled, which only counts once the device is reopened.
+    public var needsReopen = false
+    public var overloads: UInt32 = 0
+    /// Changes when the lists of devices or labels do.
+    public var listGeneration: UInt64 = 0
+    /// Peak of each input since the last status, 1 being full scale.
+    public var inputPeaks: [Float] = []
+
+    public init() {}
+
+    init(_ raw: TonewoodStatus) {
+        state = State(raw)
+        transport = Transport(
+            playing: raw.playing != 0,
+            frame: raw.transport_frame,
+            hostTime: raw.transport_host_ns,
+            sampleRate: raw.sample_rate_hz == 0 ? 48_000 : Double(raw.sample_rate_hz))
+        speakersMuted = raw.fully_muted != 0
+        simulated = raw.simulated != 0
+        needsReopen = raw.aliases_pending != 0
+        overloads = raw.overloads
+        listGeneration = raw.snapshot_generation
+        inputPeaks = withUnsafeBytes(of: raw.input_peak) {
+            Array($0.bindMemory(to: Float.self).prefix(Int(raw.input_channels)))
+        }
+    }
+}
+
+extension EngineStatus.State {
+    init(_ raw: TonewoodStatus) {
+        switch Int32(raw.state) {
+        case TONEWOOD_STATE_CLOSED: self = .closed
+        case TONEWOOD_STATE_OPENING: self = .opening
+        case TONEWOOD_STATE_OPEN: self = .open
+        case TONEWOOD_STATE_CLOSING: self = .closing
+        case TONEWOOD_STATE_FAULTED: self = .faulted(Fault(raw.fault))
+        default: self = .failed
+        }
+    }
+}
+
+extension Fault {
+    init(_ raw: UInt32) {
+        switch Int32(raw) {
+        case TONEWOOD_FAULT_DEVICE_REMOVED: self = .unplugged
+        case TONEWOOD_FAULT_SLEPT: self = .slept
+        case TONEWOOD_FAULT_SAMPLE_RATE_CHANGED, TONEWOOD_FAULT_BUFFER_SIZE_CHANGED,
+            TONEWOOD_FAULT_STREAM_CONFIG_CHANGED, TONEWOOD_FAULT_FORMAT_CHANGED:
+            self = .changed
+        default: self = .stopped
+        }
+    }
+}
+
+public struct AudioDevice: Equatable, Identifiable {
+    public var uid: String
+    public var name: String
+    public var inputs: Int
+    public var outputs: Int
+    public var isSimulated: Bool
+    var rates: UInt32
+    var rate: UInt32
+    var buffers: ClosedRange<UInt32>
+
+    public var id: String { uid }
+
+    init(_ raw: TonewoodDevice) {
+        uid = string(raw.uid)
+        name = string(raw.name)
+        inputs = Int(raw.input_channels)
+        outputs = Int(raw.output_channels)
+        isSimulated = raw.simulated != 0
+        rates = raw.sample_rates
+        rate = raw.sample_rate_hz
+        buffers = raw.min_buffer_frames...max(raw.min_buffer_frames, raw.max_buffer_frames)
+    }
+
+    /// The engine needs inputs and outputs in one device.
+    public var isUsable: Bool { inputs > 0 && outputs > 0 && rates != 0 }
+
+    /// The rate it runs at now if the engine can use it, else 48 kHz or the
+    /// closest there is.
+    var preferredRate: UInt32 {
+        let known: [(UInt32, Int32)] = [
+            (48_000, TONEWOOD_RATE_48000), (44_100, TONEWOOD_RATE_44100),
+            (96_000, TONEWOOD_RATE_96000), (88_200, TONEWOOD_RATE_88200),
+        ]
+        let supported = known.filter { rates & UInt32($0.1) != 0 }.map(\.0)
+        return supported.contains(rate) ? rate : supported.first ?? 48_000
+    }
+
+    var preferredBuffer: UInt32 { min(max(128, buffers.lowerBound), buffers.upperBound) }
+}
+
+/// What is plugged into an input. Anything not known is treated like a mic.
+public enum InputKind: UInt32, CaseIterable {
+    case mic, instrument, line, digital, unknown
+
+    public var title: String {
+        switch self {
+        case .mic: "Microphone"
+        case .instrument: "Guitar or bass"
+        case .line: "Keyboard or other line"
+        case .digital: "Digital"
+        case .unknown: "Not set"
+        }
+    }
+}
+
+/// What an output feeds. Only headphones stay on while a mic is live.
+public enum OutputRole: UInt32, CaseIterable {
+    case speakers, headphones, other, unknown
+
+    public var title: String {
+        switch self {
+        case .speakers: "Speakers"
+        case .headphones: "Headphones"
+        case .other: "Something else"
+        case .unknown: "Not set"
+        }
+    }
+}
+
+public enum ChannelUse: Equatable {
+    case input(InputKind)
+    case output(OutputRole)
+}
+
+/// The user's name for one channel (counted from 0) of a device, and its use.
+public struct ChannelLabel: Equatable {
+    public var deviceUID: String
+    public var channel: Int
+    public var name: String
+    public var use: ChannelUse
+
+    public init(deviceUID: String, channel: Int, name: String, use: ChannelUse) {
+        self.deviceUID = deviceUID
+        self.channel = channel
+        self.name = name
+        self.use = use
+    }
+
+    init?(_ raw: TonewoodAlias) {
+        deviceUID = string(raw.device_uid)
+        channel = Int(raw.channel)
+        name = string(raw.name)
+        if raw.direction == UInt32(TONEWOOD_ALIAS_INPUT) {
+            use = .input(InputKind(rawValue: raw.kind_or_role) ?? .unknown)
+        } else {
+            use = .output(OutputRole(rawValue: raw.kind_or_role) ?? .unknown)
+        }
+    }
+
+    var isInput: Bool {
+        if case .input = use { true } else { false }
+    }
+}

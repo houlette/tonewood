@@ -14,7 +14,7 @@
 //!   wider than a sixth of an octave: tones still read right there, but noise
 //!   reads higher, by 7 dB at 40 Hz.
 
-mod fft;
+pub(crate) mod fft;
 
 use std::f64::consts::TAU;
 

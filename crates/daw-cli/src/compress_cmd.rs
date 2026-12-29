@@ -88,7 +88,7 @@ fn parse(args: Vec<String>) -> Result<Args, String> {
     })
 }
 
-fn loudness([left, right]: &[Vec<f32>; 2], rate: SampleRate) -> f64 {
+pub(crate) fn loudness([left, right]: &[Vec<f32>; 2], rate: SampleRate) -> f64 {
     let mut meter = LoudnessMeter::new(rate);
     meter.process(left, right);
     meter.finish().integrated

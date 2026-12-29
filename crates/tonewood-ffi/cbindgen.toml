@@ -1,0 +1,28 @@
+language = "C"
+include_guard = "TONEWOOD_H"
+cpp_compat = true
+documentation_style = "c99"
+usize_is_size_t = true
+sys_includes = ["stdint.h"]
+# cbindgen does not export string constants.
+after_includes = '''
+
+// UID of the simulated device. It records nothing real.
+#define TONEWOOD_SIMULATED_UID "tonewood-simulated"'''
+no_includes = true
+header = """
+/*
+ * The C ABI of the Tonewood engine. See crates/tonewood-ffi/src/lib.rs for the
+ * threading rules.
+ *
+ * Generated: do not edit. Regenerate with
+ *   TONEWOOD_WRITE_HEADER=1 cargo test -p tonewood-ffi --test c_abi
+ */
+"""
+
+[export]
+# Every constant, used by a signature or not.
+item_types = ["constants", "structs", "functions", "opaque"]
+
+[macro_expansion]
+bitflags = false

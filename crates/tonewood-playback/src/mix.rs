@@ -30,6 +30,14 @@ pub fn pan_gains(pan: i32) -> [f32; 2] {
     [(1.0 - p).sqrt() as f32, (1.0 + p).sqrt() as f32]
 }
 
+/// A part's direct sound and what it sends to the studio room, for its
+/// distance, `0..=1000`. Close up is exactly the direct sound alone. Moving
+/// back takes up to 9 dB off it, evenly in dB, as the room comes up linearly.
+pub fn distance_gains(distance: i32) -> [f32; 2] {
+    let x = f64::from(distance) / 1000.0;
+    [10.0_f64.powf(-9.0 * x / 20.0) as f32, x as f32]
+}
+
 /// The equal-power fade-in at `x` from 0 to 1. A fade-out is the same curve at
 /// `1 - x`, so the squares of a crossfade's two gains add up to 1. Only
 /// `+ - * /` and `sqrt`, which give the same bits on every platform.
@@ -67,8 +75,18 @@ mod tests {
         assert_eq!(blend_gain(0), 0.0);
         assert_eq!(blend_gain(1000), 2.0);
         assert_eq!(pan_gains(0), [1.0, 1.0]);
+        assert_eq!(distance_gains(0), [1.0, 0.0]);
+        assert_eq!(distance_gains(1000), [gain_from_centi_db(-900), 1.0]);
         assert_eq!(pan_gains(-1000), [std::f32::consts::SQRT_2, 0.0]);
         assert_eq!(pan_gains(1000), [0.0, std::f32::consts::SQRT_2]);
+    }
+
+    #[test]
+    fn moving_back_is_steadily_less_direct_and_more_room() {
+        for d in 1..=1000 {
+            let (near, far) = (distance_gains(d - 1), distance_gains(d));
+            assert!(far[0] < near[0] && far[1] > near[1], "{d}");
+        }
     }
 
     #[test]
