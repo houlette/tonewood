@@ -2,7 +2,7 @@
 
 **A musician-first native macOS Digital Audio Workstation (DAW)** for solo folk-rock and Americana production—built to capture multi-part vocal harmonies, layered acoustic and electric guitars, live V-Drums, piano, Wurlitzer, and Hammond B3 organ without spreadsheet track sprawl or 1970s patchbay routing.
 
-> **Status:** Phase 1 in progress — P1.1 (Rust workspace, lock-free queues, RTSan gate, headless `daw-cli`) and P1.2 (dynamic RCU-swapped audio DAG, automatic PDC, parallel scheduler) merged; P1.3 (direct-from-disk SSD streaming, BWF capture, sample-accurate click & Tap Tempo) in review for `#3`.
+> **Status:** Phase 1 in progress — P1.1 (Rust workspace, lock-free queues, RTSan gate, headless `daw-cli`) and P1.2 (dynamic RCU-swapped audio DAG, automatic PDC, parallel scheduler) merged; P1.3 (direct-from-disk SSD streaming, BWF capture, sample-accurate click & Tap Tempo) merged; P1.4 (monitoring, CoreAudio and CoreMIDI) implemented, hardware testing pending for `#4`.
 
 ---
 
@@ -61,7 +61,8 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # Dirac-impulse PDC 0-sample drift, sidechain PDC, 1000-track 64f summing,
 # serial-vs-parallel bit identity, SSD streaming null / underrun / restart,
 # BWF capture TimeReference, click accuracy, Tap Tempo, 128-stream RAM budget,
-# safety latch, cue tilt, unprinted reverb, hardware-direct mode, MIDI timing,
+# safety latch, headphone limiter, cue tilt, unprinted reverb, hardware-direct
+# mode, MIDI timing,
 # .songproj round trip, undo across restarts, torn journal, newer format,
 # tempo map round trip, curves, odd bars, block size, cues off the mains,
 # song playback null, clip placement, crossfade power, locate,
@@ -90,7 +91,7 @@ cargo run --release -p daw-cli -- click --output test-renders/click.wav --bpm 97
 cargo run --release -p daw-cli -- monitor --mains test-renders/mains.wav --cue test-renders/cue.wav
 ```
 
-Run `./scripts/verify-p1-4.sh` to execute formatting, Clippy (`-D warnings`), tests, RTSan, Apple Silicon `aarch64-apple-darwin` target check, `daw-cli verify`, the 128-track graph bench, the 128-stream SSD bench and a monitor render in one command.
+Run `./scripts/verify-p1-4.sh` to execute formatting, Clippy (`-D warnings`), tests, RTSan, Clippy for the `aarch64-apple-darwin` target, `daw-cli verify`, the 128-track graph bench, the 128-stream SSD bench and a monitor render in one command.
 
 ### Audio graph architecture (P1.2)
 
@@ -106,9 +107,14 @@ Run `./scripts/verify-p1-4.sh` to execute formatting, Clippy (`-D warnings`), te
 - **BWF capture** (`capture.rs`, `tonewood-dsp/src/wav_stream.rs`): the audio-thread `CaptureTap` interleaves armed inputs into a lock-free ring; a `CaptureWriter` thread streams 24-bit PCM or 32-bit float Broadcast WAV to a pre-created file and stamps the punch-in frame as the `bext` `TimeReference`. A take must be armed before punch-in. Overflow never blocks: dropped frames are counted and written as exactly that much silence, keeping the timeline. While recording, the header is patched about every second (data synced about every five) so an interrupted take stays readable; a write error finalizes what reached the disk.
 - **Metronome** (`tonewood-dsp/src/click.rs`): beat `k` lands at `ceil(origin + k · samples_per_beat)` (no accumulation ⇒ zero drift over hours at non-integer tempos), `set_bpm` changes tempo live on the next beat (even if a loop jump comes first) and is remembered so a rewind replays the same grid, `set_song_bpm` sets the whole grid from origin 0, bar accents, cue-only routing by default (mains stay silent). `TapTempo` averages up to 8 taps and resets after a gap of more than one beat at 20 BPM (3 s) plus 150 ms.
 
-### Monitoring, cue & MIDI architecture (P1.4, hardware-independent half)
+### Monitoring, cue & MIDI architecture (P1.4)
 
-No CoreAudio HAL or CoreMIDI binding yet, and nothing here has been tested on an audio interface or MIDI device.
+The CoreAudio and CoreMIDI bindings are type-checked for Apple Silicon but **have not yet been run on an audio interface or MIDI device**; [`docs/HARDWARE_TEST_P1_4.md`](docs/HARDWARE_TEST_P1_4.md) is the checklist for that.
+
+- **Hardware session** (`tonewood-kernel/src/session`): one callback object runs capture, streamed voices, graph, click, MIDI and then the monitor engine, the only writer to device outputs. Punch-in is refused until the arm has been applied and, for a mic, the speakers are fully muted. Device removal, format or rate changes and sleep stop the session until it is reopened. Processor overloads are only counted, so a take keeps recording through one.
+- **macOS layer** (`tonewood-macos`): one duplex device by UID (no aggregate devices yet), float32 streams only, and hot-plugged multi-port MIDI input. Elsewhere it reports "unsupported".
+- **`daw-cli`** hardware commands (macOS): `devices`, `io-label`, `tone`, `latency`, `latch-test`, `record`, `midi-monitor`. Test signals ask first and never exceed -20 dBFS.
+- **Headphone limiter:** zero-latency, -1 dBFS sample peak, headphone mix only.
 
 - **Monitor Feedback Safety Latch** (`tonewood-kernel/src/monitor`): starts engaged; engaged whenever a Mic or Unknown input is record-armed. It is the last stage on every output not set to Headphones, reaches exact zero within 5 ms, and reopens after a 250 ms hold with a 20 ms fade. Mic and Unknown inputs are never software-monitored to those outputs.
 - **Limit: CueMix.** MOTU hardware direct monitoring is mixed inside the interface. **Software cannot mute it**; if CueMix sends a mic to the main outputs it will feed back regardless. The monitor status flags hardware-direct mode with a mic armed so the UI can warn.
@@ -225,7 +231,7 @@ It is not part of live playback or the song file yet, and nobody has judged it b
 
 | File | Purpose |
 | --- | --- |
-| [`Cargo.toml`](Cargo.toml) | Root Rust workspace (`tonewood-dsp`, `tonewood-kernel`, `tonewood-ffi`, `tonewood-project`, `tonewood-playback`, `daw-cli`) |
+| [`Cargo.toml`](Cargo.toml) | Root Rust workspace (`tonewood-dsp`, `tonewood-kernel`, `tonewood-ffi`, `tonewood-macos`, `tonewood-project`, `tonewood-playback`, `daw-cli`) |
 | [`docs/SPECIFICATION.md`](docs/SPECIFICATION.md) | Complete Product & Engineering Requirements Specification |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | Performance budgets, hardware rig, and 8-Phase Milestone matrix |
 | [`daw_prototype.html`](daw_prototype.html) | Self-contained interactive 4-Lens & 6-Band-Part UI reference blueprint (open directly in any browser) |

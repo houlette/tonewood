@@ -65,7 +65,7 @@ impl MidiPortInput {
     }
 
     /// Decodes the Universal MIDI Packet words of one CoreMIDI packet and
-    /// queues the channel voice messages. A packet holds whole messages, so a
+    /// queues the channel voice and system messages. A packet holds whole messages, so a
     /// truncated one is forgotten at the next call.
     #[nonblocking]
     pub fn push_ump(&mut self, time_ns: u64, words: &[u32]) {
@@ -77,8 +77,25 @@ impl MidiPortInput {
         }
     }
 
+    /// Handle that makes the merger reset this port, for use from another
+    /// thread when the port's source goes away.
+    pub fn reset_handle(&self) -> PortResetHandle {
+        PortResetHandle(Arc::clone(&self.shared))
+    }
+
     pub fn parser(&self) -> &MidiStreamParser {
         &self.bytes
+    }
+}
+
+/// Requests a reset of one port (sustain off and all notes off, queue
+/// discarded), so that a disappearing device leaves no stuck notes.
+#[derive(Clone)]
+pub struct PortResetHandle(Arc<PortShared>);
+
+impl PortResetHandle {
+    pub fn request_reset(&self) {
+        self.0.overflowed.store(true, Ordering::Release);
     }
 }
 

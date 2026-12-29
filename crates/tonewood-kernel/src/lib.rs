@@ -12,6 +12,8 @@
 //! - Handing audio to a spectrum analyzer off the audio thread (`spectrum`)
 //! - Persistent user-named I/O aliases (`aliases`)
 //! - MIDI parsing and sample-accurate multi-port merging (`midi`)
+//! - The hardware session: one audio callback and its controller (`session`)
+//! - Raising the open file limit for streaming (`open_files`)
 
 pub mod aliases;
 pub mod alloc_guard;
@@ -22,11 +24,13 @@ pub mod graph;
 pub mod graph_engine;
 pub mod midi;
 pub mod monitor;
+pub mod open_files;
 pub mod params;
 pub mod queue;
 pub mod rcu;
 pub mod sample_ring;
 pub mod scheduler;
+pub mod session;
 pub mod spectrum;
 pub mod streaming;
 
@@ -51,13 +55,15 @@ pub use graph_engine::{
     build_graph_engine, GraphController, GraphEngine, GraphEngineConfig, GraphPublishError,
 };
 pub use midi::{
-    decode_ump_word, midi_input, BlockMidiEvent, ClockAnchor, MidiEvent, MidiMerger, MidiMessage,
-    MidiPortInput, MidiStreamParser, PortId, UmpDecoder, DEFAULT_BLOCK_EVENTS, MAX_MIDI_PORTS,
+    decode_ump_word, for_each_event_packet, midi_input, BlockMidiEvent, ClockAnchor, HostClock,
+    MidiEvent, MidiMerger, MidiMessage, MidiPortInput, MidiStreamParser, PortAction, PortId,
+    PortRegistry, PortResetHandle, SourceId, SourceInfo, UmpDecoder, DEFAULT_BLOCK_EVENTS,
+    MAX_MIDI_PORTS,
 };
 pub use monitor::{
     build_monitor, InputKind, InputState, LatchReason, MonitorBlock, MonitorConfig,
-    MonitorController, MonitorEngine, MonitorError, MonitorSettings, MonitorStatus, MonitoringMode,
-    OutputRole, MAX_MONITOR_CHANNELS,
+    MonitorController, MonitorEngine, MonitorError, MonitorProbe, MonitorSettings, MonitorStatus,
+    MonitoringMode, OutputRole, HEADPHONE_CEILING, MAX_MONITOR_CHANNELS, MAX_PROBE_LEVEL,
 };
 pub use params::{
     AtomicF32, ParamId, ParamSmootherBank, ParameterBank, DEFAULT_PARAM_COUNT,

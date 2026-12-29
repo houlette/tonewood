@@ -9,6 +9,7 @@ mod compress_cmd;
 mod eq_checks;
 mod eq_cmd;
 mod graph_checks;
+mod hardware;
 mod headphones;
 mod loudness_checks;
 mod monitor_checks;
@@ -582,6 +583,7 @@ fn print_usage() {
                                   [--bit-depth 32f|24] [--allow-missing]\n\
                                   [--gain-db 0.0] [--limit <CEILING dBTP>]"
     );
+    eprintln!("\n{}", hardware::USAGE);
 }
 
 fn run_graph_bench_cmd(args: Vec<String>) -> Result<(), String> {
@@ -887,6 +889,10 @@ fn run_stream_bench_cmd(args: Vec<String>) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+    // Streaming holds a file open per voice; see `open_files`.
+    if let Err(e) = tonewood_kernel::open_files::raise_open_file_limit() {
+        eprintln!("warning: could not raise the open file limit: {e}");
+    }
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
         print_usage();
@@ -1026,10 +1032,17 @@ fn main() -> ExitCode {
             print_usage();
             ExitCode::SUCCESS
         }
-        other => {
-            eprintln!("error: unknown subcommand '{other}'");
-            print_usage();
-            ExitCode::FAILURE
-        }
+        other => match hardware::run(other, &args) {
+            Some(Ok(())) => ExitCode::SUCCESS,
+            Some(Err(err)) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+            None => {
+                eprintln!("error: unknown subcommand '{other}'");
+                print_usage();
+                ExitCode::FAILURE
+            }
+        },
     }
 }
