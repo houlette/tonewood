@@ -19,6 +19,8 @@ pub const TICK: i64 = 25;
 /// Small enough that rings wrap often.
 pub const RING: usize = 4096;
 pub const MAX_BLOCK: usize = 1024;
+/// Frames in a transport fade: 10 ms at 48 kHz.
+pub const FADE: usize = 480;
 
 pub fn config() -> PlayerConfig {
     PlayerConfig {
@@ -386,6 +388,105 @@ impl Reference {
         }
         [0, 1].map(|side| master.iter().map(|x| x[side] as f32).collect())
     }
+}
+
+/// The gain `level` frames into a transport fade.
+pub fn fade_level(level: usize) -> f32 {
+    let x = level.min(FADE) as f64 / FADE as f64;
+    (x * x * (3.0 - 2.0 * x)) as f32
+}
+
+/// What the transport should do, worked out one frame at a time, for a disk
+/// side that is brought up to date before every block.
+#[derive(Default)]
+pub struct Transport {
+    pub position: i64,
+    pub playing: bool,
+    level: usize,
+    /// The next frame of a fade-out.
+    tail: Option<i64>,
+    moved: bool,
+    /// The song has no sources, so there is never a wait for the disk.
+    empty: bool,
+}
+
+impl Transport {
+    pub fn play(&mut self) {
+        self.playing = true;
+    }
+
+    pub fn stop(&mut self) {
+        self.playing = false;
+        if self.level > 0 && self.tail.is_none() {
+            self.tail = Some(self.position);
+        }
+    }
+
+    pub fn locate(&mut self, frame: i64) {
+        let playing = self.playing;
+        self.stop();
+        self.playing = playing;
+        self.position = frame;
+        self.moved = self.tail.is_some();
+    }
+
+    /// The song frame and gain of each frame of a block; `None` is silence.
+    pub fn block(&mut self, frames: usize) -> Vec<Option<(i64, f32)>> {
+        // A jump inside the block leaves nothing buffered until the next one.
+        let mut ready = true;
+        (0..frames)
+            .map(|_| {
+                if let Some(at) = self.tail {
+                    self.level -= 1;
+                    let gain = fade_level(self.level);
+                    self.tail = Some(at + 1);
+                    if self.level == 0 {
+                        self.tail = None;
+                        ready &= !std::mem::take(&mut self.moved) || self.empty;
+                    }
+                    return Some((at, gain));
+                }
+                if !self.playing || !ready {
+                    return None;
+                }
+                let gain = fade_level(self.level);
+                self.level = (self.level + 1).min(FADE);
+                self.position += 1;
+                Some((self.position - 1, gain))
+            })
+            .collect()
+    }
+
+    /// The block as `reference` mixes it.
+    pub fn play_block(&mut self, reference: &mut Reference, frames: usize) -> [Vec<f32>; 2] {
+        self.empty = reference.parts.is_empty();
+        let plan = self.block(frames);
+        let mut out = [Vec::new(), Vec::new()];
+        while out[0].len() < frames {
+            let rest = &plan[out[0].len()..];
+            let Some((from, _)) = rest[0] else {
+                reference.snap();
+                out.iter_mut().for_each(|side| side.push(0.0));
+                continue;
+            };
+            let run = rest
+                .iter()
+                .zip(from..)
+                .take_while(|(x, at)| x.is_some_and(|(frame, _)| frame == *at))
+                .count();
+            let audio = reference.play(from, run);
+            for (side, audio) in out.iter_mut().zip(audio) {
+                side.extend(audio.iter().zip(rest).map(|(x, f)| x * f.unwrap().1));
+            }
+        }
+        out
+    }
+}
+
+/// Plays from the playhead until a fade-in there is over.
+pub fn fade_in(player: &mut Player, audio: &mut PlayerAudio) {
+    audio.play();
+    step(player, audio, FADE);
 }
 
 /// Exact equality, saying where it first differs.

@@ -9,6 +9,7 @@
 //! - Direct-from-disk SSD streaming with underrun telemetry (`streaming`)
 //! - Real-time 24-bit / 32f Broadcast WAV capture (`capture`)
 //! - Monitor Feedback Safety Latch and headphone cue (`monitor`)
+//! - Handing audio to a spectrum analyzer off the audio thread (`spectrum`)
 //! - Persistent user-named I/O aliases (`aliases`)
 //! - MIDI parsing and sample-accurate multi-port merging (`midi`)
 //! - The hardware session: one audio callback and its controller (`session`)
@@ -32,6 +33,7 @@ pub mod sample_ring;
 pub mod scheduler;
 pub mod seqlock;
 pub mod session;
+pub mod spectrum;
 pub mod streaming;
 
 pub use aliases::{
@@ -76,6 +78,7 @@ pub use rcu::{swap_channel, SwapPublisher, SwapReceiver, DEFAULT_SWAP_CAPACITY};
 pub use sample_ring::{sample_ring, SampleRingConsumer, SampleRingProducer};
 pub use scheduler::{ParallelScheduler, SchedulerConfig, WorkgroupHandle};
 pub use seqlock::SeqCell;
+pub use spectrum::{spectrum_tap, SpectrumReader, SpectrumTap};
 pub use streaming::{
     open_stream, DiskStreamer, DiskThread, DiskVoice, StreamConfig, StreamError, StreamTelemetry,
     StreamTelemetryHandle, StreamVoice, MAX_PRELOAD_BYTES, MIN_PRELOAD_BYTES,

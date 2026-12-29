@@ -17,7 +17,7 @@ use tonewood_project::{Id, Song};
 
 use crate::audio::{PlayerAudio, Underruns};
 use crate::disk::{Disk, DiskShared, Producer};
-use crate::mix::{blend_gain, level_gain, pan_gains};
+use crate::mix::{blend_gain, level_gain, pan_gains, FADE_MS};
 use crate::plan::{Control, Plan, PlanSource, Strip};
 use crate::ring::{Cursor, Ring};
 use crate::schedule::{schedule, PlaybackError, Problem, Schedule, SongSchedule, SourceKey};
@@ -28,7 +28,8 @@ pub struct PlayerConfig {
     pub sample_rate: Option<SampleRate>,
     /// Largest block mixed at once; longer ones are split.
     pub max_frames: usize,
-    /// Frames buffered per source, raised to four blocks if smaller.
+    /// Frames buffered per source, raised to four blocks or four transport
+    /// fades if smaller.
     pub ring_frames: usize,
     /// Audio files the disk side may hold open. The default leaves room under
     /// the macOS limit of 256.
@@ -130,7 +131,13 @@ impl Player {
         let bundle = bundle.as_ref().to_path_buf();
         let spec = schedule(&bundle, song, config.sample_rate)?;
         let max_frames = config.max_frames.max(1);
-        let ring_frames = config.ring_frames.max(4 * max_frames).next_power_of_two();
+        let fade = (spec.rate.as_f64() * FADE_MS / 1000.0).round() as usize;
+        // Priming fills half a ring, which leaves room for a fade-out past it.
+        let ring_frames = config
+            .ring_frames
+            .max(4 * max_frames)
+            .max(4 * fade)
+            .next_power_of_two();
         let cursor = Arc::new(Cursor::new());
         let underruns = Arc::new(Underruns::default());
         let disk_shared = Arc::new(DiskShared {
@@ -178,6 +185,10 @@ impl Player {
             generation: 1,
             position: 0,
             playing: false,
+            fade,
+            level: 0,
+            tail: None,
+            moved: false,
         };
         Ok((player, audio))
     }
@@ -378,8 +389,9 @@ impl Player {
     }
 
     /// Renders `from..to` in blocks of `block` frames, driving the disk side
-    /// and `audio` in step: the same path as playing, with no underruns. Each
-    /// block goes to `sink` as left and right. Not for use with a disk thread.
+    /// and `audio` in step: the same path as playing, with no underruns and no
+    /// fade at either end. Each block goes to `sink` as left and right. Not
+    /// for use with a disk thread.
     pub fn render<E>(
         &mut self,
         audio: &mut PlayerAudio,
@@ -390,11 +402,7 @@ impl Player {
     ) -> Result<(), E> {
         let block = block.max(1);
         let (mut left, mut right) = (vec![0.0_f32; block], vec![0.0_f32; block]);
-        audio.locate(from);
-        // A stopped block sets the faders where they are, without a ramp.
-        audio.stop();
-        audio.process(&mut [], 0);
-        audio.play();
+        audio.play_unfaded(from);
         let mut frame = from;
         while frame < to {
             let n = (to - frame).min(block as i64) as usize;
@@ -410,7 +418,7 @@ impl Player {
             sink(&left[..n], &right[..n])?;
             frame += n as i64;
         }
-        audio.stop();
+        audio.cut();
         Ok(())
     }
 
