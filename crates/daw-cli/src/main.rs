@@ -18,6 +18,8 @@ mod spectrum_checks;
 mod spectrum_cmd;
 mod stream_checks;
 mod tempo_checks;
+mod transient_checks;
+mod transient_cmd;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -377,6 +379,7 @@ fn run_verify(json: bool) -> bool {
     // 36-39. P4.3 EQ: sweep, null, dynamics curve, automation
     // 40-43. P4.3 spectrum: level, EQ traces, masking, live tap
     // 44-47. P4.3 compressor: curves, null, timing, automation
+    // 48-51. P4.3 transient shaper: curves, null, hits, automation
     // Last: P6.2 loudness and true-peak calibration, true-peak limiter
     for c in graph_checks::run_graph_checks()
         .into_iter()
@@ -388,6 +391,7 @@ fn run_verify(json: bool) -> bool {
         .chain(eq_checks::run_eq_checks())
         .chain(spectrum_checks::run_spectrum_checks())
         .chain(compress_checks::run_compress_checks())
+        .chain(transient_checks::run_transient_checks())
         .chain(loudness_checks::run_loudness_checks())
     {
         results.push(GateResult {
@@ -981,6 +985,13 @@ fn main() -> ExitCode {
             }
         },
         "compress" => match compress_cmd::run_compress_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        "transient" => match transient_cmd::run_transient_cmd(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");

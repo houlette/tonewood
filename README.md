@@ -67,7 +67,8 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # song playback null, clip placement, crossfade power, locate,
 # click-free play/stop/locate, 1000 clips,
 # EQ curves, null, dynamics and automation, spectrum levels and masking,
-# compressor curves, null, release and automation, loudness and true-peak limiter)
+# compressor curves, null, release and automation, transient shaper curves, null,
+# hits and automation, loudness and true-peak limiter)
 cargo run -p daw-cli -- verify
 
 # Render a saved song as it plays
@@ -188,6 +189,20 @@ cargo run -p daw-cli -- compress --input vocal.wav --output test-renders/vocal-o
 ```
 
 The characters are about movement only: the harmonics that such hardware adds are left to the saturation effect still to come. They are not modeled on particular units, and nobody has judged them by ear. **No song uses it yet**, as with the EQ.
+
+### The transient shaper (P4.3, headless)
+
+`TransientShaper` in `tonewood-dsp` makes the front of each hit harder or softer, and the tail after it longer or shorter, by up to 24 dB each. It has no threshold: it compares the sound with how loud it was a moment ago, so quiet hits are shaped just as much as loud ones, and a steady sound is left alone. `attack-time` and `sustain-time` say how long a front and a tail are.
+
+It adds no latency, shapes a hit from its first sample, and keeps the stereo image in place. With both at 0 dB, or switched off, it is bit for bit out of the way.
+
+```bash
+# More snap and less ring on a snare, 6 dB lower to make room for the peaks
+cargo run -p daw-cli -- transient --input snare.wav --output test-renders/snare-snap.wav \
+  --attack 9 --sustain -8 --output-gain -6
+```
+
+Turned up, the front of a hit gets a higher peak: there is no limiter in it. Turned up, the tail also brings up whatever bleed is under it. Following every rise at once gives a swelling tone faint overtones: with a 300 Hz tone swelling by 18 dB five times a second, what they add above 8 kHz peaks 53 to 63 dB below it, the most at the highest settings. It has only met synthetic drums so far, and nobody has judged it by ear. **No song uses it yet**, as with the EQ and the compressor.
 
 ### Loudness, true peak and the limiter (P6.2, headless)
 

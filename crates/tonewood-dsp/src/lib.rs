@@ -18,6 +18,7 @@ pub mod signal;
 pub mod smoothing;
 pub mod spectrum;
 pub mod tempo_map;
+pub mod transient;
 mod true_peak;
 pub mod verify;
 pub mod wav;
@@ -51,6 +52,10 @@ pub use spectrum::{
 pub use tempo_map::{
     Beat, MeterChange, TempoChange, TempoMap, TempoMapError, MAX_BEND, MAX_MAP_TICK,
     TICKS_PER_QUARTER,
+};
+pub use transient::{
+    Shaping, TransientShaper, SHAPER_ATTACK_DB, SHAPER_ATTACK_MS, SHAPER_OUTPUT_DB,
+    SHAPER_SUSTAIN_DB, SHAPER_SUSTAIN_MS,
 };
 pub use verify::{
     compute_null_report, compute_peak_dbfs, compute_rms_dbfs, NullReport, DEFAULT_NULL_GATE_DBFS,
