@@ -64,6 +64,23 @@ pub enum NoteFeel {
     Triplet,
 }
 
+/// How many quarter notes a note lasts.
+#[nonblocking]
+pub(crate) fn quarters(length: NoteLength, feel: NoteFeel) -> f64 {
+    let quarters = match length {
+        NoteLength::Half => 2.0,
+        NoteLength::Quarter => 1.0,
+        NoteLength::Eighth => 0.5,
+        NoteLength::Sixteenth => 0.25,
+    };
+    let feel = match feel {
+        NoteFeel::Straight => 1.0,
+        NoteFeel::Dotted => 1.5,
+        NoteFeel::Triplet => 2.0 / 3.0,
+    };
+    quarters * feel
+}
+
 /// The time from one echo to the next.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DelayTime {
@@ -83,18 +100,7 @@ impl DelayTime {
             Self::Ms(ms) => return within(ms, DELAY_MS, 500.0) / 1000.0,
             Self::Note(length, feel) => (length, feel),
         };
-        let quarters = match length {
-            NoteLength::Half => 2.0,
-            NoteLength::Quarter => 1.0,
-            NoteLength::Eighth => 0.5,
-            NoteLength::Sixteenth => 0.25,
-        };
-        let feel = match feel {
-            NoteFeel::Straight => 1.0,
-            NoteFeel::Dotted => 1.5,
-            NoteFeel::Triplet => 2.0 / 3.0,
-        };
-        quarters * feel * 60.0 / within(bpm, [MIN_BPM, MAX_BPM], 120.0)
+        quarters(length, feel) * 60.0 / within(bpm, [MIN_BPM, MAX_BPM], 120.0)
     }
 
     #[nonblocking]
@@ -242,16 +248,16 @@ impl Values {
 }
 
 /// The last seconds of both sides.
-struct Memory {
+pub(crate) struct Memory {
     frames: Box<[[f32; 2]]>,
     pos: usize,
     /// How many frames are not from before it was cleared, which makes
     /// clearing take no time.
-    held: usize,
+    pub(crate) held: usize,
 }
 
 impl Memory {
-    fn new(frames: usize) -> Self {
+    pub(crate) fn new(frames: usize) -> Self {
         Self {
             frames: vec![[0.0; 2]; frames].into_boxed_slice(),
             pos: 0,
@@ -261,7 +267,7 @@ impl Memory {
 
     #[inline]
     #[nonblocking]
-    fn push(&mut self, frame: [f32; 2]) {
+    pub(crate) fn push(&mut self, frame: [f32; 2]) {
         self.frames[self.pos] = frame;
         self.pos += 1;
         if self.pos == self.frames.len() {
@@ -288,7 +294,7 @@ impl Memory {
     /// The same between two frames, from 2: a cubic through the four around.
     #[inline]
     #[nonblocking]
-    fn between(&self, age: f64) -> [f64; 2] {
+    pub(crate) fn between(&self, age: f64) -> [f64; 2] {
         let whole = age as usize;
         let t = age - whole as f64;
         if t == 0.0 {

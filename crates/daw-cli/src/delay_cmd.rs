@@ -18,7 +18,8 @@ struct Args {
     bpm: f64,
 }
 
-fn note(text: &str) -> Result<DelayTime, String> {
+/// A length such as `1/8d`.
+pub(crate) fn note(text: &str) -> Result<(NoteLength, NoteFeel), String> {
     let (length, feel) = if let Some(length) = text.strip_suffix('d') {
         (length, NoteFeel::Dotted)
     } else if let Some(length) = text.strip_suffix('t') {
@@ -37,10 +38,10 @@ fn note(text: &str) -> Result<DelayTime, String> {
             ))
         }
     };
-    Ok(DelayTime::Note(length, feel))
+    Ok((length, feel))
 }
 
-fn number(flag: &str, value: &str, [low, high]: [f64; 2]) -> Result<f64, String> {
+pub(crate) fn number(flag: &str, value: &str, [low, high]: [f64; 2]) -> Result<f64, String> {
     value
         .parse()
         .ok()
@@ -83,7 +84,8 @@ fn parse(args: Vec<String>) -> Result<Args, String> {
             }
             "--note" | "--time" => {
                 let new = if flag == "--note" {
-                    note(&value)?
+                    let (length, feel) = note(&value)?;
+                    DelayTime::Note(length, feel)
                 } else {
                     DelayTime::Ms(number(&flag, &value, DELAY_MS)?)
                 };

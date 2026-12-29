@@ -22,6 +22,7 @@ mod impulse;
 pub mod limiter;
 pub mod loudness;
 pub mod map_click;
+pub mod modulation;
 mod oversample;
 mod resample;
 pub mod reverb;
@@ -80,6 +81,10 @@ pub use gain::{Gain, GainSettings, GAIN_DB, GAIN_TRIM_DB};
 pub use limiter::{TruePeakLimiter, MAX_CEILING_DBTP, MIN_CEILING_DBTP};
 pub use loudness::{LoudnessMeter, LoudnessReport};
 pub use map_click::MapClick;
+pub use modulation::{
+    ModKind, ModRate, Modulation, ModulationSettings, MOD_BLEND, MOD_DEPTH, MOD_FEEDBACK, MOD_HZ,
+    MOD_SHAPE, MOD_WIDTH,
+};
 pub use reverb::ComfortReverb;
 pub use sample_rate::{InvalidSampleRateError, SampleRate};
 pub use saturation::{Saturation, Saturator, Warmth, SAT_BLEND, SAT_DRIVE_DB, SAT_OUTPUT_DB};
