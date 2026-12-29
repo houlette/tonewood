@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use tonewood_dsp::{SampleRate, WavBitDepth};
+use tonewood_dsp::{SampleRate, WavBitDepth, MAX_CEILING_DBTP, MIN_CEILING_DBTP};
 use tonewood_project::model::Section;
 use tonewood_project::{inspect, Inspection, Project, Timeline};
 
@@ -170,6 +170,8 @@ pub fn run_project_cmd(args: Vec<String>) -> Result<(), String> {
     let mut depth = WavBitDepth::Float32;
     let mut allow_missing = false;
     let mut cues = false;
+    let mut gain_db = 0.0;
+    let mut limit_dbtp = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--title" if action == "new" => {
@@ -190,6 +192,22 @@ pub fn run_project_cmd(args: Vec<String>) -> Result<(), String> {
                     Some("24") => WavBitDepth::Pcm24,
                     _ => return Err("--bit-depth is 32f or 24".to_string()),
                 };
+            }
+            "--gain-db" if action == "render" => {
+                let db = args.next().ok_or("missing value for --gain-db")?;
+                gain_db = db
+                    .parse()
+                    .ok()
+                    .filter(|db| (-60.0..=60.0).contains(db))
+                    .ok_or("--gain-db is from -60 to 60")?;
+            }
+            "--limit" if action == "render" => {
+                let db = args.next().ok_or("missing value for --limit")?;
+                let range = MIN_CEILING_DBTP..=MAX_CEILING_DBTP;
+                let db = db.parse().ok().filter(|db| range.contains(db));
+                limit_dbtp = Some(db.ok_or_else(|| {
+                    format!("--limit is from {MIN_CEILING_DBTP} to {MAX_CEILING_DBTP} dBTP")
+                })?);
             }
             "--allow-missing" if action == "render" => allow_missing = true,
             flag if flag.starts_with('-') => return Err(format!("unknown flag '{flag}'")),
@@ -225,6 +243,8 @@ pub fn run_project_cmd(args: Vec<String>) -> Result<(), String> {
                 rate,
                 depth,
                 allow_missing,
+                gain_db,
+                limit_dbtp,
             },
         )?,
         "info" => print_info(&inspect(&path).map_err(failed)?),

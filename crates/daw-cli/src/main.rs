@@ -2,13 +2,18 @@
 //! verification runner (`daw-cli verify`) sharing the exact Rust audio kernel
 //! used by the macOS Tonewood application.
 
+mod eq_checks;
+mod eq_cmd;
 mod graph_checks;
 mod headphones;
+mod loudness_checks;
 mod monitor_checks;
 mod playback_checks;
 mod project_checks;
 mod project_cmd;
 mod project_render;
+mod spectrum_checks;
+mod spectrum_cmd;
 mod stream_checks;
 mod tempo_checks;
 
@@ -367,6 +372,9 @@ fn run_verify(json: bool) -> bool {
     // the mains
     // 30-35. P4.1 playing a song: null, placement, crossfade, block size and
     // workers, locate, a thousand clips
+    // 36-39. P4.3 EQ: sweep, null, dynamics curve, automation
+    // 40-43. P4.3 spectrum: level, EQ traces, masking, live tap
+    // Last: P6.2 loudness and true-peak calibration, true-peak limiter
     for c in graph_checks::run_graph_checks()
         .into_iter()
         .chain(stream_checks::run_stream_checks())
@@ -374,6 +382,9 @@ fn run_verify(json: bool) -> bool {
         .chain(project_checks::run_project_checks())
         .chain(tempo_checks::run_tempo_checks())
         .chain(playback_checks::run_playback_checks())
+        .chain(eq_checks::run_eq_checks())
+        .chain(spectrum_checks::run_spectrum_checks())
+        .chain(loudness_checks::run_loudness_checks())
     {
         results.push(GateResult {
             name: c.name.to_string(),
@@ -546,11 +557,20 @@ fn print_usage() {
                            [--bit-depth 32f|24]\n\
            daw-cli stream-bench [--streams 128] [--buffer-size 128] [--sample-rate 48000]\n\
                                 [--duration-secs 3.0] [--json]\n\
+           daw-cli eq --input <PATH> --output <PATH> --band <BAND> [--band <BAND> ...]\n\
+                      [--solo <NUMBER>] [--bit-depth 32f|24]\n\
+                      BAND: bell|lowshelf|highshelf|tilt:<HZ>:<GAIN dB>[:<Q>]\n\
+                            notch:<HZ>[:<Q>]  lowcut|highcut:<HZ>[:<SLOPE 12-96>[:<Q>]]\n\
+                            each with [:mid|:side], and with a gain also\n\
+                            [:<THRESHOLD>/<RATIO>/<RANGE dB>] to make it dynamic\n\
+           daw-cli spectrum --input <PATH> [--band <BAND> ...] [--against <PATH> ...]\n\
+                      [--csv <PATH>]\n\
            daw-cli project new <NAME.songproj> [--title <TITLE>]\n\
            daw-cli project info|check <NAME.songproj>\n\
            daw-cli project click <NAME.songproj> --out <PATH> [--sample-rate 48000] [--cues]\n\
            daw-cli project render <NAME.songproj> --out <PATH> [--sample-rate <HZ>]\n\
-                                  [--bit-depth 32f|24] [--allow-missing]"
+                                  [--bit-depth 32f|24] [--allow-missing]\n\
+                                  [--gain-db 0.0] [--limit <CEILING dBTP>]"
     );
 }
 
@@ -946,6 +966,20 @@ fn main() -> ExitCode {
             Err(err) => {
                 eprintln!("error: {err}");
                 print_usage();
+                ExitCode::FAILURE
+            }
+        },
+        "eq" => match eq_cmd::run_eq_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        "spectrum" => match spectrum_cmd::run_spectrum_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
                 ExitCode::FAILURE
             }
         },

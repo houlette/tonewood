@@ -65,7 +65,8 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # .songproj round trip, undo across restarts, torn journal, newer format,
 # tempo map round trip, curves, odd bars, block size, cues off the mains,
 # song playback null, clip placement, crossfade power, locate,
-# click-free play/stop/locate, 1000 clips)
+# click-free play/stop/locate, 1000 clips,
+# EQ curves, null, dynamics and automation, spectrum levels and masking, loudness and true-peak limiter)
 cargo run -p daw-cli -- verify
 
 # Render a saved song as it plays
@@ -149,6 +150,43 @@ cargo run --release -p tonewood-playback --example room_listening_test
 ```bash
 cargo run -p daw-cli -- project render "River.songproj" --out test-renders/river.wav --bit-depth 24
 ```
+
+### The channel EQ (P4.3, first headless part)
+
+`ParametricEq` in `tonewood-dsp` has 12 bands: bell, shelves, tilt, notch, and cuts of 12 to 96 dB per octave, each on the stereo signal or only its middle or sides. Bands with a gain can be dynamic, turning their range down or up when it gets loud. It adds no latency, and its curves follow the analog ones up to the top of the spectrum instead of being squeezed there: at 44.1 kHz, bells and shelves of up to 12 dB are within 1.6 dB of them for bands up to 16 kHz, and much closer lower down. Settings can change at any time without clicks and with the same result at any block size, and `response_db` gives the curve to draw.
+
+```bash
+# Rumble out, 3 dB less mud, and up to 6 dB less 3 kHz when it gets loud
+cargo run -p daw-cli -- eq --input take.wav --output test-renders/take-eq.wav \
+  --band lowcut:80:24 --band bell:250:-3:1.2 --band bell:3000:0:2:-30/4/-6
+```
+
+**No song uses it yet**: it is not in the song file, playback or a UI. The other effects of `[P4.3]` are still to come, and nobody has judged it by ear.
+
+### The spectrum analyzer (P4.3, headless)
+
+`SpectrumAnalyzer` in `tonewood-dsp` gives the level at 241 points from 20 Hz to 20 kHz, each a sixth of an octave wide, about 45 times a second. One before and one after the EQ make its two traces. `Spectrum::hidden_by` estimates where other parts cover a part up, and by how many dB, from a simple model of hearing. For live audio, `spectrum_tap` in `tonewood-kernel` only copies samples on the audio thread; the FFT runs on the thread that draws.
+
+```bash
+# The average spectrum before and after an EQ, and where two other parts hide it
+cargo run -p daw-cli -- spectrum --input guitar.wav --band bell:250:-3:1.2 \
+  --against vocal.wav --against organ.wav --csv test-renders/guitar.csv
+```
+
+Below about 200 Hz it separates sounds no better than 23 Hz apart, and noise there reads too high, by 7 dB at 40 Hz; tones do not. **Nothing draws it yet**, and the masking estimate has not been compared with what people hear.
+
+### Loudness, true peak and the limiter (P6.2, headless)
+
+`LoudnessMeter` in `tonewood-dsp` measures integrated, short-term and momentary loudness to ITU-R BS.1770-4, and true peak, at every supported rate and without touching the heap while it runs. `project render` prints them for each render, before any clipping to 24 bits. It is checked against the synthetic test signals of EBU Tech 3341, not the recorded ones, and only measures stereo. Nothing displays it live yet; the rest of the master chain, the phase meter and the reference deck of `[P6.2]` are still to come.
+
+`TruePeakLimiter` keeps a stereo mix under a true-peak ceiling. It looks ahead by 5 to 9 ms, depending on the sample rate, turns both sides down alike, and passes anything under the ceiling bit for bit. `project render` applies it when asked, and takes its delay out again:
+
+```bash
+# 4 dB louder, never above -1 dBTP
+cargo run -p daw-cli -- project render "River.songproj" --out test-renders/river-loud.wav --gain-db 4 --limit -1
+```
+
+It is not part of live playback or the song file yet, and nobody has judged it by ear.
 
 ---
 
