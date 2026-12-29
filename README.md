@@ -67,7 +67,8 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # song playback null, clip placement, crossfade power, locate,
 # click-free play/stop/locate, 1000 clips,
 # EQ curves, null, dynamics and automation, spectrum levels and masking,
-# compressor curves, null, release and automation, loudness and true-peak limiter)
+# compressor curves, null, release and automation, de-esser curve, null, level
+# and automation, loudness and true-peak limiter)
 cargo run -p daw-cli -- verify
 
 # Render a saved song as it plays
@@ -188,6 +189,18 @@ cargo run -p daw-cli -- compress --input vocal.wav --output test-renders/vocal-o
 ```
 
 The characters are about movement only: the harmonics that such hardware adds are left to the saturation effect still to come. They are not modeled on particular units, and nobody has judged them by ear. **No song uses it yet**, as with the EQ.
+
+### The de-esser (P4.3, headless)
+
+`DeEsser` in `tonewood-dsp` turns down the highs of a voice while an "s" or "sh" sounds, and leaves everything below them alone. It compares the highs with the whole voice instead of a fixed level, so quiet and loud singing are treated alike. It adds no latency, keeps the stereo image in place, and is bit for bit out of the way in between. `listen` plays only what is being taken out, to find the right frequency.
+
+```bash
+# Soften the "s" of a vocal, by 6 dB at most; add --listen to hear what goes
+cargo run -p daw-cli -- de-ess --input vocal.wav --output test-renders/vocal-soft.wav \
+  --hz 5500 --threshold -8 --most 6
+```
+
+It has only met synthetic sounds so far: no real vocal, and nobody has judged it by ear. **No song uses it yet**, as with the EQ and the compressor.
 
 ### Loudness, true peak and the limiter (P6.2, headless)
 
