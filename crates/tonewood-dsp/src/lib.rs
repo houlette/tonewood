@@ -2,6 +2,7 @@
 //! I/O, deterministic signal generators, and automated null-cancellation
 //! verification utilities for Tonewood.
 
+pub mod amp;
 pub mod buffer;
 pub mod cabinet;
 pub mod carve;
@@ -13,6 +14,7 @@ pub mod eq;
 pub mod limiter;
 pub mod loudness;
 pub mod map_click;
+mod oversample;
 mod resample;
 pub mod reverb;
 pub mod sample_rate;
@@ -29,6 +31,7 @@ pub mod verify;
 pub mod wav;
 pub mod wav_stream;
 
+pub use amp::{Amp, AmpKind, AmpSettings, AMP_GAIN, AMP_OUTPUT_DB, AMP_TONE_DB};
 pub use buffer::{MasterBusAccumulator64, PlanarAudioBuffer};
 pub use cabinet::{
     Cabinet, CabinetError, CabinetIr, CabinetSettings, CAB_BLEND, CAB_OUTPUT_DB, MAX_CAB_IR_SECS,

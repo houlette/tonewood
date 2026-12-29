@@ -90,13 +90,22 @@ pub(crate) fn saturated(
     before: &[Vec<f32>; 2],
 ) -> [Vec<f32>; 2] {
     let mut sat = Saturator::new(rate, settings);
-    let late = sat.latency_frames();
+    in_time(before, sat.latency_frames(), |l, r| sat.process(l, r))
+}
+
+/// What an effect that is `late` frames late makes of a recording: as long as
+/// it was, and in time with it.
+pub(crate) fn in_time(
+    before: &[Vec<f32>; 2],
+    late: usize,
+    process: impl FnOnce(&mut [f32], &mut [f32]),
+) -> [Vec<f32>; 2] {
     let mut audio = before.clone();
     for side in &mut audio {
         side.resize(side.len() + late, 0.0);
     }
     let [left, right] = &mut audio;
-    sat.process(left, right);
+    process(left, right);
     for side in &mut audio {
         side.drain(..late);
     }
