@@ -66,7 +66,8 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # tempo map round trip, curves, odd bars, block size, cues off the mains,
 # song playback null, clip placement, crossfade power, locate,
 # click-free play/stop/locate, 1000 clips, studio room, making room,
-# EQ curves, null, dynamics and automation, spectrum levels and masking, loudness and true-peak limiter)
+# EQ curves, null, dynamics and automation, spectrum levels and masking,
+# compressor curves, null, release and automation, loudness and true-peak limiter)
 cargo run -p daw-cli -- verify
 
 # Render a saved song as it plays
@@ -174,6 +175,25 @@ cargo run -p daw-cli -- spectrum --input guitar.wav --band bell:250:-3:1.2 \
 ```
 
 Below about 200 Hz it separates sounds no better than 23 Hz apart, and noise there reads too high, by 7 dB at 40 Hz; tones do not. **Nothing draws it yet**, and the masking estimate has not been compared with what people hear.
+
+### The compressor (P4.3, headless)
+
+`Compressor` in `tonewood-dsp` turns loud passages down in one of four characters. They differ in how they listen and let go:
+
+- **VCA:** clean and even. The very front of a hit gets through.
+- **FET:** catches every peak, within a sample or two if asked to.
+- **Opto:** sets in gradually, and lets go more slowly the longer and harder it has been working.
+- **Bus Glue:** for a mix or Band Part. Lets go quickly after a peak and slowly after a long loud passage.
+
+It adds no latency, keeps the stereo image in place, and leaves anything below the threshold bit for bit. The lows can be kept out of what it listens to. Settings can change at any time without clicks and with the same result at any block size, and `output_db` gives the curve to draw.
+
+```bash
+# Even out a vocal, brought back to the loudness it had, to compare fairly
+cargo run -p daw-cli -- compress --input vocal.wav --output test-renders/vocal-opto.wav \
+  --character opto --threshold -24 --match
+```
+
+The characters are about movement only: the harmonics that such hardware adds are left to the saturation effect still to come. They are not modeled on particular units, and nobody has judged them by ear. **No song uses it yet**, as with the EQ.
 
 ### Loudness, true peak and the limiter (P6.2, headless)
 
