@@ -4,6 +4,7 @@
 
 pub mod buffer;
 pub mod click;
+pub mod compressor;
 pub mod cue;
 pub mod delay;
 pub mod eq;
@@ -27,6 +28,10 @@ pub use buffer::{MasterBusAccumulator64, PlanarAudioBuffer};
 pub use click::{
     mix_click, ClickConfig, ClickGenerator, ClickRouting, TapTempo, MAX_BPM, MIN_BPM,
     TEMPO_HISTORY_CAPACITY,
+};
+pub use compressor::{
+    Character, Compression, Compressor, COMP_ATTACK_MS, COMP_KEY_LOW_CUT_HZ, COMP_MAKEUP_DB,
+    COMP_RATIO, COMP_RELEASE_MS, COMP_THRESHOLD_DB,
 };
 pub use cue::tilt_gains;
 pub use delay::DelayLine;
