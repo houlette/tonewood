@@ -4,6 +4,8 @@
 
 mod compress_checks;
 mod compress_cmd;
+mod drum_gate_checks;
+mod drum_gate_cmd;
 mod eq_checks;
 mod eq_cmd;
 mod graph_checks;
@@ -377,6 +379,7 @@ fn run_verify(json: bool) -> bool {
     // 36-39. P4.3 EQ: sweep, null, dynamics curve, automation
     // 40-43. P4.3 spectrum: level, EQ traces, masking, live tap
     // 44-47. P4.3 compressor: curves, null, timing, automation
+    // 48-51. P4.3 drum gate: curve, null, timing, automation
     // Last: P6.2 loudness and true-peak calibration, true-peak limiter
     for c in graph_checks::run_graph_checks()
         .into_iter()
@@ -388,6 +391,7 @@ fn run_verify(json: bool) -> bool {
         .chain(eq_checks::run_eq_checks())
         .chain(spectrum_checks::run_spectrum_checks())
         .chain(compress_checks::run_compress_checks())
+        .chain(drum_gate_checks::run_drum_gate_checks())
         .chain(loudness_checks::run_loudness_checks())
     {
         results.push(GateResult {
@@ -981,6 +985,13 @@ fn main() -> ExitCode {
             }
         },
         "compress" => match compress_cmd::run_compress_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        "drum-gate" => match drum_gate_cmd::run_drum_gate_cmd(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");
