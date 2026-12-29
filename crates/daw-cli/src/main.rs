@@ -2,6 +2,8 @@
 //! verification runner (`daw-cli verify`) sharing the exact Rust audio kernel
 //! used by the macOS Tonewood application.
 
+mod amp_checks;
+mod amp_cmd;
 mod compress_checks;
 mod compress_cmd;
 mod eq_checks;
@@ -380,6 +382,7 @@ fn run_verify(json: bool) -> bool {
     // 40-43. P4.3 spectrum: level, EQ traces, masking, live tap
     // 44-47. P4.3 compressor: curves, null, timing, automation
     // 48-51. P4.3 saturation: harmonics, null and blend, wrong notes, automation
+    // 52-55. P4.3 amp: curves, off and overdrive, wrong notes, automation
     // Last: P6.2 loudness and true-peak calibration, true-peak limiter
     for c in graph_checks::run_graph_checks()
         .into_iter()
@@ -392,6 +395,7 @@ fn run_verify(json: bool) -> bool {
         .chain(spectrum_checks::run_spectrum_checks())
         .chain(compress_checks::run_compress_checks())
         .chain(saturate_checks::run_saturate_checks())
+        .chain(amp_checks::run_amp_checks())
         .chain(loudness_checks::run_loudness_checks())
     {
         results.push(GateResult {
@@ -985,6 +989,13 @@ fn main() -> ExitCode {
             }
         },
         "compress" => match compress_cmd::run_compress_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        "amp" => match amp_cmd::run_amp_cmd(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");

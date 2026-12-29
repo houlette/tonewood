@@ -2,6 +2,7 @@
 //! I/O, deterministic signal generators, and automated null-cancellation
 //! verification utilities for Tonewood.
 
+pub mod amp;
 pub mod buffer;
 pub mod click;
 pub mod compressor;
@@ -11,6 +12,7 @@ pub mod eq;
 pub mod limiter;
 pub mod loudness;
 pub mod map_click;
+mod oversample;
 pub mod reverb;
 pub mod sample_rate;
 pub mod saturation;
@@ -24,6 +26,7 @@ pub mod verify;
 pub mod wav;
 pub mod wav_stream;
 
+pub use amp::{Amp, AmpKind, AmpSettings, AMP_GAIN, AMP_OUTPUT_DB, AMP_TONE_DB};
 pub use buffer::{MasterBusAccumulator64, PlanarAudioBuffer};
 pub use click::{
     mix_click, ClickConfig, ClickGenerator, ClickRouting, TapTempo, MAX_BPM, MIN_BPM,

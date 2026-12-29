@@ -68,7 +68,8 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # click-free play/stop/locate, 1000 clips,
 # EQ curves, null, dynamics and automation, spectrum levels and masking,
 # compressor curves, null, release and automation, saturation harmonics, null,
-# wrong notes and automation, loudness and true-peak limiter)
+# wrong notes and automation, amp tone, overdrive, wrong notes and automation,
+# loudness and true-peak limiter)
 cargo run -p daw-cli -- verify
 
 # Render a saved song as it plays
@@ -208,6 +209,29 @@ cargo run -p daw-cli -- saturate --input vocal.wav --output test-renders/vocal-t
 ```
 
 These are simple curves, not models of particular machines: there is no hiss, flutter, head bump or hysteresis. Up to 12 dB of drive, wrong notes from a 7.9 kHz tone at -6 dBFS stay about 100 dB below it. At the full 24 dB, on tape, they come up to 44 dB below it; lower tones stay much cleaner. Nobody has judged it by ear. **No song uses it yet**, as with the EQ and the compressor.
+
+### Guitar and bass amps (P4.3, headless)
+
+`Amp` in `tonewood-dsp` sends a clean recording (DI) through a chain of tube-like stages that overdrive one another, with bass, mid and treble before the last one.
+
+| Kind | For | Gain from 0 to 10 |
+|---|---|---|
+| `clean` | scooped mids, bright highs | clean, to breaking up when played hard |
+| `crunch` | forward mids | breaking up, to full overdrive |
+| `lead` | long, singing notes with tight lows | overdriven throughout |
+| `bass` | bass, with the lowest notes kept whole | clean, to a growl |
+
+**It has no speaker**, so on its own it is bright and buzzy, like the output of a real amp. A speaker cabinet belongs after it.
+
+It runs at 8 times the sample rate (4 times at 88.2 and 96 kHz) and is always 31 samples late (0.6 ms at 48 kHz), which it reports. Switched off, the audio is bit for bit the same. More gain is louder until it is fully overdriven; `--match` keeps the loudness of the recording.
+
+```bash
+# An overdriven rhythm guitar, as loud as the DI was
+cargo run -p daw-cli -- amp --input guitar-di.wav --output test-renders/guitar-crunch.wav \
+  --kind crunch --gain 5 --treble -2 --match
+```
+
+These are simple stages voiced for a purpose, not models of particular amps: there is no sagging power supply, hum or noise, and no reverb or tremolo. High gain also brings up the noise of the recording. At full gain, wrong notes from tones up to 4.7 kHz at -12 dBFS stay at least 88 dB below them. An amp takes 2 to 3% of one core at 48 kHz on a Linux VM. It has no blend of its own yet. The voicing was set by judgment, **nobody has listened to it**, and it has not been tried with a real guitar or bass. **No song uses it yet**, as with the other effects.
 
 ### Loudness, true peak and the limiter (P6.2, headless)
 
