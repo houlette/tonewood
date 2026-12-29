@@ -59,7 +59,7 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 
 # Run automated headless DSP verification suite (< -130 dBFS null gates,
 # Dirac-impulse PDC 0-sample drift, sidechain PDC, 1000-track 64f summing,
-# serial-vs-parallel bit identity, SSD streaming null / underrun / restart,
+# serial-vs-parallel bit identity, SSD streaming null / underrun / restart / open files,
 # BWF capture TimeReference, click accuracy, Tap Tempo, 128-stream RAM budget,
 # safety latch, headphone limiter, cue tilt, unprinted reverb, hardware-direct
 # mode, MIDI timing,
@@ -112,6 +112,7 @@ Run `./scripts/verify-p2-1.sh` to execute formatting, Clippy (`-D warnings`), te
 
 - **Direct-from-disk SSD streaming** (`tonewood-kernel/src/streaming.rs`): each clip keeps only a decoded transient head in RAM (96 KB default, 64–128 KB, raised to two maximum-size audio blocks where channel count or block size needs more); a background `DiskStreamer` thread tops up a per-voice lock-free `f32` ring (`sample_ring.rs`). 128 stereo streams use ≈ 40 MiB resident, far inside the 1.5 GB budget.
 - **Underruns** output silence, are counted in `StreamTelemetry`, and the missed samples are discarded when they arrive so the voice never drifts off the timeline. **Restart from top** uses a lock-free request → ack → drained handshake covered by the resident head (glitch-free).
+- **Open files:** a `DiskStreamer` holds at most 160 files open, however many clips it streams, so it fits under the macOS limit of 256. Files open and close on the disk thread, a ring ahead of the sound; a clip that fits in its resident head needs none after loading. A file that is missing or changed when it is opened again counts as an I/O error in `StreamTelemetry`, and its clip is silent until the next restart or locate.
 - **BWF capture** (`capture.rs`, `tonewood-dsp/src/wav_stream.rs`): the audio-thread `CaptureTap` interleaves armed inputs into a lock-free ring; a `CaptureWriter` thread streams 24-bit PCM or 32-bit float Broadcast WAV to a pre-created file and stamps the punch-in frame as the `bext` `TimeReference`. A take must be armed before punch-in. Overflow never blocks: dropped frames are counted and written as exactly that much silence, keeping the timeline. While recording, the header is patched about every second (data synced about every five) so an interrupted take stays readable; a write error finalizes what reached the disk.
 - **Metronome** (`tonewood-dsp/src/click.rs`): beat `k` lands at `ceil(origin + k · samples_per_beat)` (no accumulation ⇒ zero drift over hours at non-integer tempos), `set_bpm` changes tempo live on the next beat (even if a loop jump comes first) and is remembered so a rewind replays the same grid, `set_song_bpm` sets the whole grid from origin 0, bar accents, cue-only routing by default (mains stay silent). `TapTempo` averages up to 8 taps and resets after a gap of more than one beat at 20 BPM (3 s) plus 150 ms.
 

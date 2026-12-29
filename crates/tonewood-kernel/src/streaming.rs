@@ -18,14 +18,24 @@
 //!   glitch-free. The audio thread confirms during its first block, so that
 //!   block must come wholly from the head; the second gives a background disk
 //!   thread a block period to refill before the tail is needed.
+//! * **Open files** are bounded: a [`DiskStreamer`] holds at most
+//!   [`DiskStreamer::with_max_open_files`] at once, however many voices it
+//!   has, and fewer if the process runs out of descriptors. A voice's file is
+//!   opened when its ring wants more and closed once the clip is queued to its
+//!   end, or when another voice needs the place. That happens on the disk
+//!   thread, a ring ahead of the sound.
+//! * **Disk errors**, including a file that is gone or no longer the same when
+//!   it is opened again, are counted in [`StreamTelemetry::io_errors`]. The
+//!   voice then plays silence and does not try again until the next restart or
+//!   locate.
 
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::{self, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use rtsan_standalone::nonblocking;
 use tonewood_dsp::{decode_interleaved, read_bwf_layout, WavError, WavLayout};
@@ -37,6 +47,10 @@ pub const MIN_PRELOAD_BYTES: usize = 64 * 1024;
 pub const MAX_PRELOAD_BYTES: usize = 128 * 1024;
 /// Spec memory budget for the core DAW on a 128-stream project.
 pub const STREAMING_MEMORY_BUDGET_BYTES: u64 = 1536 * 1024 * 1024;
+
+/// Files a [`DiskStreamer`] holds open by default: more than the 128 streams
+/// that must play at once, and well under the macOS limit of 256.
+pub const DEFAULT_MAX_OPEN_FILES: usize = 160;
 
 /// Streaming voice construction parameters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,6 +150,7 @@ pub struct StreamTelemetry {
     pub underrun_events: u64,
     pub frames_played: u64,
     pub disk_frames_read: u64,
+    /// Files that could not be opened again, and reads that failed.
     pub io_errors: u64,
 }
 
@@ -181,11 +196,51 @@ pub struct StreamVoice {
     scratch: Box<[f32]>,
 }
 
+/// Tells a file from another under the same name, or from itself rewritten.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Identity {
+    length: u64,
+    modified: Option<SystemTime>,
+    /// Device and inode.
+    node: Option<(u64, u64)>,
+}
+
+impl Identity {
+    fn of(m: &Metadata) -> Self {
+        #[cfg(unix)]
+        let node = {
+            use std::os::unix::fs::MetadataExt;
+            Some((m.dev(), m.ino()))
+        };
+        #[cfg(not(unix))]
+        let node = None;
+        Self {
+            length: m.len(),
+            modified: m.modified().ok(),
+            node,
+        }
+    }
+}
+
+/// `EMFILE` or `ENFILE`, which have these numbers on macOS and Linux.
+fn out_of_descriptors(e: &io::Error) -> bool {
+    cfg!(unix) && matches!(e.raw_os_error(), Some(23 | 24))
+}
+
 /// Disk-thread side of a streamed clip.
 pub struct DiskVoice {
     shared: Arc<VoiceShared>,
     ring: SampleRingProducer,
-    file: File,
+    path: PathBuf,
+    identity: Identity,
+    /// Open only while the tail is being read.
+    file: Option<File>,
+    /// When the file was last used, on the [`DiskStreamer`]'s count.
+    used: u64,
+    /// Set by an error until the next restart or locate.
+    failed: bool,
+    /// Queued frames that leave time to wait for a whole chunk.
+    comfortable_frames: usize,
     layout: WavLayout,
     channels: usize,
     next_frame: u64,
@@ -209,6 +264,7 @@ pub fn open_stream(
     let head_frames = (config.head_frames(ch) as u64).min(layout.frames) as usize;
 
     let mut file = File::open(path)?;
+    let identity = Identity::of(&file.metadata()?);
     let mut head_bytes = vec![0_u8; head_frames * frame_bytes];
     file.seek(SeekFrom::Start(layout.data_offset))?;
     file.read_exact(&mut head_bytes)?;
@@ -239,7 +295,12 @@ pub fn open_stream(
     let disk = DiskVoice {
         shared,
         ring: ring_tx,
-        file,
+        path: path.to_path_buf(),
+        identity,
+        file: None,
+        used: 0,
+        failed: false,
+        comfortable_frames: 2 * max_block,
         channels: ch,
         next_frame: head_frames as u64,
         generation: 0,
@@ -462,9 +523,25 @@ impl DiskVoice {
         (self.bytes.len() + self.samples.len() * 4) as u64
     }
 
+    /// Whether this voice holds its file open.
+    pub fn is_open(&self) -> bool {
+        self.file.is_some()
+    }
+
     /// One non-blocking service pass: handles restart requests and tops up
-    /// the ring by at most one chunk. Returns frames queued.
+    /// the ring by at most one chunk. Returns frames queued. An error is
+    /// returned once; the voice then waits for the next restart or locate.
     pub fn service(&mut self) -> io::Result<usize> {
+        let frames = self.wanted();
+        if frames == 0 {
+            return Ok(0);
+        }
+        let result = self.open().and_then(|()| self.read(frames));
+        self.note(result)
+    }
+
+    /// Answers a restart request and returns the frames to read now.
+    fn wanted(&mut self) -> usize {
         let req = self.shared.restart_req.load(Ordering::Acquire);
         if req != self.generation {
             // Handshake step 2: stop stale writes, move to the new tail start.
@@ -472,31 +549,57 @@ impl DiskVoice {
             self.generation = req;
             self.next_frame = self.shared.restart_frame.load(Ordering::Relaxed);
             self.awaiting_drain = true;
+            self.failed = false;
             self.shared.restart_ack.store(req, Ordering::Release);
-            return Ok(0);
+            return 0;
         }
         if self.awaiting_drain {
             if self.shared.drained.load(Ordering::Acquire) != self.generation {
-                return Ok(0);
+                return 0;
             }
             self.awaiting_drain = false;
         }
-        if self.next_frame >= self.layout.frames {
-            return Ok(0);
+        if self.failed || self.next_frame >= self.layout.frames {
+            return 0;
         }
+        let left = self.layout.frames - self.next_frame;
+        let space = self.ring.available_write() / self.channels;
+        let frames = space.min(self.read_chunk_frames).min(left as usize);
+        // Opening a file for a few frames at a time would cost more than
+        // reading them, so a closed one waits for a chunk while it can.
+        let queued = self.ring.capacity() / self.channels - space;
+        let partial = frames < self.read_chunk_frames && (frames as u64) < left;
+        if self.file.is_none() && partial && queued >= self.comfortable_frames {
+            return 0;
+        }
+        frames
+    }
+
+    /// Opens the file if it is closed, checking that it is still the same one.
+    fn open(&mut self) -> io::Result<()> {
+        if self.file.is_none() {
+            let file = File::open(&self.path)?;
+            if Identity::of(&file.metadata()?) != self.identity {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "the file has changed since it was loaded",
+                ));
+            }
+            self.file = Some(file);
+        }
+        Ok(())
+    }
+
+    /// Queues `frames` from the open file, and closes it after the last.
+    fn read(&mut self, frames: usize) -> io::Result<usize> {
         let ch = self.channels;
-        let frames = (self.ring.available_write() / ch)
-            .min(self.read_chunk_frames)
-            .min((self.layout.frames - self.next_frame) as usize);
-        if frames == 0 {
-            return Ok(0);
-        }
         let fb = self.layout.frame_bytes();
         let nbytes = frames * fb;
-        self.file.seek(SeekFrom::Start(
+        let file = self.file.as_mut().expect("opened before reading");
+        file.seek(SeekFrom::Start(
             self.layout.data_offset + self.next_frame * fb as u64,
         ))?;
-        self.file.read_exact(&mut self.bytes[..nbytes])?;
+        file.read_exact(&mut self.bytes[..nbytes])?;
         decode_interleaved(
             &self.bytes[..nbytes],
             self.layout.spec.bit_depth,
@@ -505,10 +608,23 @@ impl DiskVoice {
         let written = self.ring.write(&self.samples[..frames * ch]);
         debug_assert_eq!(written, frames * ch);
         self.next_frame += frames as u64;
+        if self.next_frame >= self.layout.frames {
+            self.file = None;
+        }
         self.shared
             .disk_frames_read
             .fetch_add(frames as u64, Ordering::Relaxed);
         Ok(frames)
+    }
+
+    /// Counts an error and gives the file up.
+    fn note(&mut self, result: io::Result<usize>) -> io::Result<usize> {
+        if result.is_err() {
+            self.failed = true;
+            self.file = None;
+            self.shared.io_errors.fetch_add(1, Ordering::Relaxed);
+        }
+        result
     }
 
     /// Services until the ring is full or the clip is fully queued.
@@ -525,10 +641,20 @@ impl DiskVoice {
     }
 }
 
-/// Owns every [`DiskVoice`] and services them round-robin.
-#[derive(Default)]
+/// Owns every [`DiskVoice`] and services them round-robin, with a bounded
+/// number of files open.
 pub struct DiskStreamer {
     voices: Vec<DiskVoice>,
+    max_open_files: usize,
+    peak_open_files: usize,
+    /// Counts reads, to find the file that has gone unused the longest.
+    clock: u64,
+}
+
+impl Default for DiskStreamer {
+    fn default() -> Self {
+        Self::with_max_open_files(DEFAULT_MAX_OPEN_FILES)
+    }
 }
 
 impl DiskStreamer {
@@ -536,8 +662,63 @@ impl DiskStreamer {
         Self::default()
     }
 
-    pub fn add(&mut self, voice: DiskVoice) {
+    /// Holds at most `max` files open (at least one). More voices than that
+    /// can still play at once; their files are then opened for each chunk.
+    pub fn with_max_open_files(max: usize) -> Self {
+        Self {
+            voices: Vec::new(),
+            max_open_files: max.max(1),
+            peak_open_files: 0,
+            clock: 0,
+        }
+    }
+
+    pub fn add(&mut self, mut voice: DiskVoice) {
+        // It may have been serviced alone, outside the limit.
+        voice.file = None;
+        voice.used = 0;
         self.voices.push(voice);
+    }
+
+    pub fn open_files(&self) -> usize {
+        self.voices.iter().filter(|v| v.is_open()).count()
+    }
+
+    /// The most files held open at once so far.
+    pub fn peak_open_files(&self) -> usize {
+        self.peak_open_files
+    }
+
+    /// Closes the file that has gone unused the longest. False with none open.
+    fn close_oldest(&mut self) -> bool {
+        let open = self.voices.iter_mut().filter(|v| v.is_open());
+        match open.min_by_key(|v| v.used) {
+            Some(voice) => {
+                voice.file = None;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Opens voice `i`'s file, first closing others as the limit, or a process
+    /// out of descriptors, requires.
+    fn open(&mut self, i: usize) -> io::Result<()> {
+        if self.voices[i].is_open() {
+            return Ok(());
+        }
+        while self.open_files() >= self.max_open_files {
+            self.close_oldest();
+        }
+        loop {
+            match self.voices[i].open() {
+                Err(e) if out_of_descriptors(&e) && self.close_oldest() => {}
+                Err(e) => return Err(e),
+                Ok(()) => break,
+            }
+        }
+        self.peak_open_files = self.peak_open_files.max(self.open_files());
+        Ok(())
     }
 
     pub fn voice_count(&self) -> usize {
@@ -551,13 +732,18 @@ impl DiskStreamer {
     /// One pass over every voice. Returns frames queued in total.
     pub fn service_all(&mut self) -> usize {
         let mut total = 0;
-        for v in &mut self.voices {
-            match v.service() {
-                Ok(n) => total += n,
-                Err(_) => {
-                    v.shared.io_errors.fetch_add(1, Ordering::Relaxed);
-                }
+        for i in 0..self.voices.len() {
+            let frames = self.voices[i].wanted();
+            if frames == 0 {
+                continue;
             }
+            self.clock += 1;
+            self.voices[i].used = self.clock;
+            let opened = self.open(i);
+            let voice = &mut self.voices[i];
+            let result = opened.and_then(|()| voice.read(frames));
+            // Counted in the voice's telemetry.
+            total += voice.note(result).unwrap_or(0);
         }
         total
     }

@@ -1,7 +1,6 @@
-//! The open file limit. Every streamed voice holds a file open and macOS
-//! starts processes with a limit of 256, so applications raise the soft limit
-//! at start-up. Sharing descriptors between voices (issue #31) is the lasting
-//! fix.
+//! The open file limit. macOS starts processes with a limit of 256, so
+//! applications raise the soft limit at start-up. Streaming stays under 256 by
+//! itself (see [`crate::streaming`]); this leaves room for everything else.
 
 use std::io;
 
