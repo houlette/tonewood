@@ -65,7 +65,8 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # .songproj round trip, undo across restarts, torn journal, newer format,
 # tempo map round trip, curves, odd bars, block size, cues off the mains,
 # song playback null, clip placement, crossfade power, locate,
-# click-free play/stop/locate, 1000 clips)
+# click-free play/stop/locate, 1000 clips,
+# EQ curves, null, dynamics and automation, loudness and true-peak limiter)
 cargo run -p daw-cli -- verify
 
 # Render a saved song as it plays
@@ -143,6 +144,18 @@ cargo run -p daw-cli -- project click "River.songproj" --out test-renders/headph
 ```bash
 cargo run -p daw-cli -- project render "River.songproj" --out test-renders/river.wav --bit-depth 24
 ```
+
+### The channel EQ (P4.3, first headless part)
+
+`ParametricEq` in `tonewood-dsp` has 12 bands: bell, shelves, tilt, notch, and cuts of 12 to 96 dB per octave, each on the stereo signal or only its middle or sides. Bands with a gain can be dynamic, turning their range down or up when it gets loud. It adds no latency, and its curves follow the analog ones up to the top of the spectrum instead of being squeezed there: at 44.1 kHz, bells and shelves of up to 12 dB are within 1.6 dB of them for bands up to 16 kHz, and much closer lower down. Settings can change at any time without clicks and with the same result at any block size, and `response_db` gives the curve to draw.
+
+```bash
+# Rumble out, 3 dB less mud, and up to 6 dB less 3 kHz when it gets loud
+cargo run -p daw-cli -- eq --input take.wav --output test-renders/take-eq.wav \
+  --band lowcut:80:24 --band bell:250:-3:1.2 --band bell:3000:0:2:-30/4/-6
+```
+
+**No song uses it yet**: it is not in the song file, playback or a UI. The spectrum analyzer, the masking overlay and the other effects of `[P4.3]` are still to come, and nobody has judged it by ear.
 
 ### Loudness, true peak and the limiter (P6.2, headless)
 
