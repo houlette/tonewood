@@ -11,6 +11,8 @@ mod compress_checks;
 mod compress_cmd;
 mod de_ess_checks;
 mod de_ess_cmd;
+mod drum_gate_checks;
+mod drum_gate_cmd;
 mod eq_checks;
 mod eq_cmd;
 mod graph_checks;
@@ -397,7 +399,8 @@ fn run_verify(json: bool) -> bool {
     // 52-56. P4.3 cabinet: null, timing, sample rates, files, automation
     // 57-60. P4.3 amp: curves, off and overdrive, wrong notes, automation
     // 61-64. P4.3 de-esser: curve, null, what it touches, automation
-    // 65-68. P4.3 transient shaper: curves, null, hits, automation
+    // 65-68. P4.3 drum gate: curve, null, timing, automation
+    // 69-72. P4.3 transient shaper: curves, null, hits, automation
     // Last: P6.2 loudness and true-peak calibration, true-peak limiter
     for c in graph_checks::run_graph_checks()
         .into_iter()
@@ -414,6 +417,7 @@ fn run_verify(json: bool) -> bool {
         .chain(cabinet_checks::run_cabinet_checks())
         .chain(amp_checks::run_amp_checks())
         .chain(de_ess_checks::run_de_ess_checks())
+        .chain(drum_gate_checks::run_drum_gate_checks())
         .chain(transient_checks::run_transient_checks())
         .chain(loudness_checks::run_loudness_checks())
     {
@@ -1036,6 +1040,13 @@ fn main() -> ExitCode {
             }
         },
         "de-ess" => match de_ess_cmd::run_de_ess_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        "drum-gate" => match drum_gate_cmd::run_drum_gate_cmd(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");

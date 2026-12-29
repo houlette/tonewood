@@ -72,6 +72,7 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # wrong notes and automation, cabinet null, timing, sample rates, files and
 # automation, amp tone, overdrive, wrong notes and automation,
 # de-esser curve, null, level and automation,
+# drum gate curve, null, timing and automation,
 # transient shaper curves, null, hits and automation,
 # loudness and true-peak limiter)
 cargo run -p daw-cli -- verify
@@ -312,6 +313,20 @@ cargo run -p daw-cli -- de-ess --input vocal.wav --output test-renders/vocal-sof
 ```
 
 It has only met synthetic sounds so far: no real vocal, and nobody has judged it by ear. **No song uses it yet**, as with the EQ and the compressor.
+
+### The drum gate and expander (P4.3, headless)
+
+`DrumGate` in `tonewood-dsp` turns a drum's microphone down between its hits, so that the rest of the kit does not come through. At its highest ratio it is a gate; at a low one it is an expander, which turns quiet sounds down more the quieter they are. It opens at the threshold and closes a set distance below it, after a hold, so that a ringing drum does not make it flutter. What it listens to can be narrowed to the drum's own range, and `listen` plays just that.
+
+It adds no latency, keeps the stereo image in place, and is bit for bit out of the way while open. Having no latency also means that it cannot open before a hit: at the default attack of 0.1 ms, a hit that starts at its very top loses about 0.6 dB of its peak.
+
+```bash
+# Close a snare's microphone between hits, without letting the hi-hat or kick open it
+cargo run -p daw-cli -- drum-gate --input snare.wav --output test-renders/snare-gated.wav \
+  --threshold -24 --most 30 --key-low-cut 120 --key-high-cut 2000
+```
+
+It has only met synthetic drums so far, and nobody has judged it by ear. It listens to its own microphone only: another drum cannot open or close it. **No song uses it yet**, as with the EQ and the compressor.
 
 ### The transient shaper (P4.3, headless)
 
