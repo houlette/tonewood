@@ -13,6 +13,8 @@ const BEXT_CHUNK_SIZE: usize = 602;
 const BEXT_TIME_REF_OFFSET: usize = 256 + 32 + 32 + 10 + 8; // 338
 const FORMAT_PCM: u16 = 0x0001;
 const FORMAT_IEEE_FLOAT: u16 = 0x0003;
+/// The real format tag is further on in the `fmt ` chunk.
+const FORMAT_EXTENSIBLE: u16 = 0xFFFE;
 
 /// Supported Broadcast WAV sample encodings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,8 +220,12 @@ pub fn write_bwf_wav(
     Ok(())
 }
 
-/// Reads a Broadcast WAV (`Float32` or `Pcm24`) file into planar `f32` channels
-/// and extracts EBU Tech 3285 `bext` `time_reference` when present.
+/// Reads a Broadcast WAV file into planar `f32` channels and extracts EBU Tech
+/// 3285 `bext` `time_reference` when present.
+///
+/// Besides what [`write_bwf_wav`] writes, it takes 16-bit and 32-bit PCM, as
+/// other people's files often have. Their `bit_depth` is the one to write them
+/// back in: [`WavBitDepth::Pcm24`] and [`WavBitDepth::Float32`].
 pub fn read_bwf_wav(path: impl AsRef<Path>) -> Result<DecodedWav, WavError> {
     let mut file = File::open(path)?;
     let mut bytes = Vec::new();
@@ -268,7 +274,12 @@ pub fn read_bwf_wav(path: impl AsRef<Path>) -> Result<DecodedWav, WavError> {
                 if payload.len() < 16 {
                     return Err(WavError::InvalidHeader("short fmt chunk"));
                 }
-                fmt_tag = Some(u16::from_le_bytes([payload[0], payload[1]]));
+                let tag = u16::from_le_bytes([payload[0], payload[1]]);
+                fmt_tag = Some(if tag == FORMAT_EXTENSIBLE && payload.len() >= 26 {
+                    u16::from_le_bytes([payload[24], payload[25]])
+                } else {
+                    tag
+                });
                 channels = Some(u16::from_le_bytes([payload[2], payload[3]]));
                 let sr_hz = u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]);
                 sample_rate = Some(
@@ -317,7 +328,8 @@ pub fn read_bwf_wav(path: impl AsRef<Path>) -> Result<DecodedWav, WavError> {
 
     let bit_depth = match (fmt_tag, bps) {
         (FORMAT_IEEE_FLOAT, 32) => WavBitDepth::Float32,
-        (FORMAT_PCM, 24) => WavBitDepth::Pcm24,
+        (FORMAT_PCM, 16 | 24) => WavBitDepth::Pcm24,
+        (FORMAT_PCM, 32) => WavBitDepth::Float32,
         _ => {
             return Err(WavError::UnsupportedFormat(format!(
                 "format_tag={fmt_tag:#x}, bits_per_sample={bps}"
@@ -325,7 +337,7 @@ pub fn read_bwf_wav(path: impl AsRef<Path>) -> Result<DecodedWav, WavError> {
         }
     };
 
-    let bytes_per_sample = bit_depth.bytes_per_sample();
+    let bytes_per_sample = usize::from(bps / 8);
     let frame_size = ch_count as usize * bytes_per_sample;
     if data.len() % frame_size != 0 {
         return Err(WavError::InvalidHeader(
@@ -339,20 +351,18 @@ pub fn read_bwf_wav(path: impl AsRef<Path>) -> Result<DecodedWav, WavError> {
         let base = f * frame_size;
         for (ch, dst) in planar.iter_mut().enumerate() {
             let idx = base + ch * bytes_per_sample;
-            let sample = match bit_depth {
-                WavBitDepth::Float32 => {
-                    f32::from_le_bytes([data[idx], data[idx + 1], data[idx + 2], data[idx + 3]])
+            let sample = match (fmt_tag, &data[idx..idx + bytes_per_sample]) {
+                (FORMAT_IEEE_FLOAT, &[a, b, c, d]) => f32::from_le_bytes([a, b, c, d]),
+                (_, &[a, b, c, d]) => {
+                    (f64::from(i32::from_le_bytes([a, b, c, d])) / 2_147_483_648.0) as f32
                 }
-                WavBitDepth::Pcm24 => {
-                    // Sign-extend 24-bit little-endian signed integer to i32.
-                    let sign = if (data[idx + 2] & 0x80) != 0 {
-                        0xFF
-                    } else {
-                        0x00
-                    };
-                    let val = i32::from_le_bytes([data[idx], data[idx + 1], data[idx + 2], sign]);
-                    (val as f64 / 8_388_607.0) as f32
+                (_, &[a, b, c]) => {
+                    // Shifting down from the top extends the sign.
+                    let val = i32::from_le_bytes([0, a, b, c]) >> 8;
+                    (f64::from(val) / 8_388_607.0) as f32
                 }
+                (_, &[a, b]) => f32::from(i16::from_le_bytes([a, b])) / 32_768.0,
+                _ => unreachable!("only 2, 3 or 4 bytes get this far"),
             };
             dst.push(sample);
         }
@@ -434,5 +444,58 @@ mod tests {
             "24-bit PCM quantization residual {} dBFS too high",
             report.peak_residual_dbfs
         );
+    }
+
+    /// A plain file: `fmt ` and `data` only.
+    fn plain_wav(tag: u16, bits: u16, extension: &[u8], data: &[u8]) -> Vec<u8> {
+        let mut out = b"RIFF\0\0\0\0WAVEfmt ".to_vec();
+        out.extend((16 + extension.len() as u32).to_le_bytes());
+        out.extend(tag.to_le_bytes());
+        out.extend(1_u16.to_le_bytes());
+        out.extend(44_100_u32.to_le_bytes());
+        out.extend((44_100 * u32::from(bits) / 8).to_le_bytes());
+        out.extend((bits / 8).to_le_bytes());
+        out.extend(bits.to_le_bytes());
+        out.extend(extension);
+        out.extend(b"data");
+        out.extend((data.len() as u32).to_le_bytes());
+        out.extend(data);
+        let size = out.len() as u32 - 8;
+        out[4..8].copy_from_slice(&size.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn reads_the_formats_other_programs_write() {
+        let mut extension = vec![22, 0, 24, 0, 4, 0, 0, 0];
+        extension.extend([
+            1, 0, 0, 0, 0, 0, 16, 0, 0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71,
+        ]);
+        let of = |values: [i32; 3], bytes: usize| -> Vec<u8> {
+            let bytes = values.map(|v| v.to_le_bytes()[..bytes].to_vec());
+            bytes.concat()
+        };
+        let files = [
+            plain_wav(1, 16, &[], &of([16_384, -32_768, 0], 2)),
+            plain_wav(1, 32, &[], &of([1 << 30, i32::MIN, 0], 4)),
+            plain_wav(0xFFFE, 24, &extension, &of([4_194_304, -8_388_607, 0], 3)),
+        ];
+        for (i, bytes) in files.iter().enumerate() {
+            let path = temp_wav_path("foreign");
+            std::fs::write(&path, bytes).unwrap();
+            let wav = read_bwf_wav(&path);
+            let _ = std::fs::remove_file(&path);
+            let samples = &wav.unwrap().channels[0];
+            let off = samples.iter().zip([0.5, -1.0, 0.0]).map(|(a, b)| a - b);
+            assert!(
+                off.clone().all(|x| x.abs() < 1.0e-6),
+                "file {i}: {samples:?}"
+            );
+        }
+        let path = temp_wav_path("8bit");
+        std::fs::write(&path, plain_wav(1, 8, &[], &[128, 0])).unwrap();
+        let refused = read_bwf_wav(&path);
+        let _ = std::fs::remove_file(&path);
+        assert!(matches!(refused, Err(WavError::UnsupportedFormat(_))));
     }
 }
