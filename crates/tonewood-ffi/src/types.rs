@@ -4,7 +4,7 @@
 use std::ffi::c_char;
 
 /// Changes whenever a struct, constant or function here changes incompatibly.
-pub const TONEWOOD_ABI_VERSION: u32 = 1;
+pub const TONEWOOD_ABI_VERSION: u32 = 2;
 
 /// Channels a status reports meters for; also the most a device can use.
 pub const TONEWOOD_MAX_CHANNELS: usize = 64;
@@ -56,6 +56,13 @@ pub const TONEWOOD_EVENT_MIDI_CHANGED: u32 = 6;
 /// The bridge itself stopped. Nothing further will be answered.
 pub const TONEWOOD_EVENT_BRIDGE_FAILED: u32 = 7;
 
+/// The song given to `tonewood_set_song` was made ready for the open device,
+/// taken in again after an edit, or found to have audio that cannot be played.
+/// `code` is OK if it plays: then `value0` recordings are silent, `value1` of
+/// them because their files are missing, and `text` says which. Else `code` and
+/// `text` say why none of it plays, or why an edit is not heard.
+pub const TONEWOOD_EVENT_SONG: u32 = 8;
+
 /// `TonewoodEvent.code`.
 pub const TONEWOOD_CODE_OK: i32 = 0;
 pub const TONEWOOD_CODE_NOT_OPEN: i32 = 1;
@@ -94,6 +101,10 @@ pub const TONEWOOD_CODE_INTERNAL: i32 = 26;
 pub const TONEWOOD_CODE_ALIASES_PENDING: i32 = 27;
 /// Saving would replace a file this bridge has not loaded. Load it first.
 pub const TONEWOOD_CODE_ALIAS_NOT_LOADED: i32 = 28;
+/// The song has recordings at another sample rate than the device's.
+pub const TONEWOOD_CODE_SONG_RATE: i32 = 29;
+/// The song cannot be played for another reason.
+pub const TONEWOOD_CODE_SONG_ERROR: i32 = 30;
 
 /// `TonewoodStatus.state`.
 pub const TONEWOOD_STATE_CLOSED: u32 = 0;
@@ -159,7 +170,7 @@ pub struct TonewoodStatus {
     /// Transport frame at the start of the last audio block...
     pub transport_frame: u64,
     /// ...and when that block's input was captured, on the clock of
-    /// `tonewood_host_time_ns`. While playing, the frame at time `t` is
+    /// `tonewood_host_time_ns`. While playing and not waiting, the frame at time `t` is
     /// `transport_frame + (t - transport_host_ns) * sample_rate_hz / 1e9`,
     /// heard later by the output latency.
     pub transport_host_ns: u64,
@@ -171,6 +182,9 @@ pub struct TonewoodStatus {
     /// MIDI events received since the session opened, and those lost.
     pub midi_events: u64,
     pub midi_dropped: u64,
+    /// Frames of the song that were silent because the disk was late, summed
+    /// over what plays at once, since the song was made ready.
+    pub song_missed_frames: u64,
     /// Current generation of the device, MIDI and alias lists.
     pub snapshot_generation: u64,
     pub state: u32,
@@ -200,7 +214,10 @@ pub struct TonewoodStatus {
     /// was switched off when this began; arm, punch-in and turning it on are
     /// refused meanwhile. Names don't count.
     pub aliases_pending: u8,
-    pub reserved: [u8; 7],
+    /// Told to play, but the song is still being read: the transport stands
+    /// still until it is ready.
+    pub waiting: u8,
+    pub reserved: [u8; 6],
     pub input_peak: [f32; TONEWOOD_MAX_CHANNELS],
     pub output_peak: [f32; TONEWOOD_MAX_CHANNELS],
 }
@@ -345,7 +362,7 @@ pub struct TonewoodPlace {
 
 // The status is published as 64-bit words, so it must have no padding.
 const _: () = assert!(
-    std::mem::size_of::<TonewoodStatus>() == 9 * 8 + 8 * 4 + 16 + 2 * 4 * TONEWOOD_MAX_CHANNELS
+    std::mem::size_of::<TonewoodStatus>() == 10 * 8 + 8 * 4 + 16 + 2 * 4 * TONEWOOD_MAX_CHANNELS
 );
 
 /// `text`, cut at a character boundary (and at any NUL) to fit and terminate.

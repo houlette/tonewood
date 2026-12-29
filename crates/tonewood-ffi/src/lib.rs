@@ -28,6 +28,7 @@
 
 mod bridge;
 mod control;
+mod player;
 mod publish;
 mod sim;
 mod song;

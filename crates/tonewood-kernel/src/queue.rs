@@ -120,6 +120,13 @@ impl<T> SpscConsumer<T> {
         self.inner.buffer.len()
     }
 
+    /// Whether there was nothing to dequeue at this moment.
+    #[inline]
+    #[nonblocking]
+    pub fn is_empty(&self) -> bool {
+        self.inner.head.load(Ordering::Relaxed) == self.inner.tail.load(Ordering::Acquire)
+    }
+
     /// Attempts to dequeue the next item without blocking or allocating.
     #[inline]
     #[nonblocking]
