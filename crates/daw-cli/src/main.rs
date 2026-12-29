@@ -19,6 +19,8 @@ mod drum_gate_checks;
 mod drum_gate_cmd;
 mod eq_checks;
 mod eq_cmd;
+mod gain_checks;
+mod gain_cmd;
 mod graph_checks;
 mod hardware;
 mod headphones;
@@ -410,6 +412,7 @@ fn run_verify(json: bool) -> bool {
     // 73-76. P4.3 channel reverb: decay, null, silence, automation
     // 77-80. P4.3 convolution reverb: null, timing, files, automation
     // 81-84. P4.3 channel delay: timing, null, ducking, automation
+    // 85-87. P4.3 gain, trim and polarity: levels, null, automation
     // Last: P6.2 loudness and true-peak calibration, true-peak limiter
     for c in graph_checks::run_graph_checks()
         .into_iter()
@@ -431,6 +434,7 @@ fn run_verify(json: bool) -> bool {
         .chain(reverb_checks::run_reverb_checks())
         .chain(convolve_checks::run_convolve_checks())
         .chain(delay_checks::run_delay_checks())
+        .chain(gain_checks::run_gain_checks())
         .chain(loudness_checks::run_loudness_checks())
     {
         results.push(GateResult {
@@ -623,6 +627,8 @@ fn print_usage() {
                       [--feedback 0.35] [--low-cut 150] [--high-cut 5000] [--ping-pong]\n\
                       [--duck 9] [--duck-threshold -36] [--duck-release 250] [--blend 0.25]\n\
                       [--bit-depth 32f|24]\n\
+           daw-cli gain --input <PATH> --output <PATH> [--gain 0.0] [--trim-left 0.0]\n\
+                      [--trim-right 0.0] [--invert left|right|both] [--bit-depth 32f|24]\n\
            daw-cli project new <NAME.songproj> [--title <TITLE>]\n\
            daw-cli project info|check <NAME.songproj>\n\
            daw-cli project click <NAME.songproj> --out <PATH> [--sample-rate 48000] [--cues]\n\
@@ -1082,6 +1088,13 @@ fn main() -> ExitCode {
             }
         },
         "transient" => match transient_cmd::run_transient_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        "gain" => match gain_cmd::run_gain_cmd(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");

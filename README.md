@@ -77,6 +77,7 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # reverb decay, null, silence and automation,
 # convolution reverb null, timing, files and automation,
 # delay timing, null, ducking and automation,
+# gain levels, null and automation,
 # loudness and true-peak limiter)
 cargo run -p daw-cli -- verify
 
@@ -395,6 +396,20 @@ cargo run -p daw-cli -- delay --input vocal.wav --output test-renders/vocal-dela
 ```
 
 `--note` takes `1/2`, `1/4`, `1/8` or `1/16`, with `d` for dotted or `t` for triplet; `--time` takes milliseconds instead. The command has one tempo for the whole file and does not read a song's tempo map. Nobody has judged the defaults by ear. **No song uses it yet**, as with the EQ and the compressor.
+
+### Gain, trim and polarity (P4.3, headless)
+
+`Gain` in `tonewood-dsp` turns a part up or down, from -60 to +24 dB, evens out its two sides with a trim of up to 12 dB each, and flips the polarity of either side. Flipping helps when two microphones on one instrument, such as the top and bottom of a snare, partly cancel each other.
+
+It adds no latency. At 0 dB, or switched off, the audio stays bit for bit as it was, and a side that is only flipped is its exact negative. Settings can change at any time without clicks and with the same result at any block size; a side that is flipped while it plays dips through silence for a few milliseconds.
+
+```bash
+# The bottom microphone of a snare, flipped and 3 dB down
+cargo run -p daw-cli -- gain --input snare-bottom.wav \
+  --output test-renders/snare-bottom-flipped.wav --gain -3 --invert both
+```
+
+It flips polarity only: it does not shift a microphone in time or turn its phase by part of a cycle. There is no limiter in it. **No song uses it yet**, as with the EQ and the compressor.
 
 ### Loudness, true peak and the limiter (P6.2, headless)
 

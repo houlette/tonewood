@@ -17,6 +17,7 @@ pub mod de_esser;
 pub mod delay;
 pub mod drum_gate;
 pub mod eq;
+pub mod gain;
 mod impulse;
 pub mod limiter;
 pub mod loudness;
@@ -75,6 +76,7 @@ pub use drum_gate::{
 pub use eq::{
     Band, BandKind, Dynamics, Note, ParametricEq, Placement, EQ_GAIN_DB, EQ_HZ, EQ_Q, MAX_EQ_BANDS,
 };
+pub use gain::{Gain, GainSettings, GAIN_DB, GAIN_TRIM_DB};
 pub use limiter::{TruePeakLimiter, MAX_CEILING_DBTP, MIN_CEILING_DBTP};
 pub use loudness::{LoudnessMeter, LoudnessReport};
 pub use map_click::MapClick;
