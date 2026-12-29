@@ -23,6 +23,8 @@ mod graph_checks;
 mod hardware;
 mod headphones;
 mod loudness_checks;
+mod master_checks;
+mod master_cmd;
 mod modulate_checks;
 mod modulate_cmd;
 mod monitor_checks;
@@ -436,6 +438,7 @@ fn run_verify(json: bool) -> bool {
         .chain(delay_checks::run_delay_checks())
         .chain(modulate_checks::run_modulate_checks())
         .chain(loudness_checks::run_loudness_checks())
+        .chain(master_checks::run_master_checks())
     {
         results.push(GateResult {
             name: c.name.to_string(),
@@ -630,6 +633,12 @@ fn print_usage() {
            daw-cli modulate --input <PATH> --output <PATH> --kind chorus|phaser|tremolo\n\
                       [--rate <HZ> | --note 1/8 --bpm 120] [--depth 0.5] [--width <0-1>]\n\
                       [--feedback 0.3 (phaser)] [--shape 0 (tremolo)] [--blend <0-1>]\n\
+                      [--bit-depth 32f|24]\n\
+           daw-cli master --input <PATH> --output <PATH> [--eq <BAND> ...]\n\
+                      [--mono-below <HZ>] [--width <0-2>] [--ceiling -1.0 | --no-limiter]\n\
+                      [--multiband 3|4 [--crossovers 120,1000,6000]\n\
+                       [--band <N>:<THRESHOLD>:<RATIO>[:<GAIN>[:<ATTACK>:<RELEASE>]] ...]]\n\
+                      [--glue <THRESHOLD> [--glue-ratio 2] [--glue-makeup 0]]\n\
                       [--bit-depth 32f|24]\n\
            daw-cli project new <NAME.songproj> [--title <TITLE>]\n\
            daw-cli project info|check <NAME.songproj>\n\
@@ -1118,6 +1127,13 @@ fn main() -> ExitCode {
             }
         },
         "saturate" => match saturate_cmd::run_saturate_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        "master" => match master_cmd::run_master_cmd(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");
