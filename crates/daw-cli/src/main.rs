@@ -3,6 +3,8 @@
 //! used by the macOS Tonewood application.
 
 mod bridge_checks;
+mod cabinet_checks;
+mod cabinet_cmd;
 mod compress_checks;
 mod compress_cmd;
 mod eq_checks;
@@ -383,6 +385,7 @@ fn run_verify(json: bool) -> bool {
     // 36-39. P4.3 EQ: sweep, null, dynamics curve, automation
     // 40-43. P4.3 spectrum: level, EQ traces, masking, live tap
     // 44-47. P4.3 compressor: curves, null, timing, automation
+    // 48-52. P4.3 cabinet: null, timing, sample rates, files, automation
     // Last: P6.2 loudness and true-peak calibration, true-peak limiter
     for c in graph_checks::run_graph_checks()
         .into_iter()
@@ -395,6 +398,7 @@ fn run_verify(json: bool) -> bool {
         .chain(eq_checks::run_eq_checks())
         .chain(spectrum_checks::run_spectrum_checks())
         .chain(compress_checks::run_compress_checks())
+        .chain(cabinet_checks::run_cabinet_checks())
         .chain(loudness_checks::run_loudness_checks())
     {
         results.push(GateResult {
@@ -576,6 +580,8 @@ fn print_usage() {
                             [:<THRESHOLD>/<RATIO>/<RANGE dB>] to make it dynamic\n\
            daw-cli spectrum --input <PATH> [--band <BAND> ...] [--against <PATH> ...]\n\
                       [--csv <PATH>]\n\
+           daw-cli cabinet --input <PATH> --ir <PATH> --output <PATH> [--blend 1.0]\n\
+                      [--output-gain 0.0 | --match] [--bit-depth 32f|24]\n\
            daw-cli project new <NAME.songproj> [--title <TITLE>]\n\
            daw-cli project info|check <NAME.songproj>\n\
            daw-cli project click <NAME.songproj> --out <PATH> [--sample-rate 48000] [--cues]\n\
@@ -986,6 +992,13 @@ fn main() -> ExitCode {
             }
         },
         "eq" => match eq_cmd::run_eq_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        "cabinet" => match cabinet_cmd::run_cabinet_cmd(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");
