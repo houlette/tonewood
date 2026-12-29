@@ -12,14 +12,15 @@
 //! it over there and crossfades to it, and hands back the one it had, to be
 //! freed elsewhere. Every setting may change at any time: values glide.
 
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::TAU;
 use std::fmt;
 use std::path::Path;
 
 use rtsan_standalone::nonblocking;
 
 use crate::compressor::{keep, within};
-use crate::resample::resample;
+use crate::convolve::dot;
+use crate::impulse::{Impulse, Longest};
 use crate::spectrum::fft::{Complex, Fft};
 use crate::wav::{read_bwf_wav, WavError};
 use crate::SampleRate;
@@ -124,45 +125,22 @@ impl CabinetIr {
         if !(1..=2).contains(&channels.len()) {
             return Err(CabinetError::Channels(channels.len()));
         }
-        let long = channels[0].len();
-        let sound = |c: &Vec<f32>| c.len() == long && c.iter().all(|x| x.is_finite());
-        if !channels.iter().all(sound) {
-            return Err(CabinetError::Damaged);
-        }
-
-        // More than is kept, so that converting the end has all it needs.
-        let kept = long.min((1.5 * MAX_CAB_IR_SECS * recorded_at.as_f64()) as usize);
-        let mut sides: Vec<Vec<f32>> = channels
-            .iter()
-            .map(|c| resample(&c[..kept], recorded_at, rate))
-            .collect();
-        let most = (MAX_CAB_IR_SECS * rate.as_f64()) as usize;
-        let last = |c: &Vec<f32>| c.iter().rposition(|x| *x != 0.0).map_or(0, |i| i + 1);
-        let sounding = sides.iter().map(last).max().unwrap_or(0);
-        let frames = sounding.min(most);
-        let cut_off = sounding > most;
-        let fade = (FADE_OUT_SECS * rate.as_f64()) as usize;
-        for side in &mut sides {
-            side.truncate(frames);
-            if cut_off {
-                for (i, x) in side.iter_mut().rev().take(fade).enumerate() {
-                    *x *= (0.5 - 0.5 * (PI * (i + 1) as f64 / fade as f64).cos()) as f32;
-                }
-            }
-        }
+        let longest = Longest {
+            secs: MAX_CAB_IR_SECS,
+            fade_out_secs: FADE_OUT_SECS,
+        };
+        let Impulse {
+            sides,
+            frames,
+            cut_off,
+            peak_frame,
+        } = Impulse::new(channels, recorded_at, rate, &longest).ok_or(CabinetError::Damaged)?;
 
         let level_db = level_db(&sides, rate);
         if level_db < NOTHING_DB || level_db.is_nan() {
             return Err(CabinetError::Silent);
         }
         let height = (-level_db * NEPERS_PER_DB).exp();
-        let peak_frame = (0..frames)
-            .rev()
-            .max_by(|&a, &b| {
-                let height = |i: usize| sides.iter().fold(0.0_f32, |p, s| p.max(s[i].abs()));
-                height(a).total_cmp(&height(b))
-            })
-            .unwrap_or(0);
         let fft = Fft::new(2 * BLOCK);
         let responses = sides
             .iter()
@@ -631,18 +609,4 @@ impl Cabinet {
         self.forget();
         self.settle();
     }
-}
-
-/// The sum of the products, eight at a time so that the compiler can turn it
-/// into SIMD.
-#[inline]
-#[nonblocking]
-fn dot(a: &[f64], b: &[f64; BLOCK]) -> f64 {
-    let mut sums = [0.0; 8];
-    for (a, b) in a.chunks_exact(8).zip(b.chunks_exact(8)) {
-        for ((sum, a), b) in sums.iter_mut().zip(a).zip(b) {
-            *sum += a * b;
-        }
-    }
-    sums.iter().sum()
 }

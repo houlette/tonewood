@@ -75,6 +75,7 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # drum gate curve, null, timing and automation,
 # transient shaper curves, null, hits and automation,
 # reverb decay, null, silence and automation,
+# convolution reverb null, timing, files and automation,
 # loudness and true-peak limiter)
 cargo run -p daw-cli -- verify
 
@@ -357,7 +358,25 @@ cargo run -p daw-cli -- reverb --input vocal.wav --output test-renders/vocal-pla
   --kind plate --decay 1.6 --predelay 20 --blend 0.2
 ```
 
-It is not modeled on particular rooms, plates or springs, and nobody has judged it by ear. A hall set to much less than a second is not accurate, as its echoes are too far apart. The result is always stereo, also from a mono recording. The convolution reverb is still to come. **No song uses it yet**, as with the EQ and the compressor.
+It is not modeled on particular rooms, plates or springs, and nobody has judged it by ear. A hall set to much less than a second is not accurate, as its echoes are too far apart. The result is always stereo, also from a mono recording. A real space is the convolution reverb's job, below. **No song uses it yet**, as with the EQ and the compressor.
+
+### The convolution reverb (P4.3, headless)
+
+`ConvolutionReverb` in `tonewood-dsp` puts one part in a real space, such as a church, a studio or a plate, from a `.wav` impulse response of it. The direct sound is never delayed or filtered, and the reverb is not late either; silence at the start of a file is, and the command shows where the response is loudest.
+
+- **Files:** 16, 24 or 32-bit, mono or stereo, at 44.1, 48, 88.2 or 96 kHz, converted to the song's sample rate. Anything after 10 s fades out. "True stereo" files with four channels are refused.
+- **Level:** all are brought to the same level, so at a blend of 1 the reverb is about as loud as the direct sound, whatever the file.
+- **Predelay, a low cut and the blend** are the controls, and values glide.
+- **Changing the response** while playing: the next one needs about a third of a second to catch up with what was played before, and then fades in within 50 ms with its whole tail.
+- **Cost:** at 48 kHz with a 2 s stereo response, about 1.4% of one core on a Linux VM and 10 MB of memory. The work is spread out, so that no callback has to do much more than another.
+
+```bash
+# A vocal in a church; the file gets longer, for the end to ring out
+cargo run -p daw-cli -- convolve --input vocal.wav --ir church.wav \
+  --output test-renders/vocal-church.wav --predelay 20 --blend 0.2
+```
+
+No impulse responses are included. It has only been tested with made-up ones, not recorded ones, and nobody has listened to it. **No song uses it yet**, as with the EQ and the compressor.
 
 ### Loudness, true peak and the limiter (P6.2, headless)
 
