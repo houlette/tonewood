@@ -2,7 +2,7 @@
 
 **A musician-first native macOS Digital Audio Workstation (DAW)** for solo folk-rock and Americana production—built to capture multi-part vocal harmonies, layered acoustic and electric guitars, live V-Drums, piano, Wurlitzer, and Hammond B3 organ without spreadsheet track sprawl or 1970s patchbay routing.
 
-> **Status:** Phase 1 in progress — P1.1 (Rust workspace, lock-free queues, RTSan gate, headless `daw-cli`) and P1.2 (dynamic RCU-swapped audio DAG, automatic PDC, parallel scheduler) merged; P1.3 (direct-from-disk SSD streaming, BWF capture, sample-accurate click & Tap Tempo) in review for `#3`.
+> **Status:** Phase 1 in progress — P1.1 (Rust workspace, lock-free queues, RTSan gate, headless `daw-cli`) and P1.2 (dynamic RCU-swapped audio DAG, automatic PDC, parallel scheduler) merged; P1.3 (direct-from-disk SSD streaming, BWF capture, sample-accurate click & Tap Tempo) merged; P1.4 (monitoring, CoreAudio and CoreMIDI) implemented, hardware testing pending for `#4`. P2.1 (`#5`) has the C bridge and a first version of the macOS app, which opens and saves songs but **cannot play their recordings or record yet**.
 
 ---
 
@@ -37,7 +37,7 @@ No `Bus 1–32`, no `Aux Return` tracks, no pre/post-fader send slots, no sidech
 
 - **Target Hardware:** Mac with **M5 Apple Silicon** and **24 GB unified memory** (`arm64` native macOS)
 - **Real-Time Audio & DSP Kernel:** **Rust** (NEON SIMD + Apple Accelerate `vDSP` FFI, `AudioWorkgroup` P-core scheduling, lock-free RCU DAG, direct-from-disk SSD streaming)
-- **Native UI & Graphics:** **SwiftUI** + **AppKit & Metal (`CAMetalLayer`)** at 120 Hz ProMotion, XPC out-of-process AUv2/AUv3/CLAP/VST3 hosting, bridged to Rust via lock-free C ABI
+- **Native UI & Graphics:** **SwiftUI** + **AppKit & Metal (`CAMetalLayer`)** at 120 Hz ProMotion, XPC out-of-process AUv2/AUv3/CLAP/VST3 hosting, bridged to Rust via a C ABI with lock-free state readback
 - **Budgets:** `<= 5.0 ms` round-trip at `48 kHz / 64 samples`, `128+` simultaneous `32f` streams (`64f` summing) under `< 40%` M5 CPU and `< 1.5 GB` resident RAM
 
 ### Reference Hardware Peripherals
@@ -61,13 +61,15 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # Dirac-impulse PDC 0-sample drift, sidechain PDC, 1000-track 64f summing,
 # serial-vs-parallel bit identity, SSD streaming null / underrun / restart,
 # BWF capture TimeReference, click accuracy, Tap Tempo, 128-stream RAM budget,
-# safety latch, cue tilt, unprinted reverb, hardware-direct mode, MIDI timing,
+# safety latch, headphone limiter, cue tilt, unprinted reverb, hardware-direct
+# mode, MIDI timing,
 # .songproj round trip, undo across restarts, torn journal, newer format,
 # tempo map round trip, curves, odd bars, block size, cues off the mains,
 # song playback null, clip placement, crossfade power, locate,
 # click-free play/stop/locate, 1000 clips, studio room, making room,
 # EQ curves, null, dynamics and automation, spectrum levels and masking,
-# compressor curves, null, release and automation, loudness and true-peak limiter)
+# compressor curves, null, release and automation, cabinet null, timing,
+# sample rates, files and automation, loudness and true-peak limiter)
 cargo run -p daw-cli -- verify
 
 # Render a saved song as it plays
@@ -89,7 +91,7 @@ cargo run --release -p daw-cli -- click --output test-renders/click.wav --bpm 97
 cargo run --release -p daw-cli -- monitor --mains test-renders/mains.wav --cue test-renders/cue.wav
 ```
 
-Run `./scripts/verify-p1-4.sh` to execute formatting, Clippy (`-D warnings`), tests, RTSan, Apple Silicon `aarch64-apple-darwin` target check, `daw-cli verify`, the 128-track graph bench, the 128-stream SSD bench and a monitor render in one command.
+Run `./scripts/verify-p2-1.sh` to execute formatting, Clippy (`-D warnings`), tests, RTSan, Clippy for the `aarch64-apple-darwin` target, `daw-cli verify`, the 128-track graph bench, the 128-stream SSD bench and a monitor render in one command.
 
 ### Audio graph architecture (P1.2)
 
@@ -105,9 +107,14 @@ Run `./scripts/verify-p1-4.sh` to execute formatting, Clippy (`-D warnings`), te
 - **BWF capture** (`capture.rs`, `tonewood-dsp/src/wav_stream.rs`): the audio-thread `CaptureTap` interleaves armed inputs into a lock-free ring; a `CaptureWriter` thread streams 24-bit PCM or 32-bit float Broadcast WAV to a pre-created file and stamps the punch-in frame as the `bext` `TimeReference`. A take must be armed before punch-in. Overflow never blocks: dropped frames are counted and written as exactly that much silence, keeping the timeline. While recording, the header is patched about every second (data synced about every five) so an interrupted take stays readable; a write error finalizes what reached the disk.
 - **Metronome** (`tonewood-dsp/src/click.rs`): beat `k` lands at `ceil(origin + k · samples_per_beat)` (no accumulation ⇒ zero drift over hours at non-integer tempos), `set_bpm` changes tempo live on the next beat (even if a loop jump comes first) and is remembered so a rewind replays the same grid, `set_song_bpm` sets the whole grid from origin 0, bar accents, cue-only routing by default (mains stay silent). `TapTempo` averages up to 8 taps and resets after a gap of more than one beat at 20 BPM (3 s) plus 150 ms.
 
-### Monitoring, cue & MIDI architecture (P1.4, hardware-independent half)
+### Monitoring, cue & MIDI architecture (P1.4)
 
-No CoreAudio HAL or CoreMIDI binding yet, and nothing here has been tested on an audio interface or MIDI device.
+The CoreAudio and CoreMIDI bindings are type-checked for Apple Silicon but **have not yet been run on an audio interface or MIDI device**; [`docs/HARDWARE_TEST_P1_4.md`](docs/HARDWARE_TEST_P1_4.md) is the checklist for that.
+
+- **Hardware session** (`tonewood-kernel/src/session`): one callback object runs capture, streamed voices, graph, click, MIDI and then the monitor engine, the only writer to device outputs. Punch-in is refused until the arm has been applied and, for a mic, the speakers are fully muted. Device removal, format or rate changes and sleep stop the session until it is reopened. Processor overloads are only counted, so a take keeps recording through one.
+- **macOS layer** (`tonewood-macos`): one duplex device by UID (no aggregate devices yet), float32 streams only, and hot-plugged multi-port MIDI input. Elsewhere it reports "unsupported".
+- **`daw-cli`** hardware commands (macOS): `devices`, `io-label`, `tone`, `latency`, `latch-test`, `record`, `midi-monitor`. Test signals ask first and never exceed -20 dBFS.
+- **Headphone limiter:** zero-latency, -1 dBFS sample peak, headphone mix only.
 
 - **Monitor Feedback Safety Latch** (`tonewood-kernel/src/monitor`): starts engaged; engaged whenever a Mic or Unknown input is record-armed. It is the last stage on every output not set to Headphones, reaches exact zero within 5 ms, and reopens after a 250 ms hold with a 20 ms fade. Mic and Unknown inputs are never software-monitored to those outputs.
 - **Limit: CueMix.** MOTU hardware direct monitoring is mixed inside the interface. **Software cannot mute it**; if CueMix sends a mic to the main outputs it will feed back regardless. The monitor status flags hardware-direct mode with a mic armed so the UI can warn.
@@ -115,9 +122,44 @@ No CoreAudio HAL or CoreMIDI binding yet, and nothing here has been tested on an
 - **I/O aliases** (`aliases.rs`): versioned text file, replaced atomically. The MOTU UltraLite-mk3 Hybrid name template assumes a channel order that is **unverified on hardware**, so all its kinds and roles are Unknown until confirmed.
 - **MIDI** (`midi`): MIDI 1.0 byte-stream and UMP channel voice parsing, one lock-free ring per port, time-ordered merge with sample offsets; a port that overflows is reset (sustain off, all notes off).
 
+### The macOS app (P2.1, first version)
+
+On a Mac with Xcode 16 or later and Rust:
+
+```bash
+./scripts/build-app.sh && open target/Tonewood.app
+# To look around without an audio interface:
+open target/Tonewood.app --args --simulated
+```
+
+**What works:** creating, opening and saving `.songproj` songs, changing their title, key, tempo and time signature with undo that survives restarts, the four lenses (`Cmd+1` to `Cmd+4`), the `Cmd+K` command palette, choosing the audio interface and saying what is plugged into it, hearing an input in the headphones with balance and reverb, live input level in Track, and Play, which moves the playhead over an empty Metal timeline and plays the click in the headphones, following the song's tempo and time signatures.
+
+Every change saves itself. The app opens the last song when it starts, and asks before quitting if changes could not be saved.
+
+**What does not:** playing a song's recordings, showing its sections, words and chords, and recording. Those places say so. The layout follows the UI prototype.
+
+The app has no logic for audio: `app/Shell` asks the Rust engine through the bridge below and holds what the windows show, `app/UI` draws it, `app/App` starts it. `app/Shell` has no UI in it and is also tested on Linux:
+
+```bash
+./scripts/build-engine.sh && swift test    # drives the real engine on its simulated device
+```
+
+On a Mac, `TONEWOOD_PICTURES=<folder> swift test` also saves a picture of every view; CI keeps them as `app-pictures`.
+
+### App bridge (P2.1, Rust side)
+
+`tonewood-ffi` is the C ABI the SwiftUI/AppKit/Metal app will use; [`include/tonewood.h`](crates/tonewood-ffi/include/tonewood.h) and `module.modulemap` let Swift `import Tonewood`. **CoreAudio through the bridge has not been run on an audio interface.** On macOS, CI links and runs a small C and a small Swift program against it, on the simulated device.
+
+- **One control thread** owns the device, session and MIDI. The app queues commands (each returns a request id, answered by exactly one result event), polls events, and copies a tear-free status struct every frame: state, latch, playhead with its host time, peak meters. No call waits for the control thread except destroy. The app never processes audio.
+- **Safety** stays with the session: the bridge only retries a punch-in while the speakers are muting. A new input kind or output role on an open device applies at the next open; until then the status says so, software monitoring is switched off (a take in progress carries on), and arm, punch-in and turning monitoring on are refused. Saving labels never replaces a file that was not loaded first.
+- **Songs** (`tonewood_song_*`) are handles beside the bridge: create, open, edit, undo, save, and the song as JSON. Those that wait for the disk say so, and belong on a thread that may wait. Handed to the bridge, a song's tempo map drives the click; recordings are not played yet.
+- **Events** that are never polled are eventually dropped and counted. Read meters and events from one place each, since reading consumes them.
+- **Simulated device** (`tonewood-simulated`): listed only when asked for at creation and marked as simulated, for tests, previews and Linux. Its inputs are silent, or loop its outputs back.
+- The header is generated: `TONEWOOD_WRITE_HEADER=1 cargo test -p tonewood-ffi --test c_abi` rewrites it, and the same test fails if it is stale.
+
 ### The `.songproj` song file (P2.2, headless)
 
-`tonewood-project` holds the song model, one edit API with named undo steps, crash-proof saving and undo that survives restarts. No UI uses it yet. On macOS only its automated tests have run, and it has not been tested against power loss. The format is in [`docs/SONGPROJ_FORMAT.md`](docs/SONGPROJ_FORMAT.md); `./scripts/verify-p2-2.sh` runs its gates.
+`tonewood-project` holds the song model, one edit API with named undo steps, crash-proof saving and undo that survives restarts. The app uses it. On macOS only its automated tests have run, and it has not been tested against power loss. The format is in [`docs/SONGPROJ_FORMAT.md`](docs/SONGPROJ_FORMAT.md); `./scripts/verify-p2-2.sh` runs its gates.
 
 ```bash
 cargo run -p daw-cli -- project new "River.songproj" --title "River"
@@ -127,9 +169,9 @@ cargo run -p daw-cli -- project check "River.songproj"   # non-zero exit if dama
 
 An edit counts as saved once its journal record is synced; `Project::status` reports saved, saving or failed. After a failed write no further edits are accepted until a retry succeeds.
 
-### Tempo, click and section cues (P2.5, headless)
+### Tempo, click and section cues (P2.5)
 
-Each section can carry its own tempo (held or curved) and signature changes, and `tonewood-project`'s `Timeline` turns an arrangement into the `TempoMap` of `tonewood-dsp`. A click follows the map, and section cues (the next section's name, then a count) go to the headphone cue bus only. Cues use a built-in chime, or speech buffers handed in by the app; no speech is generated yet. **None of this is connected to live audio or a UI**, and on macOS only its automated tests run. `./scripts/verify-p2-5.sh` runs its gates.
+Each section can carry its own tempo (held or curved) and signature changes, and `tonewood-project`'s `Timeline` turns an arrangement into the `TempoMap` of `tonewood-dsp`. A click follows the map, and section cues (the next section's name, then a count) go to the headphone cue bus only. Cues use a built-in chime, or speech buffers handed in by the app; no speech is generated yet. In the app the click follows a song's tempo map; **cues are not connected to live audio**, and none of it has been heard on an audio interface. `./scripts/verify-p2-5.sh` runs its gates.
 
 ```bash
 cargo run -p daw-cli -- project info "River.songproj"    # section start times
@@ -195,6 +237,22 @@ cargo run -p daw-cli -- compress --input vocal.wav --output test-renders/vocal-o
 
 The characters are about movement only: the harmonics that such hardware adds are left to the saturation effect still to come. They are not modeled on particular units, and nobody has judged them by ear. **No song uses it yet**, as with the EQ.
 
+### Speaker cabinets (P4.3, headless)
+
+`Cabinet` in `tonewood-dsp` plays a guitar or bass amp through a speaker cabinet, from a `.wav` impulse response of one. It adds no latency; silence at the start of a file does, and the command shows where the response is loudest.
+
+- **Files:** 16, 24 or 32-bit, mono or stereo, at 44.1, 48, 88.2 or 96 kHz. They are converted to the song's sample rate, which keeps their sound within 0.01 dB up to 18 kHz. Anything after 200 ms fades out.
+- **Level:** recordings of cabinets differ a lot in loudness, so all are brought to the same average level between 80 Hz and 5 kHz.
+- **Changing cabinets** crossfades for 20 ms. A `CabinetIr` is prepared away from the audio thread, and the old one is handed back to be freed there.
+
+```bash
+# A recorded amp without its speaker, through a cabinet, as loud as before
+cargo run -p daw-cli -- cabinet --input amp.wav --ir cab.wav \
+  --output test-renders/amp-cab.wav --match
+```
+
+No cabinets are included, and it has only been tested with made-up responses, not recorded ones. The amp itself is still to come. **No song uses it yet**, as with the EQ and the compressor.
+
 ### Loudness, true peak and the limiter (P6.2, headless)
 
 `LoudnessMeter` in `tonewood-dsp` measures integrated, short-term and momentary loudness to ITU-R BS.1770-4, and true peak, at every supported rate and without touching the heap while it runs. `project render` prints them for each render, before any clipping to 24 bits. It is checked against the synthetic test signals of EBU Tech 3341, not the recorded ones, and only measures stereo. Nothing displays it live yet; the rest of the master chain, the phase meter and the reference deck of `[P6.2]` are still to come.
@@ -214,7 +272,7 @@ It is not part of live playback or the song file yet, and nobody has judged it b
 
 | File | Purpose |
 | --- | --- |
-| [`Cargo.toml`](Cargo.toml) | Root Rust workspace (`tonewood-dsp`, `tonewood-kernel`, `tonewood-ffi`, `tonewood-project`, `tonewood-playback`, `daw-cli`) |
+| [`Cargo.toml`](Cargo.toml) | Root Rust workspace (`tonewood-dsp`, `tonewood-kernel`, `tonewood-ffi`, `tonewood-macos`, `tonewood-project`, `tonewood-playback`, `daw-cli`) |
 | [`docs/SPECIFICATION.md`](docs/SPECIFICATION.md) | Complete Product & Engineering Requirements Specification |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | Performance budgets, hardware rig, and 8-Phase Milestone matrix |
 | [`daw_prototype.html`](daw_prototype.html) | Self-contained interactive 4-Lens & 6-Band-Part UI reference blueprint (open directly in any browser) |
