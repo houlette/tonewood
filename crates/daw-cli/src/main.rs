@@ -23,6 +23,8 @@ mod graph_checks;
 mod hardware;
 mod headphones;
 mod loudness_checks;
+mod modulate_checks;
+mod modulate_cmd;
 mod monitor_checks;
 mod playback_checks;
 mod project_checks;
@@ -410,6 +412,7 @@ fn run_verify(json: bool) -> bool {
     // 73-76. P4.3 channel reverb: decay, null, silence, automation
     // 77-80. P4.3 convolution reverb: null, timing, files, automation
     // 81-84. P4.3 channel delay: timing, null, ducking, automation
+    // 85-89. P4.3 chorus, phaser, tremolo: beat, depth, notches, null, automation
     // Last: P6.2 loudness and true-peak calibration, true-peak limiter
     for c in graph_checks::run_graph_checks()
         .into_iter()
@@ -431,6 +434,7 @@ fn run_verify(json: bool) -> bool {
         .chain(reverb_checks::run_reverb_checks())
         .chain(convolve_checks::run_convolve_checks())
         .chain(delay_checks::run_delay_checks())
+        .chain(modulate_checks::run_modulate_checks())
         .chain(loudness_checks::run_loudness_checks())
     {
         results.push(GateResult {
@@ -622,6 +626,10 @@ fn print_usage() {
            daw-cli delay --input <PATH> --output <PATH> [--note 1/8d --bpm 120 | --time <MS>]\n\
                       [--feedback 0.35] [--low-cut 150] [--high-cut 5000] [--ping-pong]\n\
                       [--duck 9] [--duck-threshold -36] [--duck-release 250] [--blend 0.25]\n\
+                      [--bit-depth 32f|24]\n\
+           daw-cli modulate --input <PATH> --output <PATH> --kind chorus|phaser|tremolo\n\
+                      [--rate <HZ> | --note 1/8 --bpm 120] [--depth 0.5] [--width <0-1>]\n\
+                      [--feedback 0.3 (phaser)] [--shape 0 (tremolo)] [--blend <0-1>]\n\
                       [--bit-depth 32f|24]\n\
            daw-cli project new <NAME.songproj> [--title <TITLE>]\n\
            daw-cli project info|check <NAME.songproj>\n\
@@ -1082,6 +1090,13 @@ fn main() -> ExitCode {
             }
         },
         "transient" => match transient_cmd::run_transient_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        "modulate" => match modulate_cmd::run_modulate_cmd(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");
