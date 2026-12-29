@@ -77,6 +77,7 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # reverb decay, null, silence and automation,
 # convolution reverb null, timing, files and automation,
 # delay timing, null, ducking and automation,
+# tremolo beat and depth, phaser notches, modulation null and automation,
 # loudness and true-peak limiter)
 cargo run -p daw-cli -- verify
 
@@ -395,6 +396,24 @@ cargo run -p daw-cli -- delay --input vocal.wav --output test-renders/vocal-dela
 ```
 
 `--note` takes `1/2`, `1/4`, `1/8` or `1/16`, with `d` for dotted or `t` for triplet; `--time` takes milliseconds instead. The command has one tempo for the whole file and does not read a song's tempo map. Nobody has judged the defaults by ear. **No song uses it yet**, as with the EQ and the compressor.
+
+### Chorus, phaser and tremolo (P4.3, headless)
+
+`Modulation` in `tonewood-dsp` is one effect with three kinds, each moved by a slow wave. Off or at a blend of 0 the audio stays bit for bit as it was. Changing the kind fades through the direct sound.
+
+- **Chorus:** a second voice 4 to 12 ms late, whose pitch drifts by at most 25 cents, or up to 90 for a moment after a sudden change of rate. The direct sound is not delayed.
+- **Phaser:** two notches that sweep up to two octaves to either side of the middle. Feedback sharpens what is between them. No steady tone gets louder than it was.
+- **Tremolo:** turns the part down and back, to silence at full depth and never above its own level, with a wave from round to nearly on and off.
+- **Rate:** 0.05 to 12 waves a second, or one per note, straight, dotted or triplet. With a note, the wave is at its top on the beat and stays there when the tempo changes.
+- **Width** sets the right side's wave apart from the left's. At full width a tremolo moves from side to side.
+
+```bash
+# Tremolo in eighths on an electric guitar at 96 BPM
+cargo run -p daw-cli -- modulate --kind tremolo --input guitar.wav \
+  --output test-renders/guitar-tremolo.wav --note 1/8 --bpm 96 --depth 0.6
+```
+
+The command takes the start of the file as a beat, has one tempo for the whole file and does not read a song's tempo map. The slowest note is a dotted half; anything slower has to be set in Hz. The chorus's second voice loses some of the highest treble. Nobody has judged the defaults by ear. **No song uses it yet**, as with the EQ and the compressor.
 
 ### Loudness, true peak and the limiter (P6.2, headless)
 
