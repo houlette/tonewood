@@ -39,7 +39,7 @@ cargo run --release -p daw-cli -- monitor --mains "${TMPDIR:-/tmp}/tonewood_main
 
 echo "==> 10/10 threaded bridge tests, 30 times over"
 for _ in $(seq 30); do
-  cargo test -q -p tonewood-ffi --test bridge --test threads
+  cargo test -q -p tonewood-ffi --test bridge --test threads --test play
   cargo test -q -p tonewood-kernel --lib seqlock
 done
 

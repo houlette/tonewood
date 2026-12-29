@@ -10,6 +10,7 @@ pub mod channel_reverb;
 pub mod click;
 pub mod compressor;
 pub mod cue;
+pub mod de_esser;
 pub mod delay;
 pub mod eq;
 pub mod limiter;
@@ -50,6 +51,7 @@ pub use compressor::{
     COMP_RATIO, COMP_RELEASE_MS, COMP_THRESHOLD_DB,
 };
 pub use cue::tilt_gains;
+pub use de_esser::{DeEsser, DeEssing, DE_ESS_HZ, DE_ESS_MOST_DB, DE_ESS_THRESHOLD_DB};
 pub use delay::DelayLine;
 pub use eq::{
     Band, BandKind, Dynamics, Note, ParametricEq, Placement, EQ_GAIN_DB, EQ_HZ, EQ_Q, MAX_EQ_BANDS,

@@ -1,19 +1,21 @@
-//! P2.1 headless coverage: the app's C bridge on the simulated device, stepped
-//! block by block, so no hardware and no timing is involved.
+//! P2.1 headless coverage: the app's C bridge on the simulated device, so no
+//! hardware is involved. All but the song check step it block by block.
 
 use std::ffi::{c_char, CString};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use tonewood_dsp::read_bwf_wav;
+use tonewood_dsp::{read_bwf_wav, write_bwf_wav, SampleRate, WavBitDepth, WavSpec};
 use tonewood_ffi::*;
+use tonewood_project::{Op, Position, Project};
 
 use crate::graph_checks::GraphCheck;
 
 const BLOCK_FRAMES: u32 = 128;
 const INPUT: f32 = 0.25;
 
-/// The bridge, destroyed on drop.
-struct Bridge(*mut TonewoodBridge);
+/// The bridge, destroyed on drop, and whether its device only runs when
+/// stepped.
+struct Bridge(*mut TonewoodBridge, bool);
 
 impl Drop for Bridge {
     fn drop(&mut self) {
@@ -31,10 +33,13 @@ impl Bridge {
             }),
         };
         let bridge = TonewoodBridge::new(options).ok_or("no control thread")?;
-        Ok(Self(Box::into_raw(Box::new(bridge))))
+        Ok(Self(Box::into_raw(Box::new(bridge)), true))
     }
 
     fn step(&self) {
+        if !self.1 {
+            return;
+        }
         // SAFETY: live until drop.
         unsafe { &*self.0 }.sim_step(0, |_, _| INPUT);
     }
@@ -154,6 +159,114 @@ fn lifecycle() -> Result<String, String> {
     ))
 }
 
+/// Two seconds in a song file, played by the bridge and recorded from the
+/// outputs, which the device loops back a block later.
+fn song() -> Result<String, String> {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "tonewood_bridge_song_{}_{nanos}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let result = song_in(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
+fn song_in(dir: &std::path::Path) -> Result<String, String> {
+    const WAIT: Duration = Duration::from_secs(20);
+    let audio: Vec<f32> = (0..96_000_u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 16) as f32 / 131_072.0 - 0.25)
+        .collect();
+    let (source, bundle) = (dir.join("take.wav"), dir.join("Play.songproj"));
+    let spec = WavSpec::new(SampleRate::Hz48000, 1, WavBitDepth::Float32);
+    write_bwf_wav(&source, &spec, &[&audio]).map_err(|e| e.to_string())?;
+    {
+        let mut project = Project::create(&bundle, "Play").map_err(|e| e.to_string())?;
+        let take = project
+            .adopt_take(&source, "take", WAIT)
+            .map_err(|e| e.to_string())?;
+        let clip = Op::AddClip {
+            part: project.song().parts[0].id,
+            lane: None,
+            take,
+            at: Position::in_song(0),
+            source_offset_frames: 0,
+            length_frames: audio.len() as u64,
+        };
+        project.apply("Clip", &[clip]).map_err(|e| e.to_string())?;
+        project.checkpoint(WAIT).map_err(|e| e.to_string())?;
+    }
+
+    let options = BridgeOptions {
+        simulated: Some(SimOptions {
+            loopback: true,
+            ..SimOptions::default()
+        }),
+    };
+    let bridge = TonewoodBridge::new(options).ok_or("no control thread")?;
+    let bridge = Bridge(Box::into_raw(Box::new(bridge)), false);
+    let b = bridge.0;
+    let c = |s: &std::path::Path| CString::new(s.to_string_lossy().into_owned());
+    let (uid, name) = (
+        CString::new(TONEWOOD_SIMULATED_UID).map_err(|e| e.to_string())?,
+        CString::new("line").map_err(|e| e.to_string())?,
+    );
+    let bundle = c(&bundle).map_err(|e| e.to_string())?;
+    let file = dir.join("heard.wav");
+    let path = c(&file).map_err(|e| e.to_string())?;
+    let wait = |what: &str, done: &dyn Fn(&TonewoodStatus) -> bool| {
+        let start = Instant::now();
+        while start.elapsed() < WAIT {
+            if done(&bridge.status()?) {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Err(format!("never {what}"))
+    };
+    // SAFETY: live bridge, song and strings (here and below). A line input, so
+    // that recording leaves the speakers on.
+    bridge.done("label", unsafe {
+        tonewood_set_input_alias(b, uid.as_ptr(), 0, name.as_ptr(), TONEWOOD_INPUT_LINE)
+    })?;
+    bridge.open()?;
+    let song = unsafe { tonewood_song_open(bundle.as_ptr(), std::ptr::null_mut()) };
+    if song.is_null() {
+        return Err("the song did not open".into());
+    }
+    let given = unsafe { tonewood_set_song(b, song) };
+    unsafe { tonewood_song_close(song) };
+    bridge.done("song", given)?;
+    wait("open speakers", &|s| s.latch_reason == TONEWOOD_LATCH_OPEN)?;
+    bridge.done("play", unsafe { tonewood_play(b) })?;
+    // Past the fade-in.
+    wait("played", &|s| s.transport_frame > 2_000)?;
+    bridge.done("arm", unsafe { tonewood_arm(b, path.as_ptr()) })?;
+    bridge.done("punch in", unsafe { tonewood_punch_in(b) })?;
+    let from = bridge.status()?.transport_frame;
+    wait("played on", &|s| s.transport_frame > from + 24_000)?;
+    bridge.done("punch out", unsafe { tonewood_punch_out(b) })?;
+    let missed = bridge.status()?.song_missed_frames;
+    drop(bridge);
+
+    let heard = read_bwf_wav(&file).map_err(|e| e.to_string())?;
+    let at = heard.spec.time_reference as usize;
+    let samples = &heard.channels[0][BLOCK_FRAMES as usize..];
+    if missed != 0 || audio.get(at..at + samples.len()) != Some(samples) {
+        return Err(format!(
+            "what is heard from frame {at} differs from the take ({missed} frames late)"
+        ));
+    }
+    Ok(format!(
+        "{} frames from a song file, bit for bit on the speakers",
+        samples.len()
+    ))
+}
+
 fn check(name: &'static str, result: Result<String, String>) -> GraphCheck {
     let (passed, detail) = match result {
         Ok(detail) => (true, detail),
@@ -171,5 +284,6 @@ pub fn run_bridge_checks() -> Vec<GraphCheck> {
     vec![
         check("session_peak_meters", meters()),
         check("bridge_lifecycle_simulated", lifecycle()),
+        check("bridge_song_playback", song()),
     ]
 }
