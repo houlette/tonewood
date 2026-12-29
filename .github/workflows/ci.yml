@@ -4,6 +4,14 @@ on:
   push:
     branches: [main]
   pull_request:
+    # The usual ones, and when a draft is marked ready: see the Mac jobs.
+    types: [opened, synchronize, reopened, ready_for_review]
+
+# A newer push to a pull request cancels its older run. On main, every commit
+# gets its own.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -14,7 +22,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # GitHub is often short of Macs, so drafts are only checked on Linux.
+        os: ${{ fromJSON(github.event.pull_request.draft && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -40,6 +49,8 @@ jobs:
 
   app:
     name: App (macos-latest)
+    # Not for drafts, like the Mac tests above.
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
