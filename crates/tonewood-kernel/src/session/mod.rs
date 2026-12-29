@@ -5,9 +5,16 @@
 //!
 //! raw inputs -> [`crate::CaptureTap`] (before any monitoring);
 //! [`crate::StreamVoice`]s -> [`crate::GraphEngine`] -> playback bus; the
-//! click; the MIDI merger; and last the [`crate::MonitorEngine`], the **only**
+//! [`SongAudio`] on top of it; the click; the MIDI merger; and last the [`crate::MonitorEngine`], the **only**
 //! writer of device outputs. Live input never enters the playback bus: the
 //! graph's inputs are the streamed voices alone.
+//!
+//! # Songs
+//!
+//! With a song ([`SessionController::set_song`]) the transport stands still
+//! while the song waits for the disk ([`TransportClock::waiting`]), and the
+//! click with it. Streamed voices do not wait, so do not use both. A song that
+//! is replaced fades out first; the next one takes up the transport as it is.
 //!
 //! # Recording and the safety latch
 //!
@@ -27,6 +34,7 @@ mod fault;
 mod hal;
 mod meters;
 mod probe;
+mod song;
 
 use std::fmt;
 use std::path::Path;
@@ -44,6 +52,7 @@ pub use fault::{device_change, DeviceState, Fault, FaultCell, Watchdog};
 pub use hal::{HalBuffer, SessionCallback};
 pub use meters::PeakMeters;
 pub use probe::{detect_ping, ping_signal, Detection, PING_LEN};
+pub use song::SongAudio;
 
 use crate::capture::{capture_channel, CaptureConfig, CaptureStatus, CaptureTap, CaptureWriter};
 use crate::graph::{GraphError, GraphReport, GraphSpec, NodeKind};
@@ -146,7 +155,8 @@ pub enum RecordError {
     /// Not possible in the current state of the take.
     NotArmed,
     AlreadyArmed,
-    /// The engine has not applied the arm yet; try again.
+    /// The engine has not applied the arm yet, or the song is still waiting for
+    /// the disk; try again.
     NotApplied,
     /// A microphone is armed and the speakers are not fully muted yet.
     NotMuted,
@@ -166,7 +176,7 @@ impl fmt::Display for RecordError {
             RecordError::NoCaptureInputs => f.write_str("no input chosen for recording"),
             RecordError::NotArmed => f.write_str("not armed"),
             RecordError::AlreadyArmed => f.write_str("already armed"),
-            RecordError::NotApplied => f.write_str("the engine has not armed the inputs yet"),
+            RecordError::NotApplied => f.write_str("the engine is not ready to record yet"),
             RecordError::NotMuted => f.write_str("the speakers are not muted yet"),
             RecordError::Recording => f.write_str("still recording"),
             RecordError::Refused => f.write_str("the audio thread refused the punch-in"),
@@ -219,17 +229,25 @@ enum Command {
 pub struct TransportClock {
     /// Transport frame of the first sample of a block.
     pub frame: u64,
-    /// [`BlockTime::host_ns`] of that block.
+    /// [`BlockTime::host_ns`] of that block, or when within it the song began
+    /// to move.
     pub host_ns: u64,
     pub playing: bool,
+    /// Told to play, but the song is not ready: the position stands still.
+    pub waiting: bool,
 }
+
+/// A song as it is handed over; `None` plays none.
+pub type SessionSong = Option<Box<dyn SongAudio>>;
 
 #[derive(Debug, Default)]
 struct Shared {
-    clock: SeqCell<3>,
+    clock: SeqCell<4>,
     position: AtomicU64,
     playing: AtomicBool,
     recording: AtomicBool,
+    waiting: AtomicBool,
+    song_underruns: AtomicU64,
     commands_done: AtomicU64,
     refused_punch_ins: AtomicU64,
     ping_done: AtomicU64,
@@ -269,6 +287,11 @@ pub struct SessionAudio {
     voice_buffer: Box<[f32]>,
     graph: GraphEngine,
     playback: [Box<[f32]>; 2],
+    song: Box<SessionSong>,
+    songs: SwapReceiver<SessionSong>,
+    /// The song was told to fade out, for the one that waits to replace it.
+    song_leaving: bool,
+    song_buffer: [Box<[f32]>; 2],
     click: ClickGenerator,
     map_click: MapClick,
     /// What the click follows, if there is one, instead of its own tempo.
@@ -287,6 +310,8 @@ pub struct SessionAudio {
     meters: Arc<PeakMeters>,
     playing: bool,
     position: u64,
+    /// See [`TransportClock::waiting`].
+    waiting: bool,
     /// Sample clock of the device since the session started.
     device_frames: u64,
 }
@@ -324,6 +349,8 @@ pub struct SessionStatus {
     pub input_frames: u64,
     /// MIDI events the control side did not take in time.
     pub midi_dropped: u64,
+    /// Frames the song missed because the disk was late.
+    pub song_underruns: u64,
     /// Scheduler threads that joined the device's workgroup.
     pub workgroup_threads: usize,
 }
@@ -336,6 +363,8 @@ pub struct SessionController {
     writer: CaptureWriter,
     commands: SpscProducer<Command>,
     tempo_maps: SwapPublisher<Option<TempoMap>>,
+    songs: SwapPublisher<SessionSong>,
+    has_song: bool,
     sent: u64,
     shared: Arc<Shared>,
     faults: Arc<FaultCell>,
@@ -421,6 +450,7 @@ pub fn build_session(
     });
     let (command_tx, command_rx) = spsc_channel(COMMANDS);
     let (map_tx, map_rx) = swap_channel(DEFAULT_SWAP_CAPACITY);
+    let (song_tx, song_rx) = swap_channel(DEFAULT_SWAP_CAPACITY);
     let (midi_tx, midi_rx) = spsc_channel(MIDI_QUEUE);
     let (ping_tx, ping_rx) = sample_ring(config.ping_frames.max(PING_LEN));
     let shared = Arc::new(Shared::default());
@@ -433,6 +463,8 @@ pub fn build_session(
         writer,
         commands: command_tx,
         tempo_maps: map_tx,
+        songs: song_tx,
+        has_song: false,
         sent: 0,
         shared: Arc::clone(&shared),
         faults: Arc::clone(&faults),
@@ -461,6 +493,10 @@ pub fn build_session(
         voice_buffer,
         graph,
         playback: [buffer(), buffer()],
+        song: Box::new(None),
+        songs: song_rx,
+        song_leaving: false,
+        song_buffer: [buffer(), buffer()],
         click: ClickGenerator::new(click),
         map_click: MapClick::new(click),
         tempo_map: Box::new(None),
@@ -478,6 +514,7 @@ pub fn build_session(
         meters: config.meters,
         playing: false,
         position: 0,
+        waiting: false,
         device_frames: 0,
     };
     let callback = SessionCallback::new(audio, config.num_inputs, config.num_outputs, chunk);
@@ -520,16 +557,26 @@ impl SessionAudio {
         self.apply_commands();
         self.watch_inputs(inputs, frames);
         self.meters.inputs(inputs, frames);
-        self.shared
-            .clock
-            .write([self.position, time.host_ns, u64::from(self.playing)]);
 
+        let position = self.position;
         let mut start = 0;
+        let mut moved = 0;
         while start < frames {
             let n = (frames - start).min(self.chunk);
-            self.chunk(inputs, outputs, start, n, time);
+            moved += self.chunk(inputs, outputs, start, n, time);
             start += n;
         }
+        if frames > 0 {
+            self.waiting = self.playing && moved == 0;
+        }
+        // The frames that moved the position are the block's last.
+        let still = if moved > 0 { frames - moved } else { 0 };
+        self.shared.clock.write([
+            position,
+            time.host_ns.saturating_add(self.nanoseconds(still)),
+            u64::from(self.playing),
+            u64::from(self.waiting),
+        ]);
         for out in outputs.iter_mut() {
             if let Some(rest) = out.get_mut(frames..) {
                 rest.fill(0.0);
@@ -541,7 +588,18 @@ impl SessionAudio {
     }
 
     #[nonblocking]
+    fn nanoseconds(&self, frames: usize) -> u64 {
+        frames as u64 * 1_000_000_000 / u64::from(self.rate.as_hz())
+    }
+
+    #[nonblocking]
     fn publish(&mut self) {
+        self.shared.waiting.store(self.waiting, Ordering::Relaxed);
+        if let Some(song) = self.song.as_ref() {
+            self.shared
+                .song_underruns
+                .store(song.underrun_frames(), Ordering::Relaxed);
+        }
         self.shared.position.store(self.position, Ordering::Relaxed);
         self.shared.playing.store(self.playing, Ordering::Relaxed);
         self.shared
@@ -553,26 +611,70 @@ impl SessionAudio {
         );
     }
 
+    /// Swaps in the latest song, once the one before it has faded out.
+    #[nonblocking]
+    fn take_song(&mut self) {
+        if self.songs.is_empty() {
+            return;
+        }
+        // Whichever song there is next has yet to move.
+        self.waiting = self.playing;
+        if let Some(song) = self.song.as_mut() {
+            if !song.is_silent() {
+                if !self.song_leaving {
+                    self.song_leaving = true;
+                    song.stop();
+                }
+                return;
+            }
+        }
+        self.song_leaving = false;
+        self.songs.take_latest(&mut self.song);
+        self.shared.song_underruns.store(0, Ordering::Relaxed);
+        if let Some(song) = self.song.as_mut() {
+            song.locate(self.position);
+            self.position = song.position();
+            if self.playing {
+                song.play();
+            }
+        }
+    }
+
     #[nonblocking]
     fn apply_commands(&mut self) {
         self.tempo_maps.take_latest(&mut self.tempo_map);
+        self.take_song();
         let mut done = 0;
         while let Some(command) = self.commands.try_pop() {
             match command {
                 Command::Play => {
+                    // Until the song has moved it is not known to be ready.
+                    self.waiting |= !self.playing && self.song.is_some();
                     self.playing = true;
+                    if let Some(song) = (*self.song).as_mut().filter(|_| !self.song_leaving) {
+                        song.play();
+                    }
                     for voice in self.voices.iter_mut() {
                         voice.resume();
                     }
                 }
                 Command::Stop => {
                     self.playing = false;
+                    self.waiting = false;
+                    if let Some(song) = self.song.as_mut() {
+                        song.stop();
+                    }
                     for voice in self.voices.iter_mut() {
                         voice.pause();
                     }
                 }
                 Command::Locate(frame) => {
                     self.position = frame;
+                    if let Some(song) = self.song.as_mut() {
+                        song.locate(frame);
+                        self.position = song.position();
+                        self.waiting = self.playing;
+                    }
                     self.graph.reset();
                     for voice in self.voices.iter_mut() {
                         voice.locate(frame);
@@ -588,7 +690,9 @@ impl SessionAudio {
                 } => {
                     // The controller checked this; refuse rather than record
                     // with open speakers should that ever be wrong.
-                    let safe = self.monitor.applied_now() >= revision
+                    // Nor before the song moves: the take would start early.
+                    let safe = !self.waiting
+                        && self.monitor.applied_now() >= revision
                         && (!needs_mute || self.monitor.muted_now());
                     if safe && self.tap.punch_in(self.position) {
                         // Visible to the controller before the command count.
@@ -635,6 +739,8 @@ impl SessionAudio {
             done += 1;
         }
         if done > 0 {
+            // Before the count, for `SessionController::punch_in`.
+            self.shared.waiting.store(self.waiting, Ordering::Relaxed);
             self.shared.commands_done.fetch_add(done, Ordering::Release);
         }
     }
@@ -655,6 +761,7 @@ impl SessionAudio {
             .fetch_add(frames as u64, Ordering::Relaxed);
     }
 
+    /// Returns by how many frames the transport moved: the last ones.
     #[nonblocking]
     fn chunk(
         &mut self,
@@ -663,7 +770,7 @@ impl SessionAudio {
         start: usize,
         n: usize,
         time: BlockTime,
-    ) {
+    ) -> usize {
         let raw: [&[f32]; MAX_MONITOR_CHANNELS] = std::array::from_fn(|ch| {
             inputs
                 .get(ch)
@@ -708,18 +815,38 @@ impl SessionAudio {
             }
         }
 
-        // 3. Click.
+        // 3. The song, which says how far the transport moves.
+        let mut next = self.position;
+        if let Some(song) = self.song.as_mut() {
+            let [left, right] = &mut self.song_buffer;
+            if let (Some(left), Some(right)) = (left.get_mut(..n), right.get_mut(..n)) {
+                song.process(left, right, n);
+                for (bus, side) in self.playback.iter_mut().zip([left, right]) {
+                    for (sum, s) in bus.iter_mut().zip(side.iter()) {
+                        *sum += s;
+                    }
+                }
+            }
+            next = song.position();
+        } else if self.playing {
+            next = next.saturating_add(n as u64);
+        }
+        let moved = (next.saturating_sub(self.position) as usize).min(n);
+
+        // 4. Click, for the frames that move it.
         if let Some(click) = self.click_buffer.get_mut(..n) {
+            let (still, moving) = click.split_at_mut(n - moved);
+            still.fill(0.0);
             match self.tempo_map.as_ref() {
-                _ if !self.playing => click.fill(0.0),
-                Some(map) => self.map_click.render(map, self.position as i64, click),
-                None => self.click.process(self.position, click),
+                _ if moving.is_empty() => {}
+                Some(map) => self.map_click.render(map, self.position as i64, moving),
+                None => self.click.process(self.position, moving),
             }
         }
 
-        // 4. MIDI.
+        // 5. MIDI.
+        let offset_ns = self.nanoseconds(start);
         if let Some(midi) = self.midi.as_mut() {
-            let offset_ns = start as u64 * 1_000_000_000 / u64::from(self.rate.as_hz());
             let anchor = ClockAnchor {
                 host_ns: time.host_ns.saturating_add(offset_ns),
                 sample_time: self.device_frames,
@@ -731,10 +858,10 @@ impl SessionAudio {
             }
         }
 
-        // 5. Test signal.
+        // 6. Test signal.
         let probe_outputs = self.generate_probe(&raw, n);
 
-        // 6. Monitoring: the only writer of the outputs.
+        // 7. Monitoring: the only writer of the outputs.
         let count = outputs.len().min(MAX_MONITOR_CHANNELS);
         let mut channels = outputs.iter_mut();
         let mut out: [&mut [f32]; MAX_MONITOR_CHANNELS] = std::array::from_fn(|_| {
@@ -761,10 +888,9 @@ impl SessionAudio {
             n,
         );
 
-        if self.playing {
-            self.position = self.position.saturating_add(n as u64);
-        }
+        self.position = next;
         self.device_frames += n as u64;
+        moved
     }
 
     /// Fills the probe buffer and records the ping's return. Returns the
@@ -858,6 +984,21 @@ impl SessionController {
         self.tempo_maps.publish(map).map_err(|_| SessionError::Busy)
     }
 
+    /// Plays `song` with the transport from the next block on, or with `None`
+    /// nothing. One that is sounding fades out first. Gives the song back if the
+    /// audio thread has not taken earlier ones; try again later.
+    pub fn set_song(&mut self, song: SessionSong) -> Result<(), SessionSong> {
+        let has_song = song.is_some();
+        self.songs.publish(song)?;
+        self.has_song = has_song;
+        Ok(())
+    }
+
+    /// Frees songs the audio thread has finished with. Call it now and then.
+    pub fn free_songs(&mut self) {
+        self.songs.collect_garbage();
+    }
+
     /// Settings in force (or queued for the next block).
     pub fn settings(&self) -> Option<&MonitorSettings> {
         self.monitor.settings()
@@ -913,6 +1054,7 @@ impl SessionController {
             live_inputs: self.shared.live_inputs.load(Ordering::Relaxed),
             input_frames: self.shared.input_frames.load(Ordering::Relaxed),
             midi_dropped: self.shared.midi_dropped.load(Ordering::Relaxed),
+            song_underruns: self.shared.song_underruns.load(Ordering::Relaxed),
             workgroup_threads: self.shared.workgroup_threads.load(Ordering::Relaxed) as usize,
         }
     }
@@ -920,11 +1062,12 @@ impl SessionController {
     /// The last block's transport clock; `None` if the audio thread was
     /// writing it for the whole time.
     pub fn transport_clock(&self) -> Option<TransportClock> {
-        let [frame, host_ns, playing] = self.shared.clock.read()?;
+        let [frame, host_ns, playing, waiting] = self.shared.clock.read()?;
         Some(TransportClock {
             frame,
             host_ns,
             playing: playing != 0,
+            waiting: waiting != 0,
         })
     }
 
@@ -1027,6 +1170,11 @@ impl SessionController {
             return Err(RecordError::NotArmed);
         };
         if self.monitor.applied_revision() < revision {
+            return Err(RecordError::NotApplied);
+        }
+        // A take starts at the transport position, so the song must be moving.
+        let settled = self.done(self.sent) && !self.shared.waiting.load(Ordering::Relaxed);
+        if self.has_song && !settled {
             return Err(RecordError::NotApplied);
         }
         let needs_mute = self.captures_a_microphone();

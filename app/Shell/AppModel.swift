@@ -74,6 +74,11 @@ public final class AppModel {
     @ObservationIgnored private var nextSong: URL?
     /// Something the user should know about the song just opened.
     private var songNotice: Notice?
+    /// Why recordings of the open song are not heard, and what was last told.
+    private var unheard: Notice?
+    @ObservationIgnored private var toldUnheard: Notice?
+    /// Recordings that were missing when the song was opened.
+    @ObservationIgnored private var missingRecordings = 0
     /// Everything that waits for the disk, one thing at a time.
     @ObservationIgnored private let disk = DispatchQueue(label: "tonewood.songs", qos: .userInitiated)
 
@@ -85,6 +90,10 @@ public final class AppModel {
     @ObservationIgnored private var listGeneration: UInt64?
     @ObservationIgnored private var lastTick: UInt64?
     @ObservationIgnored private var messageLeft = 0.0
+    /// How long playing has waited for the disk.
+    @ObservationIgnored private var waited = 0.0
+    /// The rate the interface was opened at, once it is open.
+    @ObservationIgnored private var openRate: UInt32?
     @ObservationIgnored private var labelsLoaded = false
     @ObservationIgnored private var triedSavedDevice = false
 
@@ -102,6 +111,9 @@ public final class AppModel {
         self.labelFile = labelFile
         deviceUID = settings.string(forKey: Self.deviceKey)
         listRecentSongs()
+        engine?.onSong = { [weak self] report in
+            MainActor.assumeIsolated { self?.heardOf(report) }
+        }
         engine?.loadLabels(from: labelFile) { [weak self] outcome in
             // Without its labels the engine takes every channel for unknown,
             // which is safe, but the file must not be written over.
@@ -144,6 +156,9 @@ public final class AppModel {
         set(\.speakersMuted, status.speakersMuted)
         set(\.simulated, status.simulated)
         showPosition(at: now)
+        let before = waited
+        waited = playing && status.transport.waiting ? waited + seconds : 0
+        if before < 1, waited >= 1 { say("Reading the song's recordings…") }
         var level = self.level
         level.update(peak: status.inputPeaks.max() ?? 0, seconds: seconds)
         set(\.level, level)
@@ -190,7 +205,7 @@ public final class AppModel {
                 title: "Your latest changes aren't saved.",
                 detail: "Nothing more can be changed until they are. \(reason)", fix: .saveAgain)
         }
-        return deviceNotice ?? songNotice
+        return deviceNotice ?? songNotice ?? unheard
     }
 
     private var deviceNotice: Notice? {
@@ -219,7 +234,8 @@ public final class AppModel {
         case .reopen: reopen()
         case .setUp: setUp()
         case .saveAgain: save()
-        case .dismiss: songNotice = nil
+        case .dismiss:
+            if songNotice != nil { songNotice = nil } else { unheard = nil }
         }
     }
 
@@ -249,6 +265,8 @@ public final class AppModel {
         guard let engine, !reopening else { return }
         triedSavedDevice = true
         reopening = true
+        openRate = nil
+        forgetUnheard()
         engine.close { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -266,17 +284,39 @@ public final class AppModel {
     private func open(_ device: AudioDevice) {
         reopening = true
         heard = []
-        engine?.open(device) { [weak self] outcome in
+        let rate = rate(for: device)
+        engine?.open(device, rate: rate) { [weak self] outcome in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.reopening = false
                 guard outcome.isOK else {
                     return self.say("\(device.name) could not be opened. \(outcome.text)")
                 }
+                self.openRate = rate
                 self.engine?.setTempo(self.meter.bpm)
                 self.sendHeadphones()
+                self.followSongRate()
             }
         }
+    }
+
+    /// The song's, as recordings can only be played at the rate they were made
+    /// at, or else the interface's own.
+    private func rate(for device: AudioDevice) -> UInt32 {
+        guard let rates = song?.sampleRates, rates.count == 1, let rate = rates.first,
+            device.supports(rate: rate)
+        else { return device.preferredRate }
+        return rate
+    }
+
+    /// Opens the interface again if the song needs another rate and it has it.
+    private func followSongRate() {
+        // One that stopped is for the user to connect again, at that rate.
+        if case .faulted = state { return }
+        guard !reopening, let device, let openRate, let rates = song?.sampleRates,
+            !rates.contains(openRate), rates.contains(rate(for: device))
+        else { return }
+        reopen()
     }
 
     // MARK: Labels
@@ -445,6 +485,7 @@ public final class AppModel {
     }
 
     private func show(_ new: SongFile) {
+        forgetUnheard()
         engine?.stop()
         engine?.locate(0)
         file = new
@@ -453,6 +494,7 @@ public final class AppModel {
         let found = refreshSong()
         selectedPart = parts[0].id
         remember(new.url)
+        missingRecordings = found?.missingAudio.count ?? 0
         guard let found else { return }
         if !found.problems.isEmpty {
             songNotice = Notice(
@@ -479,8 +521,46 @@ public final class AppModel {
         engine?.setSong(file) { [weak self] outcome in
             MainActor.assumeIsolated { self?.report(outcome, "The click can't follow this song.") }
         }
+        followSongRate()
         showBars()
         return contents
+    }
+
+    private func forgetUnheard() {
+        unheard = nil
+        toldUnheard = nil
+    }
+
+    /// Takes in what became of the song's recordings in the engine.
+    private func heardOf(_ report: SongReport) {
+        // Still about the interface as it was before.
+        guard !reopening, let song else { return }
+        var notice: Notice?
+        switch report.code {
+        case TONEWOOD_CODE_OK where report.silent > (missingRecordings > 0 ? report.missing : 0):
+            notice = Notice(
+                title: report.silent == 1
+                    ? "A recording can't be played." : "\(report.silent) recordings can't be played.",
+                detail: report.text, fix: .dismiss)
+        case TONEWOOD_CODE_OK:
+            break
+        case TONEWOOD_CODE_SONG_RATE:
+            let rates = song.sampleRates.sorted().map { "\(Double($0) / 1000) kHz" }
+            notice = Notice(
+                title: "This song's recordings can't be played.",
+                detail: rates.count == 1
+                    ? "They were made at \(rates[0]), which your interface can't run at."
+                    : "They were made at different sample rates: \(rates.joined(separator: ", ")).",
+                fix: .dismiss)
+        default:
+            notice = Notice(
+                title: "This song can't be played as it is now.", detail: report.text, fix: .dismiss)
+        }
+        // Each edit tells it again; once dismissed it stays away.
+        if notice != toldUnheard {
+            toldUnheard = notice
+            unheard = notice
+        }
     }
 
     private func remember(_ url: URL) {
@@ -583,9 +663,6 @@ public final class AppModel {
         } else {
             engine?.play { [weak self] outcome in
                 MainActor.assumeIsolated { self?.report(outcome, "Playback did not start.") }
-            }
-            if song?.clips.isEmpty == false {
-                say("Only the click plays. The app can't play a song's recordings yet.")
             }
         }
     }

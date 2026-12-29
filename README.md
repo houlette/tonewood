@@ -66,7 +66,7 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # .songproj round trip, undo across restarts, torn journal, newer format,
 # tempo map round trip, curves, odd bars, block size, cues off the mains,
 # song playback null, clip placement, crossfade power, locate,
-# click-free play/stop/locate, 1000 clips, studio room, making room,
+# click-free play/stop/locate, a song through the app bridge, 1000 clips, studio room, making room,
 # EQ curves, null, dynamics and automation, spectrum levels and masking,
 # compressor curves, null, release and automation, saturation harmonics, null,
 # wrong notes and automation, cabinet null, timing, sample rates, files and
@@ -133,11 +133,13 @@ On a Mac with Xcode 16 or later and Rust:
 open target/Tonewood.app --args --simulated
 ```
 
-**What works:** creating, opening and saving `.songproj` songs, changing their title, key, tempo and time signature with undo that survives restarts, the four lenses (`Cmd+1` to `Cmd+4`), the `Cmd+K` command palette, choosing the audio interface and saying what is plugged into it, hearing an input in the headphones with balance and reverb, live input level in Track, and Play, which moves the playhead over an empty Metal timeline and plays the click in the headphones, following the song's tempo and time signatures.
+**What works:** creating, opening and saving `.songproj` songs, changing their title, key, tempo and time signature with undo that survives restarts, the four lenses (`Cmd+1` to `Cmd+4`), the `Cmd+K` command palette, choosing the audio interface and saying what is plugged into it, hearing an input in the headphones with balance and reverb, live input level in Track, and Play, which plays the song's recordings on the speakers and headphones and the click in the headphones, following the song's tempo and time signatures.
+
+Recordings play as mixed in the song file, and edits are heard without stopping. They need to share one sample rate: the app opens the interface at that rate, and says so if it can't.
 
 Every change saves itself. The app opens the last song when it starts, and asks before quitting if changes could not be saved.
 
-**What does not:** playing a song's recordings, showing its sections, words and chords, and recording. Those places say so. The layout follows the UI prototype.
+**What does not:** recording, and showing a song's recordings, sections, words and chords; the timeline stays empty. Those places say so. The layout follows the UI prototype.
 
 The app has no logic for audio: `app/Shell` asks the Rust engine through the bridge below and holds what the windows show, `app/UI` draws it, `app/App` starts it. `app/Shell` has no UI in it and is also tested on Linux:
 
@@ -153,7 +155,7 @@ On a Mac, `TONEWOOD_PICTURES=<folder> swift test` also saves a picture of every 
 
 - **One control thread** owns the device, session and MIDI. The app queues commands (each returns a request id, answered by exactly one result event), polls events, and copies a tear-free status struct every frame: state, latch, playhead with its host time, peak meters. No call waits for the control thread except destroy. The app never processes audio.
 - **Safety** stays with the session: the bridge only retries a punch-in while the speakers are muting. A new input kind or output role on an open device applies at the next open; until then the status says so, software monitoring is switched off (a take in progress carries on), and arm, punch-in and turning monitoring on are refused. Saving labels never replaces a file that was not loaded first.
-- **Songs** (`tonewood_song_*`) are handles beside the bridge: create, open, edit, undo, save, and the song as JSON. Those that wait for the disk say so, and belong on a thread that may wait. Handed to the bridge, a song's tempo map drives the click; recordings are not played yet.
+- **Songs** (`tonewood_song_*`) are handles beside the bridge: create, open, edit, undo, save, and the song as JSON. Those that wait for the disk say so, and belong on a thread that may wait. Handed to the bridge, a song plays, with its tempo map driving the click. A thread of its own reads songs and takes in edits, so that no disk holds up Stop or a take. Until a song is ready the transport waits (`waiting` in the status), so the click and the recordings start on the same frame, and `TONEWOOD_EVENT_SONG` tells which recordings cannot be played.
 - **Events** that are never polled are eventually dropped and counted. Read meters and events from one place each, since reading consumes them.
 - **Simulated device** (`tonewood-simulated`): listed only when asked for at creation and marked as simulated, for tests, previews and Linux. Its inputs are silent, or loop its outputs back.
 - The header is generated: `TONEWOOD_WRITE_HEADER=1 cargo test -p tonewood-ffi --test c_abi` rewrites it, and the same test fails if it is stale.
@@ -179,7 +181,7 @@ cargo run -p daw-cli -- project info "River.songproj"    # section start times
 cargo run -p daw-cli -- project click "River.songproj" --out test-renders/headphones.wav --cues
 ```
 
-### Playing a song (P4.1, first headless part)
+### Playing a song (P4.1)
 
 `tonewood-playback` plays a saved song's active arrangement: clips streamed from disk per source (a lane, or a part's clips without one) and mixed into Band Parts and the master, with level, pan, blend, mute and solo, clip gain and equal-power fades. Each part's distance moves it back into the song's one studio room (Wood Barn Studio, Tight 70s Dry Booth or Warm Vocal Plate); at distance 0 it is untouched. A part can make room for another part or lane ("+ Make Room For..."): it is turned down in the vocal presence or kick band only while the other is heard. Play, stop and locate fade for 10 ms instead of clicking. Edits, locates and mix changes work while it plays, and the number of open audio files is bounded however many clips there are. What the values mean is in [`docs/SONGPROJ_FORMAT.md`](docs/SONGPROJ_FORMAT.md#how-a-song-plays).
 
@@ -189,7 +191,7 @@ To judge "+ Make Room For..." and the studio rooms by ear, build a page that pla
 cargo run --release -p tonewood-playback --example room_listening_test
 ```
 
-**It only renders offline so far: nothing is connected to live audio or a UI.** There is no resampling, and the Space control, section mix changes, automation, the fade-out, effects and looping are not applied; `project render` says which of the stored settings it left out. On macOS only its automated tests run. `./scripts/verify-p4-1.sh` runs its gates.
+The app plays songs through it, from frame 0 on, but has no controls for the mix yet, and **none of it has been heard on an audio interface**. There is no resampling, and the Space control, section mix changes, automation, the fade-out, effects and looping are not applied; `project render` says which of the stored settings it left out. On macOS only its automated tests run. `./scripts/verify-p4-1.sh` runs its gates.
 
 ```bash
 cargo run -p daw-cli -- project render "River.songproj" --out test-renders/river.wav --bit-depth 24

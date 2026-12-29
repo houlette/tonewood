@@ -20,6 +20,10 @@ public final class Engine {
     private let bridge: OpaquePointer
     private var waiting: [UInt64: Completion] = [:]
 
+    /// Told by `poll` when a song's recordings are ready to play, or can't be:
+    /// for each device opened and each `setSong`, and if one fails later.
+    public var onSong: ((SongReport) -> Void)?
+
     /// Fails if the engine cannot start, or was built from other sources than
     /// its header.
     public init?(simulated: Bool = false, loopback: Bool = false) {
@@ -59,6 +63,11 @@ public final class Engine {
             case UInt32(TONEWOOD_EVENT_RESULT):
                 let outcome = Outcome(code: event.code, text: string(event.text))
                 waiting.removeValue(forKey: event.request_id)?(outcome)
+            case UInt32(TONEWOOD_EVENT_SONG):
+                onSong?(
+                    SongReport(
+                        code: event.code, silent: Int(event.value0), missing: Int(event.value1),
+                        text: string(event.text)))
             case UInt32(TONEWOOD_EVENT_DEVICES_CHANGED):
                 listsChanged = true
             default:
@@ -123,10 +132,10 @@ public final class Engine {
         waiting[request] = done
     }
 
-    public func open(_ device: AudioDevice, done: Completion? = nil) {
+    public func open(_ device: AudioDevice, rate: UInt32, done: Completion? = nil) {
         expect(
             tonewood_open_device(
-                bridge, device.uid, device.preferredRate, device.preferredBuffer, nil, 0),
+                bridge, device.uid, rate, device.preferredBuffer, nil, 0),
             done)
     }
 
@@ -142,8 +151,9 @@ public final class Engine {
         expect(tonewood_set_bpm(bridge, bpm), done)
     }
 
-    /// Makes the click follow the song's tempo and signatures as they are now,
-    /// or without one `setTempo`'s.
+    /// Plays the song as it is now, recordings and click, or without one the
+    /// click at `setTempo`'s tempo. `done` answers for the click, `onSong` for
+    /// the recordings.
     public func setSong(_ song: SongFile?, done: Completion? = nil) {
         expect(tonewood_set_song(bridge, song?.handle), done)
     }

@@ -147,7 +147,7 @@ struct SculptView: View {
             } content: {
                 NotBuiltYet(
                     text: model.hasRecordings(model.part)
-                        ? "\(model.part.name) has recordings. The app can't show or play them yet."
+                        ? "\(model.part.name) has recordings. The app can't show them yet."
                         : "Nothing is recorded for \(model.part.name) yet. Its editor will be here.")
             }
             .frame(minHeight: 110, maxHeight: 230)
