@@ -67,7 +67,8 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # song playback null, clip placement, crossfade power, locate,
 # click-free play/stop/locate, 1000 clips,
 # EQ curves, null, dynamics and automation, spectrum levels and masking,
-# compressor curves, null, release and automation, loudness and true-peak limiter)
+# compressor curves, null, release and automation, reverb decay, null, silence
+# and automation, loudness and true-peak limiter)
 cargo run -p daw-cli -- verify
 
 # Render a saved song as it plays
@@ -188,6 +189,22 @@ cargo run -p daw-cli -- compress --input vocal.wav --output test-renders/vocal-o
 ```
 
 The characters are about movement only: the harmonics that such hardware adds are left to the saturation effect still to come. They are not modeled on particular units, and nobody has judged them by ear. **No song uses it yet**, as with the EQ.
+
+### The channel reverb (P4.3, headless)
+
+`ChannelReverb` in `tonewood-dsp` puts one part in a room, a plate, a hall or the springs of a guitar amp. The direct sound is never delayed or filtered, and off or at a blend of 0 the audio stays bit for bit as it was.
+
+- **Decay** is the time in which low and middle notes fall by 60 dB. At the **damping** frequency it takes half as long, and less above. Predelay, a low cut and the blend are the other controls.
+- **Level:** at a blend of 1, every kind is about as loud as the direct sound, whatever the decay.
+- **Changing it while playing:** values glide, and another kind takes over while the one before rings out. Switching it off fades it out within a few milliseconds and forgets the tail.
+
+```bash
+# A vocal on a plate; the file gets longer, for the end to ring out
+cargo run -p daw-cli -- reverb --input vocal.wav --output test-renders/vocal-plate.wav \
+  --kind plate --decay 1.6 --predelay 20 --blend 0.2
+```
+
+It is not modeled on particular rooms, plates or springs, and nobody has judged it by ear. A hall set to much less than a second is not accurate, as its echoes are too far apart. The result is always stereo, also from a mono recording. The convolution reverb is still to come. **No song uses it yet**, as with the EQ and the compressor.
 
 ### Loudness, true peak and the limiter (P6.2, headless)
 

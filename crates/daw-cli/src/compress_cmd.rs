@@ -1,10 +1,10 @@
 //! `daw-cli compress`: a recording through the channel compressor.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use tonewood_dsp::{
-    compute_peak_dbfs, read_bwf_wav, write_bwf_wav, Character, Compression, Compressor,
+    compute_peak_dbfs, read_bwf_wav, write_bwf_wav, Character, Compression, Compressor, DecodedWav,
     LoudnessMeter, SampleRate, WavBitDepth, COMP_ATTACK_MS, COMP_KEY_LOW_CUT_HZ, COMP_MAKEUP_DB,
     COMP_RATIO, COMP_RELEASE_MS, COMP_THRESHOLD_DB,
 };
@@ -88,10 +88,57 @@ fn parse(args: Vec<String>) -> Result<Args, String> {
     })
 }
 
-fn loudness([left, right]: &[Vec<f32>; 2], rate: SampleRate) -> f64 {
+pub(crate) fn loudness([left, right]: &[Vec<f32>; 2], rate: SampleRate) -> f64 {
     let mut meter = LoudnessMeter::new(rate);
     meter.process(left, right);
     meter.finish().integrated
+}
+
+/// A recording and its two sides, which are alike if it is mono.
+pub(crate) fn read_sides(
+    input: &Path,
+    output: &Path,
+) -> Result<(DecodedWav, [Vec<f32>; 2]), String> {
+    if let (Ok(a), Ok(b)) = (input.canonicalize(), output.canonicalize()) {
+        if a == b {
+            return Err("write to another file than the input".to_string());
+        }
+    }
+    let wav = read_bwf_wav(input).map_err(|e| format!("{}: {e}", input.display()))?;
+    let sides = match &wav.channels[..] {
+        [mono] => [mono.clone(), mono.clone()],
+        [left, right] => [left.clone(), right.clone()],
+        more => return Err(format!("{} channels; this takes 1 or 2", more.len())),
+    };
+    Ok((wav, sides))
+}
+
+/// Writes as many sides as the recording had, and returns their peak in dBFS.
+pub(crate) fn write_sides(
+    output: &Path,
+    wav: &DecodedWav,
+    audio: &[Vec<f32>; 2],
+) -> Result<f64, String> {
+    if let Some(folder) = output.parent() {
+        fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    }
+    let channels: Vec<&[f32]> = audio[..wav.channels.len()]
+        .iter()
+        .map(Vec::as_slice)
+        .collect();
+    write_bwf_wav(output, &wav.spec, &channels)
+        .map_err(|e| format!("{}: {e}", output.display()))?;
+    Ok(channels
+        .iter()
+        .map(|c| compute_peak_dbfs(c))
+        .fold(f64::NEG_INFINITY, f64::max))
+}
+
+pub(crate) fn print_peak(peak: f64) {
+    println!("  peak {peak:.2} dBFS");
+    if peak > 0.0 {
+        println!("  warning: above 0 dBFS; a 24-bit file is clipped");
+    }
 }
 
 pub fn run_compress_cmd(args: Vec<String>) -> Result<(), String> {
@@ -102,25 +149,8 @@ pub fn run_compress_cmd(args: Vec<String>) -> Result<(), String> {
         mut settings,
         match_loudness,
     } = parse(args)?;
-    if let (Ok(a), Ok(b)) = (input.canonicalize(), output.canonicalize()) {
-        if a == b {
-            return Err("write to another file than the input".to_string());
-        }
-    }
-
-    let mut wav = read_bwf_wav(&input).map_err(|e| format!("{}: {e}", input.display()))?;
+    let (mut wav, before) = read_sides(&input, &output)?;
     let rate = wav.spec.sample_rate;
-    let count = wav.channels.len();
-    let before = match &wav.channels[..] {
-        [mono] => [mono.clone(), mono.clone()],
-        [left, right] => [left.clone(), right.clone()],
-        more => {
-            return Err(format!(
-                "{} channels; the compressor takes 1 or 2",
-                more.len()
-            ))
-        }
-    };
     let compress = |settings| {
         let mut comp = Compressor::new(rate, settings);
         let mut audio = before.clone();
@@ -138,13 +168,8 @@ pub fn run_compress_cmd(args: Vec<String>) -> Result<(), String> {
         audio = compress(settings).0;
     }
 
-    if let Some(folder) = output.parent() {
-        fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    }
     wav.spec.bit_depth = depth;
-    let channels: Vec<&[f32]> = audio[..count].iter().map(Vec::as_slice).collect();
-    write_bwf_wav(&output, &wav.spec, &channels)
-        .map_err(|e| format!("{}: {e}", output.display()))?;
+    let peak = write_sides(&output, &wav, &audio)?;
 
     println!("Wrote {} ({} Hz)", output.display(), rate.as_hz());
     println!(
@@ -157,14 +182,7 @@ pub fn run_compress_cmd(args: Vec<String>) -> Result<(), String> {
         settings.makeup_db
     );
     println!("  turned down by up to {:.1} dB", reduction.abs());
-    let peak = channels
-        .iter()
-        .map(|c| compute_peak_dbfs(c))
-        .fold(f64::NEG_INFINITY, f64::max);
-    println!("  peak {peak:.2} dBFS");
-    if peak > 0.0 {
-        println!("  warning: above 0 dBFS; a 24-bit file is clipped");
-    }
+    print_peak(peak);
     Ok(())
 }
 

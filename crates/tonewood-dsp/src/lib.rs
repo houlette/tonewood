@@ -3,6 +3,7 @@
 //! verification utilities for Tonewood.
 
 pub mod buffer;
+pub mod channel_reverb;
 pub mod click;
 pub mod compressor;
 pub mod cue;
@@ -24,6 +25,10 @@ pub mod wav;
 pub mod wav_stream;
 
 pub use buffer::{MasterBusAccumulator64, PlanarAudioBuffer};
+pub use channel_reverb::{
+    ChannelReverb, ReverbKind, ReverbSettings, REVERB_BLEND, REVERB_DAMPING_HZ, REVERB_DECAY_SECS,
+    REVERB_LOW_CUT_HZ, REVERB_PREDELAY_MS,
+};
 pub use click::{
     mix_click, ClickConfig, ClickGenerator, ClickRouting, TapTempo, MAX_BPM, MIN_BPM,
     TEMPO_HISTORY_CAPACITY,

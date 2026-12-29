@@ -14,6 +14,8 @@ mod playback_checks;
 mod project_checks;
 mod project_cmd;
 mod project_render;
+mod reverb_checks;
+mod reverb_cmd;
 mod spectrum_checks;
 mod spectrum_cmd;
 mod stream_checks;
@@ -377,6 +379,7 @@ fn run_verify(json: bool) -> bool {
     // 36-39. P4.3 EQ: sweep, null, dynamics curve, automation
     // 40-43. P4.3 spectrum: level, EQ traces, masking, live tap
     // 44-47. P4.3 compressor: curves, null, timing, automation
+    // 48-51. P4.3 channel reverb: decay, null, silence, automation
     // Last: P6.2 loudness and true-peak calibration, true-peak limiter
     for c in graph_checks::run_graph_checks()
         .into_iter()
@@ -388,6 +391,7 @@ fn run_verify(json: bool) -> bool {
         .chain(eq_checks::run_eq_checks())
         .chain(spectrum_checks::run_spectrum_checks())
         .chain(compress_checks::run_compress_checks())
+        .chain(reverb_checks::run_reverb_checks())
         .chain(loudness_checks::run_loudness_checks())
     {
         results.push(GateResult {
@@ -569,6 +573,9 @@ fn print_usage() {
                             [:<THRESHOLD>/<RATIO>/<RANGE dB>] to make it dynamic\n\
            daw-cli spectrum --input <PATH> [--band <BAND> ...] [--against <PATH> ...]\n\
                       [--csv <PATH>]\n\
+           daw-cli reverb --input <PATH> --output <PATH> [--kind room|plate|hall|spring]\n\
+                      [--decay <SECS>] [--predelay <MS>] [--damping <HZ>] [--low-cut <HZ>]\n\
+                      [--blend 0.25] [--bit-depth 32f|24]\n\
            daw-cli project new <NAME.songproj> [--title <TITLE>]\n\
            daw-cli project info|check <NAME.songproj>\n\
            daw-cli project click <NAME.songproj> --out <PATH> [--sample-rate 48000] [--cues]\n\
@@ -981,6 +988,13 @@ fn main() -> ExitCode {
             }
         },
         "compress" => match compress_cmd::run_compress_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        "reverb" => match reverb_cmd::run_reverb_cmd(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");
