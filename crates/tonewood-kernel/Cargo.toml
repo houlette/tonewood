@@ -10,3 +10,6 @@ description = "Lock-free SPSC/MPSC queues, atomic parameter bank, real-time engi
 [dependencies]
 rtsan-standalone = { workspace = true }
 tonewood-dsp = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }

@@ -1,0 +1,485 @@
+//! Song files for the app: a handle on an open [`Project`].
+
+use std::ffi::{c_char, CString};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::time::Duration;
+
+use serde::Serialize;
+use tonewood_dsp::{Beat, SampleRate, TempoMap, MAX_MAP_TICK};
+use tonewood_project::{Applied, Op, Project, ProjectError, SaveStatus, Song, Timeline};
+
+use crate::bridge::{Command, TonewoodBridge};
+use crate::types::*;
+use crate::{command, guard};
+
+/// How long saving waits for the disk.
+const DISK_WAIT: Duration = Duration::from_secs(20);
+/// Longest JSON accepted, in bytes.
+const JSON_MAX: usize = 1 << 24;
+
+/// An open song file, locked against other writers until it is closed.
+pub struct TonewoodSong {
+    project: Mutex<Project>,
+    /// Apart from the project, which stays locked while the disk is awaited:
+    /// the playhead must not wait with it.
+    shown: Mutex<Shown>,
+}
+
+struct Shown {
+    song: Arc<Song>,
+    timeline: Option<Timeline>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A call's failure: code and text.
+type Failure = (i32, String);
+
+fn failure(error: &ProjectError) -> Failure {
+    let code = match error {
+        ProjectError::Io(..) => TONEWOOD_SONG_IO,
+        ProjectError::NotABundle(_) => TONEWOOD_SONG_NOT_A_SONG,
+        ProjectError::NewerFormat(_) => TONEWOOD_SONG_NEWER,
+        ProjectError::Corrupt(_) => TONEWOOD_SONG_DAMAGED,
+        ProjectError::Locked => TONEWOOD_SONG_IN_USE,
+        ProjectError::Invalid(_) => TONEWOOD_SONG_REFUSED,
+        ProjectError::SaveFailed(_) => TONEWOOD_SONG_NOT_SAVED,
+        ProjectError::HistoryLost => TONEWOOD_SONG_HISTORY_LOST,
+        ProjectError::Timeout => TONEWOOD_SONG_TIMEOUT,
+    };
+    (code, error.to_string())
+}
+
+fn bad(what: &str) -> Failure {
+    (TONEWOOD_SONG_BAD_ARGUMENT, what.to_string())
+}
+
+/// Runs `f` and writes what became of it to `result`.
+///
+/// # Safety
+/// `result` must be null or writable.
+unsafe fn report<T>(
+    result: *mut TonewoodSongResult,
+    f: impl FnOnce() -> Result<T, Failure>,
+) -> Option<T> {
+    let done = guard(
+        Err((TONEWOOD_SONG_INTERNAL, "an internal error".to_string())),
+        f,
+    );
+    let (done, code, text) = match done {
+        Ok(value) => (Some(value), TONEWOOD_SONG_OK, String::new()),
+        Err((code, text)) => (None, code, text),
+    };
+    if !result.is_null() {
+        let text = fixed(&text);
+        // SAFETY: per the caller.
+        unsafe { result.write(TonewoodSongResult { code, text }) };
+    }
+    done
+}
+
+impl TonewoodSong {
+    fn new(project: Project) -> Self {
+        Self {
+            shown: Mutex::new(Shown {
+                song: Arc::new(project.song().clone()),
+                timeline: None,
+            }),
+            project: Mutex::new(project),
+        }
+    }
+
+    fn change(
+        &self,
+        f: impl FnOnce(&mut Project) -> Result<Option<Applied>, ProjectError>,
+    ) -> Result<(), Failure> {
+        let mut project = lock(&self.project);
+        let changed = f(&mut project).map_err(|e| failure(&e))?;
+        *lock(&self.shown) = Shown {
+            song: Arc::new(project.song().clone()),
+            timeline: None,
+        };
+        match changed {
+            Some(_) => Ok(()),
+            None => Err((TONEWOOD_SONG_NOTHING, String::new())),
+        }
+    }
+
+    /// Runs `f` on the active arrangement's tempo map, at `rate` if it matters.
+    fn with_map<T>(&self, rate: Option<SampleRate>, f: impl FnOnce(&TempoMap) -> T) -> Option<T> {
+        let mut shown = lock(&self.shown);
+        let fits = |t: &Timeline| rate.map_or(true, |r| t.map().sample_rate() == r);
+        if !shown.timeline.as_ref().is_some_and(fits) {
+            let song = &shown.song;
+            let rate = rate.unwrap_or(SampleRate::Hz48000);
+            shown.timeline = Timeline::new(song, song.header.active_arrangement, rate).ok();
+        }
+        shown.timeline.as_ref().map(|t| f(t.map()))
+    }
+}
+
+/// The tick `beat`'s bar ends at, and how many beats it has. A new section can
+/// cut a bar short.
+fn bar_of(map: &TempoMap, mut beat: Beat) -> (i64, u32) {
+    let bar = beat.bar;
+    loop {
+        let next = map.beat_at(beat.next_tick);
+        if next.bar != bar || next.tick <= beat.tick {
+            return (beat.next_tick, beat.beat);
+        }
+        beat = next;
+    }
+}
+
+fn place(map: &TempoMap, frame: f64) -> TonewoodPlace {
+    let sample = frame.floor() as i64;
+    let tick = map.tick_at(sample);
+    let beat = map.beat_at(tick);
+    let (end, beats) = bar_of(map, beat);
+    let (from, to) = (map.sample_of(tick), map.sample_of(tick + 1));
+    let within = ((frame - from as f64) / (to - from).max(1) as f64).clamp(0.0, 1.0);
+    let gone = (tick - beat.bar_tick) as f64 + within;
+    TonewoodPlace {
+        bar_part: (gone / (end - beat.bar_tick).max(1) as f64).clamp(0.0, 1.0),
+        bar: beat.bar,
+        beat: beat.beat,
+        beats,
+    }
+}
+
+/// The first tick of `bar`, counted from 1.
+fn bar_start(map: &TempoMap, bar: i64) -> i64 {
+    let (mut low, mut high) = (0, MAX_MAP_TICK);
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if map.beat_at(mid).bar < bar {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    low
+}
+
+/// What `tonewood_song_json` returns.
+#[derive(Serialize)]
+struct Described<'a> {
+    song: &'a Song,
+    undo: Option<&'a str>,
+    redo: Option<&'a str>,
+    recovered_edits: u64,
+    problems: &'a [String],
+    missing_audio: &'a [String],
+}
+
+/// Creates the song file `path`, which must not exist and ends in `.songproj`,
+/// and opens it. Waits for the disk, like every call here said to; make those
+/// off the main thread. Returns null and says why in `result` if it cannot.
+///
+/// # Safety
+/// `path` and `title` must be null or C strings, `result` null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_song_create(
+    path: *const c_char,
+    title: *const c_char,
+    result: *mut TonewoodSongResult,
+) -> *mut TonewoodSong {
+    // SAFETY: per the caller.
+    unsafe {
+        report(result, || {
+            let path = input(path, TONEWOOD_PATH_MAX).ok_or_else(|| bad("the path is too long"))?;
+            let title = input(title, JSON_MAX).ok_or_else(|| bad("the title is not text"))?;
+            Project::create(path, &title).map_err(|e| failure(&e))
+        })
+        .map_or(std::ptr::null_mut(), |project| {
+            Box::into_raw(Box::new(TonewoodSong::new(project)))
+        })
+    }
+}
+
+/// Opens a song file, bringing back edits a crash left unfinished. Waits for
+/// the disk. Returns null and says why in `result` if it cannot.
+///
+/// The functions on a song may be called from any thread, except
+/// `tonewood_song_close`, which must be the last. Edits are saved by
+/// themselves, soon after they are made.
+///
+/// # Safety
+/// `path` must be null or a C string, `result` null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_song_open(
+    path: *const c_char,
+    result: *mut TonewoodSongResult,
+) -> *mut TonewoodSong {
+    // SAFETY: per the caller.
+    unsafe {
+        report(result, || {
+            let path = input(path, TONEWOOD_PATH_MAX).ok_or_else(|| bad("the path is too long"))?;
+            Project::open(path).map_err(|e| failure(&e))
+        })
+        .map_or(std::ptr::null_mut(), |project| {
+            Box::into_raw(Box::new(TonewoodSong::new(project)))
+        })
+    }
+}
+
+/// Closes a song. Waits for the disk to finish what it can; call
+/// `tonewood_song_save` first to know whether everything was saved.
+///
+/// # Safety
+/// `song` must be null or an open song, with no other call on it running or to
+/// come.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_song_close(song: *mut TonewoodSong) {
+    guard((), || {
+        if !song.is_null() {
+            // SAFETY: per the caller.
+            drop(unsafe { Box::from_raw(song) });
+        }
+    });
+}
+
+/// Writes the whole song and waits for the disk. Edits save themselves, so
+/// this is for closing a song and for trying again after saving failed.
+///
+/// # Safety
+/// `song` must be null or an open song, `result` null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_song_save(
+    song: *const TonewoodSong,
+    result: *mut TonewoodSongResult,
+) {
+    // SAFETY: per the caller.
+    unsafe {
+        report(result, || {
+            let song = song.as_ref().ok_or_else(|| bad("no song"))?;
+            lock(&song.project)
+                .checkpoint(DISK_WAIT)
+                .map_err(|e| failure(&e))
+        });
+    }
+}
+
+/// Whether every edit is on disk. Returns `TONEWOOD_ERR_BUSY` while
+/// `tonewood_song_save` runs.
+///
+/// # Safety
+/// `song` must be null or an open song, `out` null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_song_save_status(
+    song: *const TonewoodSong,
+    out: *mut TonewoodSaveStatus,
+) -> i32 {
+    guard(TONEWOOD_ERR_INTERNAL, || {
+        // SAFETY: per the caller.
+        let Some(song) = (unsafe { song.as_ref() }) else {
+            return TONEWOOD_ERR_NULL;
+        };
+        if out.is_null() {
+            return TONEWOOD_ERR_NULL;
+        }
+        let status = match song.project.try_lock() {
+            Ok(project) => project.status(),
+            Err(TryLockError::Poisoned(project)) => project.into_inner().status(),
+            Err(TryLockError::WouldBlock) => return TONEWOOD_ERR_BUSY,
+        };
+        let (state, unsaved, text) = match status {
+            SaveStatus::Saved => (TONEWOOD_SAVE_SAVED, 0, String::new()),
+            SaveStatus::Saving { pending } => (TONEWOOD_SAVE_SAVING, pending, String::new()),
+            SaveStatus::Failed { reason, unsaved } => (TONEWOOD_SAVE_FAILED, unsaved, reason),
+        };
+        // SAFETY: per the caller.
+        unsafe {
+            out.write(TonewoodSaveStatus {
+                unsaved,
+                state,
+                reserved: 0,
+                text: fixed(&text),
+            });
+        }
+        TONEWOOD_OK
+    })
+}
+
+/// The song as JSON, to be freed with `tonewood_string_free`; null if there is
+/// no song. An object of: `song`, as in `project.json`; `undo` and `redo`, the
+/// names of the steps they would take, or null; and what opening found:
+/// `recovered_edits`, `problems` and `missing_audio`.
+///
+/// # Safety
+/// `song` must be null or an open song.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_song_json(song: *const TonewoodSong) -> *mut c_char {
+    guard(std::ptr::null_mut(), || {
+        // SAFETY: per the caller.
+        let Some(song) = (unsafe { song.as_ref() }) else {
+            return std::ptr::null_mut();
+        };
+        let project = lock(&song.project);
+        let report = project.report();
+        serde_json::to_string(&Described {
+            song: project.song(),
+            undo: project.undo_label(),
+            redo: project.redo_label(),
+            recovered_edits: report.recovered_edits,
+            problems: &report.problems,
+            missing_audio: &report.missing_audio,
+        })
+        .ok()
+        .and_then(|json| CString::new(json).ok())
+        .map_or(std::ptr::null_mut(), CString::into_raw)
+    })
+}
+
+/// # Safety
+/// `text` must be null or from `tonewood_song_json`, not freed before.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_string_free(text: *mut c_char) {
+    if !text.is_null() {
+        // SAFETY: per the caller.
+        drop(unsafe { CString::from_raw(text) });
+    }
+}
+
+/// Makes the edits in the JSON array `ops`, all or none, as one undo step
+/// called `label`. They are the operations of `Op` in
+/// `crates/tonewood-project/src/ops.rs`, such as
+/// `[{"set_title":"River"},{"set_tempo":{"milli_bpm":92000}}]`. Does not wait
+/// for the disk.
+///
+/// # Safety
+/// `song` must be null or an open song, `label` and `ops` null or C strings,
+/// and `result` null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_song_edit(
+    song: *const TonewoodSong,
+    label: *const c_char,
+    ops: *const c_char,
+    result: *mut TonewoodSongResult,
+) {
+    // SAFETY: per the caller.
+    unsafe {
+        report(result, || {
+            let song = song.as_ref().ok_or_else(|| bad("no song"))?;
+            let label = input(label, TONEWOOD_NAME_MAX).ok_or_else(|| bad("bad label"))?;
+            let ops = input(ops, JSON_MAX).ok_or_else(|| bad("the edits are not text"))?;
+            let ops: Vec<Op> = serde_json::from_str(&ops).map_err(|e| bad(&e.to_string()))?;
+            song.change(|project| project.apply(&label, &ops).map(Some))
+        });
+    }
+}
+
+/// Takes back the latest step, or with `redo` = 1 makes the last one taken back
+/// again. `TONEWOOD_SONG_NOTHING` if there is none.
+///
+/// # Safety
+/// `song` must be null or an open song, `result` null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_song_undo(
+    song: *const TonewoodSong,
+    redo: u32,
+    result: *mut TonewoodSongResult,
+) {
+    // SAFETY: per the caller.
+    unsafe {
+        report(result, || {
+            let song = song.as_ref().ok_or_else(|| bad("no song"))?;
+            song.change(|project| match redo {
+                0 => project.undo(),
+                _ => project.redo(),
+            })
+        });
+    }
+}
+
+/// Where transport frame `frame` lies in the active arrangement. Never waits
+/// for the disk; meant to be called every frame.
+///
+/// # Safety
+/// `song` must be null or an open song, `out` null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_song_place(
+    song: *const TonewoodSong,
+    sample_rate_hz: u32,
+    frame: f64,
+    out: *mut TonewoodPlace,
+) -> i32 {
+    guard(TONEWOOD_ERR_INTERNAL, || {
+        // SAFETY: per the caller.
+        let Some(song) = (unsafe { song.as_ref() }) else {
+            return TONEWOOD_ERR_NULL;
+        };
+        if out.is_null() {
+            return TONEWOOD_ERR_NULL;
+        }
+        let Ok(rate) = SampleRate::try_from_hz(sample_rate_hz) else {
+            return TONEWOOD_ERR_RANGE;
+        };
+        match song.with_map(Some(rate), |map| place(map, frame)) {
+            Some(place) => {
+                // SAFETY: per the caller.
+                unsafe { out.write(place) };
+                TONEWOOD_OK
+            }
+            None => TONEWOOD_ERR_INTERNAL,
+        }
+    })
+}
+
+/// How many beats each of `count` bars from `first_bar` (1 or later) has.
+///
+/// # Safety
+/// `song` must be null or an open song, `beats` null or writable for `count`
+/// elements.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_song_bars(
+    song: *const TonewoodSong,
+    first_bar: i64,
+    beats: *mut u32,
+    count: u32,
+) -> i32 {
+    guard(TONEWOOD_ERR_INTERNAL, || {
+        // SAFETY: per the caller.
+        let Some(song) = (unsafe { song.as_ref() }) else {
+            return TONEWOOD_ERR_NULL;
+        };
+        if beats.is_null() {
+            return TONEWOOD_ERR_NULL;
+        }
+        if first_bar < 1 {
+            return TONEWOOD_ERR_RANGE;
+        }
+        let written = song.with_map(None, |map| {
+            let mut tick = bar_start(map, first_bar);
+            for i in 0..count as usize {
+                let (end, n) = bar_of(map, map.beat_at(tick));
+                // SAFETY: per the caller.
+                unsafe { beats.add(i).write(n) };
+                tick = end;
+            }
+        });
+        written.map_or(TONEWOOD_ERR_INTERNAL, |()| TONEWOOD_OK)
+    })
+}
+
+/// Makes the click follow the tempo and time signatures of `song` as it is now,
+/// on the open device and any opened later; null returns to
+/// `tonewood_set_bpm`'s steady tempo. Call it again after each edit.
+///
+/// # Safety
+/// `bridge` must be null or live, `song` null or an open song.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_set_song(
+    bridge: *const TonewoodBridge,
+    song: *const TonewoodSong,
+) -> u64 {
+    // SAFETY: per the caller.
+    unsafe {
+        command(bridge, || {
+            let song = song.as_ref().map(|s| Arc::clone(&lock(&s.shown).song));
+            Some(Command::Song(song))
+        })
+    }
+}

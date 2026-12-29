@@ -90,7 +90,7 @@ impl Character {
 /// How far a level of `over` dB above the threshold is turned down, in dB.
 #[inline]
 #[nonblocking]
-fn reduction_db(over: f64, slope: f64, knee: f64) -> f64 {
+pub(crate) fn reduction_db(over: f64, slope: f64, knee: f64) -> f64 {
     let into = over + knee / 2.0;
     if into <= 0.0 {
         0.0
@@ -149,7 +149,7 @@ impl Compression {
 }
 
 #[nonblocking]
-fn within(value: f64, [low, high]: [f64; 2], otherwise: f64) -> f64 {
+pub(crate) fn within(value: f64, [low, high]: [f64; 2], otherwise: f64) -> f64 {
     if value.is_nan() {
         otherwise
     } else {
@@ -159,7 +159,7 @@ fn within(value: f64, [low, high]: [f64; 2], otherwise: f64) -> f64 {
 
 /// What is left after a frame of something that fades with this time constant.
 #[nonblocking]
-fn keep(secs: f64, rate: f64) -> f64 {
+pub(crate) fn keep(secs: f64, rate: f64) -> f64 {
     (-1.0 / (secs * rate)).exp()
 }
 
@@ -211,7 +211,7 @@ impl Values {
 
 /// Second-order high-pass without resonance, for both sides.
 #[derive(Debug, Clone, Copy)]
-struct LowCut {
+pub(crate) struct LowCut {
     solved: [f64; 3],
     state: [[f64; 2]; 2],
 }
@@ -220,7 +220,7 @@ impl LowCut {
     const K: f64 = std::f64::consts::SQRT_2;
 
     #[nonblocking]
-    fn new(octave: f64, rate: f64) -> Self {
+    pub(crate) fn new(octave: f64, rate: f64) -> Self {
         let mut cut = Self {
             solved: [0.0; 3],
             state: [[0.0; 2]; 2],
@@ -230,7 +230,7 @@ impl LowCut {
     }
 
     #[nonblocking]
-    fn tune(&mut self, octave: f64, rate: f64) {
+    pub(crate) fn tune(&mut self, octave: f64, rate: f64) {
         let g = (std::f64::consts::PI * octave.exp2() / rate).tan();
         let a = 1.0 / (1.0 + g * (g + Self::K));
         self.solved = [a, g * a, g * g * a];
@@ -238,7 +238,15 @@ impl LowCut {
 
     #[inline]
     #[nonblocking]
-    fn next(&mut self, side: usize, x: f64) -> f64 {
+    pub(crate) fn next(&mut self, side: usize, x: f64) -> f64 {
+        self.split(side, x)[1]
+    }
+
+    /// What is around the corner, and what is above it. With what is below,
+    /// they add up to `x`.
+    #[inline]
+    #[nonblocking]
+    pub(crate) fn split(&mut self, side: usize, x: f64) -> [f64; 2] {
         let [a1, a2, a3] = self.solved;
         let [s1, s2] = self.state[side];
         let v3 = x - s2;
@@ -247,7 +255,7 @@ impl LowCut {
         // Dying away must not become slow.
         let settle = |s: f64| if s.abs() < 1.0e-30 { 0.0 } else { s };
         self.state[side] = [settle(2.0 * v1 - s1), settle(2.0 * v2 - s2)];
-        x - Self::K * v1 - v2
+        [Self::K * v1, x - Self::K * v1 - v2]
     }
 }
 

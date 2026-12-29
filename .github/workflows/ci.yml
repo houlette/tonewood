@@ -37,3 +37,43 @@ jobs:
           cargo run --locked --release -p daw-cli -- graph-bench --tracks 128 --workers 2 --buffer-size 128
       - name: Benchmark 128 SSD streams (informational)
         run: cargo run --locked --release -p daw-cli -- stream-bench --streams 128 --buffer-size 128 --duration-secs 2.0
+
+  app:
+    name: App (macos-latest)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the engine
+        run: ./scripts/build-engine.sh
+      - name: Test the app
+        run: swift test
+        env:
+          TONEWOOD_PICTURES: ${{ github.workspace }}/target/pictures
+      - name: Build the app
+        run: ./scripts/build-app.sh
+      - name: Check that it starts
+        run: |
+          target/Tonewood.app/Contents/MacOS/Tonewood --simulated & pid=$!
+          sleep 5
+          kill "$pid"
+      - name: Check that it opens a song from the Finder
+        run: |
+          song="$RUNNER_TEMP/Coyote Creek.songproj"
+          cargo run --locked -q -p daw-cli -- project new "$song" --title "Coyote Creek"
+          open -a "$PWD/target/Tonewood.app" "$song" --args --simulated
+          # The app holds the song's lock while it is open.
+          for _ in $(seq 20); do
+            sleep 1
+            if ! python3 -c 'import fcntl, sys; fcntl.flock(open(sys.argv[1], "r+"), fcntl.LOCK_EX | fcntl.LOCK_NB)' "$song/.lock" 2>/dev/null; then
+              echo "open in the app"; opened=1; break
+            fi
+          done
+          pkill -x Tonewood
+          test -n "${opened:-}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: app-pictures
+          path: target/pictures
+          if-no-files-found: ignore

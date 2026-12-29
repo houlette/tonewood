@@ -1,13 +1,16 @@
 //! The typed edit operations. Each one is applied to a copy of the song, which
 //! is then validated, so a failing operation changes nothing.
 
+use serde::{de::Error, Deserialize, Deserializer};
 use tonewood_dsp::StudioRoom;
 
 use crate::model::*;
 
 /// One edit. New objects receive ids from the song; see
-/// [`Applied::created`](crate::Applied).
-#[derive(Debug, Clone, PartialEq)]
+/// [`Applied::created`](crate::Applied). The app sends them as JSON, such as
+/// `{"set_tempo":{"milli_bpm":92000}}`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Op {
     SetTitle(String),
     SetKey {
@@ -21,7 +24,7 @@ pub enum Op {
         beats: u32,
         unit: u32,
     },
-    SetStudioRoom(StudioRoom),
+    SetStudioRoom(#[serde(deserialize_with = "room")] StudioRoom),
 
     /// Creates a section at `index` of an arrangement's order.
     AddSection {
@@ -310,6 +313,12 @@ fn index_in(order: &[Id], section: Id) -> Result<usize, String> {
         .iter()
         .position(|&s| s == section)
         .ok_or_else(|| format!("section {section} is not in this arrangement"))
+}
+
+/// By [`StudioRoom::name`], as in song files.
+fn room<'de, D: Deserializer<'de>>(from: D) -> Result<StudioRoom, D::Error> {
+    let name = String::deserialize(from)?;
+    StudioRoom::from_name(&name).ok_or_else(|| D::Error::custom(format!("no room {name:?}")))
 }
 
 fn check_index(index: usize, len: usize) -> Result<(), String> {
