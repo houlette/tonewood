@@ -13,6 +13,7 @@ mod convolve;
 pub mod cue;
 pub mod de_esser;
 pub mod delay;
+pub mod drum_gate;
 pub mod eq;
 mod impulse;
 pub mod limiter;
@@ -29,6 +30,7 @@ pub mod smoothing;
 pub mod spectrum;
 pub mod studio_room;
 pub mod tempo_map;
+pub mod transient;
 mod true_peak;
 pub mod verify;
 pub mod wav;
@@ -55,6 +57,10 @@ pub use convolution_reverb::{
 pub use cue::tilt_gains;
 pub use de_esser::{DeEsser, DeEssing, DE_ESS_HZ, DE_ESS_MOST_DB, DE_ESS_THRESHOLD_DB};
 pub use delay::DelayLine;
+pub use drum_gate::{
+    DrumGate, Gating, GATE_ATTACK_MS, GATE_HOLD_MS, GATE_HYSTERESIS_DB, GATE_KEY_HIGH_CUT_HZ,
+    GATE_KEY_LOW_CUT_HZ, GATE_MOST_DB, GATE_RATIO, GATE_RELEASE_MS, GATE_THRESHOLD_DB,
+};
 pub use eq::{
     Band, BandKind, Dynamics, Note, ParametricEq, Placement, EQ_GAIN_DB, EQ_HZ, EQ_Q, MAX_EQ_BANDS,
 };
@@ -74,6 +80,10 @@ pub use studio_room::{StudioRoom, StudioRooms};
 pub use tempo_map::{
     Beat, MeterChange, TempoChange, TempoMap, TempoMapError, MAX_BEND, MAX_MAP_TICK,
     TICKS_PER_QUARTER,
+};
+pub use transient::{
+    Shaping, TransientShaper, SHAPER_ATTACK_DB, SHAPER_ATTACK_MS, SHAPER_OUTPUT_DB,
+    SHAPER_SUSTAIN_DB, SHAPER_SUSTAIN_MS,
 };
 pub use verify::{
     compute_null_report, compute_peak_dbfs, compute_rms_dbfs, NullReport, DEFAULT_NULL_GATE_DBFS,
