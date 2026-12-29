@@ -18,6 +18,7 @@ fn the_audio_half_never_allocates() {
         let lane = rig.lane(1, 700);
         rig.clip(0, None, take, 0);
         rig.clip(1, Some(lane), take, 10);
+        rig.song.parts[1].distance = 700;
         let (mut player, mut audio) = rig.open(PlayerConfig {
             worker_threads,
             ..config()
@@ -34,6 +35,8 @@ fn the_audio_half_never_allocates() {
             if turn % 8 == 7 {
                 rig.song.clips.pop();
                 rig.song.parts[0].level_centi_db -= 100;
+                let room = tonewood_dsp::StudioRoom::ALL[turn as usize / 8 % 3];
+                rig.song.header.studio_room = Some(room.name().into());
                 player.update(&rig.song).unwrap();
             }
             player.maintain();

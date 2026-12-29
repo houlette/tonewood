@@ -377,3 +377,16 @@ fn a_song_that_cannot_be_saved_says_so_and_recovers() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn rooms_go_by_the_names_in_song_files() {
+    let dir = temp("song_room");
+    let song = Song::create(&dir.join("River.songproj"), "River").expect("created");
+    song.edit("Room", r#"[{"set_studio_room":"plate"}]"#)
+        .expect("a room");
+    assert_eq!(song.json()["song"]["studio_room"], "plate");
+    let (code, _) = song
+        .edit("Room", r#"[{"set_studio_room":"cave"}]"#)
+        .expect_err("no such room");
+    assert_eq!(code, TONEWOOD_SONG_BAD_ARGUMENT);
+}

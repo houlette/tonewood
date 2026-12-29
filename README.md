@@ -180,9 +180,15 @@ cargo run -p daw-cli -- project click "River.songproj" --out test-renders/headph
 
 ### Playing a song (P4.1, first headless part)
 
-`tonewood-playback` plays a saved song's active arrangement: clips streamed from disk per source (a lane, or a part's clips without one) and mixed into Band Parts and the master, with level, pan, blend, mute and solo, clip gain and equal-power fades. Play, stop and locate fade for 10 ms instead of clicking. Edits, locates and mix changes work while it plays, and the number of open audio files is bounded however many clips there are. What the values mean is in [`docs/SONGPROJ_FORMAT.md`](docs/SONGPROJ_FORMAT.md#how-a-song-plays).
+`tonewood-playback` plays a saved song's active arrangement: clips streamed from disk per source (a lane, or a part's clips without one) and mixed into Band Parts and the master, with level, pan, blend, mute and solo, clip gain and equal-power fades. Each part's distance moves it back into the song's one studio room (Wood Barn Studio, Tight 70s Dry Booth or Warm Vocal Plate); at distance 0 it is untouched. Play, stop and locate fade for 10 ms instead of clicking. Edits, locates and mix changes work while it plays, and the number of open audio files is bounded however many clips there are. What the values mean is in [`docs/SONGPROJ_FORMAT.md`](docs/SONGPROJ_FORMAT.md#how-a-song-plays).
 
-**It only renders offline so far: nothing is connected to live audio or a UI.** There is no resampling, and distance, the studio room, section mix changes, automation, the fade-out, effects and looping are not applied; `project render` says which of the stored settings it left out. On macOS only its automated tests run. `./scripts/verify-p4-1.sh` runs its gates.
+To compare the studio rooms by ear, build a page that plays a short synthetic band in each of them, then open `test-renders/studio-rooms.html` in a browser:
+
+```bash
+cargo run --release -p tonewood-playback --example room_listening_test
+```
+
+**It only renders offline so far: nothing is connected to live audio or a UI.** There is no resampling, and the Space control, section mix changes, automation, the fade-out, effects and looping are not applied; `project render` says which of the stored settings it left out. On macOS only its automated tests run. `./scripts/verify-p4-1.sh` runs its gates.
 
 ```bash
 cargo run -p daw-cli -- project render "River.songproj" --out test-renders/river.wav --bit-depth 24

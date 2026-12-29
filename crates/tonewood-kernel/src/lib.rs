@@ -51,7 +51,7 @@ pub use engine::{
 };
 pub use graph::{
     CompiledGraph, Edge, GraphConfig, GraphError, GraphReport, GraphSpec, LevelRange, NodeId,
-    NodeKind, Port, MAX_GRAPH_NODES,
+    NodeKind, Port, SharedProcessor, MAX_GRAPH_NODES,
 };
 pub use graph_engine::{
     build_graph_engine, GraphController, GraphEngine, GraphEngineConfig, GraphPublishError,

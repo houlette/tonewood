@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use tonewood_dsp::SampleRate;
+use tonewood_dsp::{SampleRate, StudioRoom};
 use tonewood_kernel::{
     swap_channel, ParallelScheduler, SchedulerConfig, SwapPublisher, WorkgroupHandle,
     DEFAULT_SWAP_CAPACITY,
@@ -17,9 +17,10 @@ use tonewood_project::{Id, Song};
 
 use crate::audio::{PlayerAudio, Underruns};
 use crate::disk::{Disk, DiskShared, Producer};
-use crate::mix::{blend_gain, level_gain, pan_gains, FADE_MS};
-use crate::plan::{Control, Plan, PlanSource, Strip};
+use crate::mix::{blend_gain, distance_gains, level_gain, pan_gains, FADE_MS};
+use crate::plan::{Control, Plan, PlanSource, Strip, STRIP};
 use crate::ring::{Cursor, Ring};
+use crate::room::SharedRoom;
 use crate::schedule::{schedule, PlaybackError, Problem, Schedule, SongSchedule, SourceKey};
 
 #[derive(Debug, Clone, Copy)]
@@ -84,18 +85,24 @@ pub struct Player {
     order: Vec<SourceKey>,
     blends: HashMap<Id, Arc<Control>>,
     strips: HashMap<Id, Strip>,
+    room: Arc<SharedRoom>,
     start: i64,
     end: i64,
+    /// When the room has died away after the last part in it.
+    room_end: i64,
     problems: BTreeSet<Problem>,
     notes: Vec<String>,
 }
 
-/// The gains a song's mix settings ask for.
+/// What a song's mix settings ask for.
 struct Mix {
     /// Per lane.
     blends: HashMap<Id, f32>,
-    /// Per part, left and right: level, pan, mute and solo together.
-    strips: HashMap<Id, [f32; 2]>,
+    /// Per part, as in [`Strip`].
+    strips: HashMap<Id, [f32; STRIP]>,
+    room: StudioRoom,
+    /// Parts that are heard in the room, muted or not.
+    distant: BTreeSet<Id>,
 }
 
 impl Mix {
@@ -108,12 +115,22 @@ impl Mix {
             } else {
                 0.0
             };
-            (part.id, pan_gains(part.pan).map(|g| level * g))
+            let [left, right] = pan_gains(part.pan).map(|g| level * g);
+            let [direct, send] = distance_gains(part.distance);
+            let gains = [left * direct, right * direct, left * send, right * send];
+            (part.id, gains)
         });
         let lanes = song.parts.iter().flat_map(|p| &p.lanes);
         Self {
             blends: lanes.map(|l| (l.id, blend_gain(l.blend))).collect(),
             strips: strips.collect(),
+            room: song.studio_room().unwrap_or_default(),
+            distant: song
+                .parts
+                .iter()
+                .filter(|p| p.distance > 0)
+                .map(|p| p.id)
+                .collect(),
         }
     }
 }
@@ -145,6 +162,8 @@ impl Player {
             problems: Mutex::new(BTreeSet::new()),
             peak_open: AtomicUsize::new(0),
         });
+        let mix = Mix::of(song);
+        let room = Arc::new(SharedRoom::new(mix.room, spec.rate));
         let disk = Disk::new(Arc::clone(&disk_shared), config.max_open_files);
         let (publisher, swaps) = swap_channel(DEFAULT_SWAP_CAPACITY);
         let mut player = Self {
@@ -164,12 +183,15 @@ impl Player {
             order: Vec::new(),
             blends: HashMap::new(),
             strips: HashMap::new(),
+            room: Arc::clone(&room),
             start: 0,
             end: 0,
+            room_end: 0,
             problems: BTreeSet::new(),
             notes: Vec::new(),
         };
-        let (plan, _) = player.plan(spec, &Mix::of(song), true)?;
+        let (plan, _) = player.plan(spec, &mix, true)?;
+        player.set_mix(&mix);
         let plan = plan.expect("the first plan is always built");
         let scheduler = ParallelScheduler::new(SchedulerConfig {
             worker_threads: config.worker_threads,
@@ -181,6 +203,7 @@ impl Player {
             swaps,
             scheduler,
             cursor,
+            room,
             underruns,
             generation: 1,
             position: 0,
@@ -193,13 +216,21 @@ impl Player {
         Ok((player, audio))
     }
 
-    /// Takes in level, pan, blend, mute and solo alone, which the audio
-    /// thread ramps to. Cheap enough to call while a control is dragged.
+    /// Takes in level, pan, distance, blend, mute, solo and the studio room
+    /// alone, which the audio thread ramps to. Cheap enough to call while a
+    /// control is dragged.
     pub fn update_mix(&mut self, song: &Song) {
         self.set_mix(&Mix::of(song));
     }
 
-    fn set_mix(&self, mix: &Mix) {
+    fn set_mix(&mut self, mix: &Mix) {
+        self.room.select(mix.room);
+        let distant = self.sources.iter().filter_map(|(key, (schedule, _))| {
+            let heard = mix.distant.contains(&key.part);
+            heard.then(|| schedule.end()).flatten()
+        });
+        let tail = mix.room.tail_frames(self.rate) as i64;
+        self.room_end = distant.max().map_or(i64::MIN, |end| end + tail);
         for (id, control) in &self.blends {
             if let Some(&gain) = mix.blends.get(id) {
                 control.set(gain);
@@ -207,8 +238,9 @@ impl Player {
         }
         for (id, strip) in &self.strips {
             if let Some(gains) = mix.strips.get(id) {
-                strip[0].set(gains[0]);
-                strip[1].set(gains[1]);
+                for (control, &gain) in strip.iter().zip(gains) {
+                    control.set(gain);
+                }
             }
         }
     }
@@ -272,7 +304,7 @@ impl Player {
             });
         }
         let plan = if changed {
-            let plan = Plan::new(planned, parts, self.config.max_frames);
+            let plan = Plan::new(planned, parts, &self.room, self.config.max_frames);
             Some(plan.map_err(PlaybackError::Graph)?)
         } else {
             None
@@ -427,10 +459,11 @@ impl Player {
     }
 
     /// The frames a render of the whole song covers: from the earlier of 0 and
-    /// the first clip to the later of the arrangement's end and the last
-    /// clip's end.
+    /// the first clip to the latest of the arrangement's end, the last clip's
+    /// end and, after the last clip of a part with any distance, the time the
+    /// studio room takes to die away.
     pub fn extent(&self) -> (i64, i64) {
-        (self.start, self.end)
+        (self.start, self.end.max(self.room_end))
     }
 
     /// Audio that could not be played, found when the song was read or while

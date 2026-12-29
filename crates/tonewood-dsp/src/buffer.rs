@@ -55,6 +55,16 @@ impl PlanarAudioBuffer {
         &mut self.data[start..start + n]
     }
 
+    /// The first two channels at once. There must be at least two.
+    #[inline]
+    #[nonblocking]
+    pub fn stereo_mut(&mut self, frames: usize) -> [&mut [f32]; 2] {
+        debug_assert!(self.num_channels >= 2);
+        let n = frames.min(self.max_frames);
+        let (left, right) = self.data.split_at_mut(self.max_frames);
+        [&mut left[..n], &mut right[..n]]
+    }
+
     /// Zeroes the first `frames` samples across all channels.
     #[inline]
     #[nonblocking]

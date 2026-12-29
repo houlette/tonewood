@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use common::*;
 use serde_json::{json, Value};
+use tonewood_dsp::StudioRoom;
 use tonewood_project::model::FadeOut;
 use tonewood_project::{Op, Position, Project, PPQ};
 
@@ -83,6 +84,7 @@ fn unknown_fields_at_every_level_survive_load_edit_and_save() {
             mode: "minor".into(),
         },
         Op::SetTimeSignature { beats: 3, unit: 4 },
+        Op::SetStudioRoom(StudioRoom::Plate),
         Op::SetSectionTimeSignature {
             section: turnaround,
             time_signature: Some((6, 4)),
@@ -233,6 +235,33 @@ fn the_version_1_fixture_opens_with_its_journal_and_history() {
     assert!(p.song().sections.is_empty());
     while p.redo().expect("redo").is_some() {}
     assert_eq!(p.song().header.title, "Undone");
+}
+
+#[test]
+fn the_studio_room_is_stored_by_name_and_an_unknown_one_is_kept() {
+    let t = Temp::new("room");
+    let mut p = Project::create(t.song(), "x").expect("create");
+    assert_eq!(p.song().studio_room(), Ok(StudioRoom::Barn));
+    p.apply("Room", &[Op::SetStudioRoom(StudioRoom::Booth)])
+        .expect("room");
+    assert_eq!(p.song().studio_room(), Ok(StudioRoom::Booth));
+    p.undo().expect("undo").expect("room");
+    assert_eq!(p.song().header.studio_room, None);
+    p.redo().expect("redo").expect("room");
+    p.close(WAIT).expect("close");
+
+    let path = t.song().join("project.json");
+    let text = fs::read_to_string(&path).expect("read");
+    assert!(text.contains(r#""studio_room": "booth""#), "{text}");
+    fs::remove_dir_all(t.song().join("journal")).expect("journal");
+    fs::write(&path, text.replace("booth", "cathedral")).expect("write");
+    let mut p = Project::open(t.song()).expect("open");
+    assert_eq!(p.song().studio_room(), Err("cathedral"));
+    p.apply("Title", &[Op::SetTitle("y".into())])
+        .expect("title");
+    p.close(WAIT).expect("close");
+    let text = fs::read_to_string(&path).expect("read");
+    assert!(text.contains(r#""studio_room": "cathedral""#), "{text}");
 }
 
 #[test]

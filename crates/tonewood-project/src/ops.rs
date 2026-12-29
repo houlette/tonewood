@@ -1,7 +1,8 @@
 //! The typed edit operations. Each one is applied to a copy of the song, which
 //! is then validated, so a failing operation changes nothing.
 
-use serde::Deserialize;
+use serde::{de::Error, Deserialize, Deserializer};
+use tonewood_dsp::StudioRoom;
 
 use crate::model::*;
 
@@ -23,6 +24,7 @@ pub enum Op {
         beats: u32,
         unit: u32,
     },
+    SetStudioRoom(#[serde(deserialize_with = "room")] StudioRoom),
 
     /// Creates a section at `index` of an arrangement's order.
     AddSection {
@@ -313,6 +315,12 @@ fn index_in(order: &[Id], section: Id) -> Result<usize, String> {
         .ok_or_else(|| format!("section {section} is not in this arrangement"))
 }
 
+/// By [`StudioRoom::name`], as in song files.
+fn room<'de, D: Deserializer<'de>>(from: D) -> Result<StudioRoom, D::Error> {
+    let name = String::deserialize(from)?;
+    StudioRoom::from_name(&name).ok_or_else(|| D::Error::custom(format!("no room {name:?}")))
+}
+
 fn check_index(index: usize, len: usize) -> Result<(), String> {
     if index <= len {
         Ok(())
@@ -418,6 +426,7 @@ pub(crate) fn perform(
     let signature = |ts: Option<(u32, u32)>| ts.map(|(b, u)| TimeSignature::new(b, u));
     match op.clone() {
         Op::SetTitle(title) => song.header.title = title,
+        Op::SetStudioRoom(room) => song.header.studio_room = Some(room.name().to_string()),
         Op::SetKey { tonic, mode } => {
             song.header.key.tonic = tonic;
             song.header.key.mode = mode;
