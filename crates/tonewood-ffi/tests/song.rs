@@ -2,111 +2,12 @@
 
 mod common;
 
-use std::ffi::CStr;
 use std::path::Path;
 use std::ptr::{null, null_mut};
-use std::time::Instant;
 
 use common::*;
 use serde_json::Value;
 use tonewood_ffi::*;
-
-struct Song(*mut TonewoodSong);
-
-impl Drop for Song {
-    fn drop(&mut self) {
-        // SAFETY: the test is done with it.
-        unsafe { tonewood_song_close(self.0) };
-    }
-}
-
-type Answer = Result<(), (i32, String)>;
-
-fn answer(call: impl FnOnce(*mut TonewoodSongResult)) -> Answer {
-    // SAFETY: zero is a valid result.
-    let mut result: TonewoodSongResult = unsafe { std::mem::zeroed() };
-    result.code = -1;
-    call(&mut result);
-    match result.code {
-        TONEWOOD_SONG_OK => Ok(()),
-        code => Err((code, text(&result.text))),
-    }
-}
-
-impl Song {
-    fn create(file: &Path, title: &str) -> Result<Self, (i32, String)> {
-        let (file, title) = (path(file), cstr(title));
-        let mut song = null_mut();
-        // SAFETY: live arguments (here and below).
-        let said = answer(|r| unsafe {
-            song = tonewood_song_create(file.as_ptr(), title.as_ptr(), r);
-        });
-        assert_eq!(said.is_ok(), !song.is_null());
-        said.map(|()| Self(song))
-    }
-
-    fn open(file: &Path) -> Result<Self, (i32, String)> {
-        let file = path(file);
-        let mut song = null_mut();
-        let said = answer(|r| unsafe { song = tonewood_song_open(file.as_ptr(), r) });
-        assert_eq!(said.is_ok(), !song.is_null());
-        said.map(|()| Self(song))
-    }
-
-    fn edit(&self, label: &str, ops: &str) -> Answer {
-        let (label, ops) = (cstr(label), cstr(ops));
-        answer(|r| unsafe { tonewood_song_edit(self.0, label.as_ptr(), ops.as_ptr(), r) })
-    }
-
-    fn undo(&self, redo: u32) -> Answer {
-        answer(|r| unsafe { tonewood_song_undo(self.0, redo, r) })
-    }
-
-    fn save(&self) -> Answer {
-        answer(|r| unsafe { tonewood_song_save(self.0, r) })
-    }
-
-    fn json(&self) -> Value {
-        // SAFETY: the string is live until freed.
-        unsafe {
-            let json = tonewood_song_json(self.0);
-            let value = serde_json::from_slice(CStr::from_ptr(json).to_bytes()).expect("JSON");
-            tonewood_string_free(json);
-            value
-        }
-    }
-
-    fn save_status(&self) -> TonewoodSaveStatus {
-        // SAFETY: zero is a valid status.
-        unsafe {
-            let mut status = std::mem::zeroed();
-            assert_eq!(tonewood_song_save_status(self.0, &mut status), TONEWOOD_OK);
-            status
-        }
-    }
-
-    fn wait_saved(&self) {
-        let start = Instant::now();
-        while self.save_status().state != TONEWOOD_SAVE_SAVED {
-            assert!(start.elapsed() < PATIENCE, "never saved");
-            std::thread::yield_now();
-        }
-    }
-
-    fn place(&self, rate: u32, frame: f64) -> TonewoodPlace {
-        let mut place = TonewoodPlace::default();
-        let code = unsafe { tonewood_song_place(self.0, rate, frame, &mut place) };
-        assert_eq!(code, TONEWOOD_OK);
-        place
-    }
-
-    fn bars(&self, first: i64) -> [u32; 4] {
-        let mut beats = [0; 4];
-        let code = unsafe { tonewood_song_bars(self.0, first, beats.as_mut_ptr(), 4) };
-        assert_eq!(code, TONEWOOD_OK);
-        beats
-    }
-}
 
 #[test]
 fn a_song_is_made_edited_and_opened_again() {
@@ -329,6 +230,8 @@ fn the_click_follows_the_song_on_any_device_opened() {
     };
     for _ in 0..2 {
         bridge.ok(bridge.open_request(TONEWOOD_SIMULATED_UID, 48_000, 125, &[]));
+        // Until the song is read, playing waits.
+        bridge.wait_event(TONEWOOD_EVENT_SONG);
         // Clicks at 0 and 12,000, and the accent of bar 2 at 36,000.
         let peaks = heard(0);
         assert!(peaks[0] > 0.05 && peaks[4] > 0.05, "{peaks:?}");

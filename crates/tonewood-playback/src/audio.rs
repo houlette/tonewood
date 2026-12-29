@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use rtsan_standalone::nonblocking;
+use tonewood_kernel::session::SongAudio;
 use tonewood_kernel::{ParallelScheduler, SwapReceiver};
 
 use crate::mix::transport_gain;
@@ -302,5 +303,44 @@ impl PlayerAudio {
                 .frames
                 .fetch_add(missing as u64, Ordering::Relaxed);
         }
+    }
+}
+
+/// Live playback. The session has no place before frame 0, so what a song has
+/// there is not heard.
+impl SongAudio for PlayerAudio {
+    #[nonblocking]
+    fn play(&mut self) {
+        PlayerAudio::play(self);
+    }
+
+    #[nonblocking]
+    fn stop(&mut self) {
+        PlayerAudio::stop(self);
+    }
+
+    #[nonblocking]
+    fn locate(&mut self, frame: u64) {
+        PlayerAudio::locate(self, i64::try_from(frame).unwrap_or(i64::MAX));
+    }
+
+    #[nonblocking]
+    fn position(&self) -> u64 {
+        self.position.max(0) as u64
+    }
+
+    #[nonblocking]
+    fn is_silent(&self) -> bool {
+        self.level == 0
+    }
+
+    #[nonblocking]
+    fn process(&mut self, left: &mut [f32], right: &mut [f32], frames: usize) {
+        PlayerAudio::process(self, &mut [left, right], frames);
+    }
+
+    #[nonblocking]
+    fn underrun_frames(&self) -> u64 {
+        PlayerAudio::underrun_frames(self)
     }
 }

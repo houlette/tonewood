@@ -16,7 +16,7 @@
 #define TONEWOOD_SIMULATED_UID "tonewood-simulated"
 
 // Changes whenever a struct, constant or function here changes incompatibly.
-#define TONEWOOD_ABI_VERSION 1
+#define TONEWOOD_ABI_VERSION 2
 
 // Channels a status reports meters for; also the most a device can use.
 #define TONEWOOD_MAX_CHANNELS 64
@@ -82,6 +82,13 @@
 
 // The bridge itself stopped. Nothing further will be answered.
 #define TONEWOOD_EVENT_BRIDGE_FAILED 7
+
+// The song given to `tonewood_set_song` was made ready for the open device,
+// taken in again after an edit, or found to have audio that cannot be played.
+// `code` is OK if it plays: then `value0` recordings are silent, `value1` of
+// them because their files are missing, and `text` says which. Else `code` and
+// `text` say why none of it plays, or why an edit is not heard.
+#define TONEWOOD_EVENT_SONG 8
 
 // `TonewoodEvent.code`.
 #define TONEWOOD_CODE_OK 0
@@ -149,6 +156,12 @@
 
 // Saving would replace a file this bridge has not loaded. Load it first.
 #define TONEWOOD_CODE_ALIAS_NOT_LOADED 28
+
+// The song has recordings at another sample rate than the device's.
+#define TONEWOOD_CODE_SONG_RATE 29
+
+// The song cannot be played for another reason.
+#define TONEWOOD_CODE_SONG_ERROR 30
 
 // `TonewoodStatus.state`.
 #define TONEWOOD_STATE_CLOSED 0
@@ -301,7 +314,7 @@ typedef struct TonewoodStatus {
   // Transport frame at the start of the last audio block...
   uint64_t transport_frame;
   // ...and when that block's input was captured, on the clock of
-  // `tonewood_host_time_ns`. While playing, the frame at time `t` is
+  // `tonewood_host_time_ns`. While playing and not waiting, the frame at time `t` is
   // `transport_frame + (t - transport_host_ns) * sample_rate_hz / 1e9`,
   // heard later by the output latency.
   uint64_t transport_host_ns;
@@ -313,6 +326,9 @@ typedef struct TonewoodStatus {
   // MIDI events received since the session opened, and those lost.
   uint64_t midi_events;
   uint64_t midi_dropped;
+  // Frames of the song that were silent because the disk was late, summed
+  // over what plays at once, since the song was made ready.
+  uint64_t song_missed_frames;
   // Current generation of the device, MIDI and alias lists.
   uint64_t snapshot_generation;
   uint32_t state;
@@ -342,7 +358,10 @@ typedef struct TonewoodStatus {
   // was switched off when this began; arm, punch-in and turning it on are
   // refused meanwhile. Names don't count.
   uint8_t aliases_pending;
-  uint8_t reserved[7];
+  // Told to play, but the song is still being read: the transport stands
+  // still until it is ready.
+  uint8_t waiting;
+  uint8_t reserved[6];
   float input_peak[TONEWOOD_MAX_CHANNELS];
   float output_peak[TONEWOOD_MAX_CHANNELS];
 } TonewoodStatus;
@@ -761,9 +780,15 @@ int32_t tonewood_song_bars(const struct TonewoodSong *song,
                            uint32_t *beats,
                            uint32_t count);
 
-// Makes the click follow the tempo and time signatures of `song` as it is now,
-// on the open device and any opened later; null returns to
-// `tonewood_set_bpm`'s steady tempo. Call it again after each edit.
+// Plays the recordings of `song` as it is now, and makes the click follow its
+// tempo and time signatures, on the open device and any opened later. Null
+// plays none, with the click at `tonewood_set_bpm`'s steady tempo. Call it
+// again after each edit, which is then heard without stopping.
+//
+// The result only answers for the click. The recordings are read meanwhile,
+// and a `TONEWOOD_EVENT_SONG` tells what became of them each time; playing
+// waits for a song that is read for the first time. A song may be closed while
+// it plays, but its folder must stay where it is.
 //
 // # Safety
 // `bridge` must be null or live, `song` null or an open song.

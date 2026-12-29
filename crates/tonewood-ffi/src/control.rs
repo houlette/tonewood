@@ -10,16 +10,17 @@ use std::time::{Duration, Instant};
 
 use tonewood_dsp::{ClickRouting, SampleRate, WavBitDepth, WavError, WavSpec};
 use tonewood_kernel::session::{
-    Fault, RecordError, SessionController, SessionError, TransportClock,
+    Fault, RecordError, SessionController, SessionError, SessionSong, TransportClock,
 };
 use tonewood_kernel::{
     midi_input, InputAlias, IoAliases, LatchReason, MonitorError, MonitorSettings, OutputAlias,
     PortAction, SourceInfo, MAX_MIDI_PORTS,
 };
 use tonewood_macos::{Error, HardwareConfig, HardwareSession, MidiHub};
-use tonewood_project::{Song, Timeline};
+use tonewood_project::Timeline;
 
 use crate::bridge::{empty_status, BridgeOptions, Command, Shared};
+use crate::player::{Audio, Failure, Key, Loader, News, Opening, SongRef};
 use crate::publish::{event, Lists};
 use crate::sim::{self, SimConfig, SimDevice};
 use crate::types::*;
@@ -225,8 +226,15 @@ pub(crate) struct Control {
     open: Option<Open>,
     /// Set while opening or closing.
     passing: Option<u32>,
-    /// Followed by the click of whatever device is open.
-    song: Option<Arc<Song>>,
+    /// Played, and followed by the click, on whatever device is open.
+    song: Option<SongRef>,
+    loader: Loader,
+    /// The song that the open session plays, or will once it is read.
+    playing: Option<Key>,
+    /// What the session has not had room for yet.
+    song_due: Option<SessionSong>,
+    /// Counts the devices opened.
+    sessions: u64,
     /// The open session has not been given the song's tempo yet.
     tempo_due: bool,
     aliases: IoAliases,
@@ -245,6 +253,10 @@ impl Control {
             open: None,
             passing: None,
             song: None,
+            loader: Loader::new(),
+            playing: None,
+            song_due: None,
+            sessions: 0,
             tempo_due: false,
             aliases: IoAliases::new(),
             alias_file: None,
@@ -332,7 +344,9 @@ impl Control {
             Command::Song(song) => {
                 self.song = song;
                 self.tempo_due = true;
-                self.send_tempo()
+                let outcome = self.send_tempo();
+                self.load_song();
+                outcome
             }
             Command::Arm(path) => self.arm(path),
             Command::PunchIn => match self.punch_in(id) {
@@ -435,9 +449,9 @@ impl Control {
         if !std::mem::take(&mut self.tempo_due) {
             return ok();
         }
-        let map = match self.song.as_deref() {
+        let map = match &self.song {
             None => None,
-            Some(song) => {
+            Some(SongRef { song, .. }) => {
                 let timeline = SampleRate::try_from_hz(open.rate_hz)
                     .map_err(|e| e.to_string())
                     .and_then(|rate| Timeline::new(song, song.header.active_arrangement, rate));
@@ -454,6 +468,77 @@ impl Control {
                 ok()
             }
             Err(e) => session_error(&e),
+        }
+    }
+
+    /// Has the song read for the open session, or read again after an edit.
+    fn load_song(&mut self) {
+        let Some(open) = self.open.as_ref().filter(|o| o.fault.is_none()) else {
+            return;
+        };
+        let Ok(rate) = SampleRate::try_from_hz(open.rate_hz) else {
+            return;
+        };
+        let Some(song) = self.song.clone() else {
+            if self.playing.take().is_some() {
+                self.loader.unload();
+                self.hand_over(None);
+            }
+            return;
+        };
+        let key = Key {
+            song: song.id,
+            session: self.sessions,
+        };
+        if self.playing != Some(key) {
+            self.playing = Some(key);
+            self.hand_over(Some(Box::new(Opening(0))));
+        }
+        if !self.loader.load(key, song, rate) {
+            self.on_news(News {
+                key,
+                audio: Audio::Nothing,
+                outcome: Err(Failure::Other("the song could not be read".to_string())),
+            });
+        }
+    }
+
+    fn on_news(&mut self, news: News) {
+        // Of a song or a device that has gone since.
+        if self.playing != Some(news.key) {
+            return;
+        }
+        match news.audio {
+            Audio::Same => {}
+            Audio::New(audio) => self.hand_over(Some(audio)),
+            Audio::Nothing => self.hand_over(None),
+        }
+        let outcome = match news.outcome {
+            Ok(silent) => Outcome {
+                values: [silent.recordings, silent.missing],
+                ..refused(TONEWOOD_CODE_OK, silent.text)
+            },
+            Err(Failure::Rate(why)) => refused(TONEWOOD_CODE_SONG_RATE, why),
+            Err(Failure::Other(why)) => refused(TONEWOOD_CODE_SONG_ERROR, why),
+        };
+        self.emit(TONEWOOD_EVENT_SONG, 0, outcome);
+    }
+
+    fn hand_over(&mut self, song: SessionSong) {
+        self.song_due = Some(song);
+        self.send_song();
+    }
+
+    /// Frees songs that are over, and hands over the one that is due once there
+    /// is room.
+    fn send_song(&mut self) {
+        let Some(open) = self.open.as_mut().filter(|o| o.fault.is_none()) else {
+            return;
+        };
+        let controller = open.device.controller();
+        controller.free_songs();
+        if let Some(song) = self.song_due.take() {
+            self.song_due = controller.set_song(song).err();
         }
     }
 
@@ -482,8 +567,10 @@ impl Control {
             Ok((open, midi_note)) => {
                 let values = [u64::from(open.rate_hz), u64::from(open.buffer_frames)];
                 self.open = Some(open);
+                self.sessions += 1;
                 self.tempo_due = self.song.is_some();
                 self.send_tempo();
+                self.load_song();
                 Outcome {
                     values,
                     ..refused(TONEWOOD_CODE_OK, midi_note)
@@ -636,6 +723,9 @@ impl Control {
             open.take_path = None;
         }
         open.device.stop();
+        self.playing = None;
+        self.song_due = None;
+        self.loader.unload();
         self.service();
     }
 
@@ -984,6 +1074,10 @@ impl Control {
         self.progress_punch();
         self.unmonitor();
         self.send_tempo();
+        while let Some(news) = self.loader.news() {
+            self.on_news(news);
+        }
+        self.send_song();
         self.drain_midi();
         self.publish();
     }
@@ -1013,6 +1107,7 @@ impl Control {
             status.capture_dropped_frames = controller.capture_dropped_frames();
             status.midi_events = open.midi_events;
             status.midi_dropped = session.midi_dropped;
+            status.song_missed_frames = session.song_underruns;
             status.sample_rate_hz = open.rate_hz;
             status.buffer_frames = open.buffer_frames;
             status.input_channels = open.inputs;
@@ -1021,6 +1116,7 @@ impl Control {
             status.latch_reason = latch_code(session.monitor.reason);
             // From the same read as the frame and its time.
             status.playing = u8::from(open.clock.playing && !faulted);
+            status.waiting = u8::from(open.clock.waiting && !faulted);
             status.recording = u8::from(session.recording && !faulted);
             status.armed = u8::from(controller.armed());
             status.latch_engaged = u8::from(session.monitor.engaged);

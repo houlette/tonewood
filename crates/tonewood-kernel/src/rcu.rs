@@ -97,6 +97,12 @@ impl<T> SwapPublisher<T> {
 }
 
 impl<T> SwapReceiver<T> {
+    /// Whether [`Self::take_latest`] would do nothing now.
+    #[nonblocking]
+    pub fn is_empty(&self) -> bool {
+        self.incoming.is_empty()
+    }
+
     /// Swaps in the newest published object (if any), retiring the previous
     /// current object and any skipped intermediates. Returns swaps applied.
     #[nonblocking]

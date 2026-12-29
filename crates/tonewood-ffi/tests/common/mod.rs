@@ -5,9 +5,13 @@
 use std::cell::RefCell;
 use std::ffi::{CStr, CString};
 use std::path::{Path, PathBuf};
+use std::ptr::null_mut;
 use std::time::{Duration, Instant};
 
+use serde_json::Value;
+use tonewood_dsp::{write_bwf_wav, SampleRate, WavBitDepth, WavSpec};
 use tonewood_ffi::*;
+use tonewood_project::{Op, Position, Project};
 
 pub const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -267,4 +271,134 @@ impl Bridge {
 
 pub fn ramp(frame: u64) -> f32 {
     (frame % 1000) as f32 / 2048.0
+}
+
+/// A song file through the C functions.
+pub struct Song(pub *mut TonewoodSong);
+
+impl Drop for Song {
+    fn drop(&mut self) {
+        // SAFETY: the test is done with it.
+        unsafe { tonewood_song_close(self.0) };
+    }
+}
+
+pub type Answer = Result<(), (i32, String)>;
+
+pub fn answer(call: impl FnOnce(*mut TonewoodSongResult)) -> Answer {
+    // SAFETY: zero is a valid result.
+    let mut result: TonewoodSongResult = unsafe { std::mem::zeroed() };
+    result.code = -1;
+    call(&mut result);
+    match result.code {
+        TONEWOOD_SONG_OK => Ok(()),
+        code => Err((code, text(&result.text))),
+    }
+}
+
+impl Song {
+    pub fn create(file: &Path, title: &str) -> Result<Self, (i32, String)> {
+        let (file, title) = (path(file), cstr(title));
+        let mut song = null_mut();
+        // SAFETY: live arguments (here and below).
+        let said = answer(|r| unsafe {
+            song = tonewood_song_create(file.as_ptr(), title.as_ptr(), r);
+        });
+        assert_eq!(said.is_ok(), !song.is_null());
+        said.map(|()| Self(song))
+    }
+
+    pub fn open(file: &Path) -> Result<Self, (i32, String)> {
+        let file = path(file);
+        let mut song = null_mut();
+        let said = answer(|r| unsafe { song = tonewood_song_open(file.as_ptr(), r) });
+        assert_eq!(said.is_ok(), !song.is_null());
+        said.map(|()| Self(song))
+    }
+
+    pub fn edit(&self, label: &str, ops: &str) -> Answer {
+        let (label, ops) = (cstr(label), cstr(ops));
+        answer(|r| unsafe { tonewood_song_edit(self.0, label.as_ptr(), ops.as_ptr(), r) })
+    }
+
+    pub fn undo(&self, redo: u32) -> Answer {
+        answer(|r| unsafe { tonewood_song_undo(self.0, redo, r) })
+    }
+
+    pub fn save(&self) -> Answer {
+        answer(|r| unsafe { tonewood_song_save(self.0, r) })
+    }
+
+    pub fn json(&self) -> Value {
+        // SAFETY: the string is live until freed.
+        unsafe {
+            let json = tonewood_song_json(self.0);
+            let value = serde_json::from_slice(CStr::from_ptr(json).to_bytes()).expect("JSON");
+            tonewood_string_free(json);
+            value
+        }
+    }
+
+    pub fn save_status(&self) -> TonewoodSaveStatus {
+        // SAFETY: zero is a valid status.
+        unsafe {
+            let mut status = std::mem::zeroed();
+            assert_eq!(tonewood_song_save_status(self.0, &mut status), TONEWOOD_OK);
+            status
+        }
+    }
+
+    pub fn wait_saved(&self) {
+        let start = Instant::now();
+        while self.save_status().state != TONEWOOD_SAVE_SAVED {
+            assert!(start.elapsed() < PATIENCE, "never saved");
+            std::thread::yield_now();
+        }
+    }
+
+    pub fn place(&self, rate: u32, frame: f64) -> TonewoodPlace {
+        let mut place = TonewoodPlace::default();
+        let code = unsafe { tonewood_song_place(self.0, rate, frame, &mut place) };
+        assert_eq!(code, TONEWOOD_OK);
+        place
+    }
+
+    pub fn bars(&self, first: i64) -> [u32; 4] {
+        let mut beats = [0; 4];
+        let code = unsafe { tonewood_song_bars(self.0, first, beats.as_mut_ptr(), 4) };
+        assert_eq!(code, TONEWOOD_OK);
+        beats
+    }
+}
+
+/// Not silent, and different everywhere.
+pub fn recording(frames: usize) -> Vec<f32> {
+    let mut state = 1_u32;
+    (0..frames)
+        .map(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 16) as f32 / 65_536.0 * 0.5 - 0.25
+        })
+        .collect()
+}
+
+/// A song in `dir` whose first part plays `audio` from frame 0.
+pub fn recorded_song(dir: &Path, name: &str, audio: &[f32], rate: SampleRate) -> PathBuf {
+    let file = dir.join(format!("{name}.songproj"));
+    let source = dir.join(format!("{name}.wav"));
+    let spec = WavSpec::new(rate, 1, WavBitDepth::Float32);
+    write_bwf_wav(&source, &spec, &[audio]).expect("write");
+    let mut project = Project::create(&file, name).expect("create");
+    let take = project.adopt_take(&source, name, PATIENCE).expect("adopt");
+    let clip = Op::AddClip {
+        part: project.song().parts[0].id,
+        lane: None,
+        take,
+        at: Position::in_song(0),
+        source_offset_frames: 0,
+        length_frames: audio.len() as u64,
+    };
+    project.apply("Clip added", &[clip]).expect("clip");
+    project.checkpoint(PATIENCE).expect("saved");
+    file
 }

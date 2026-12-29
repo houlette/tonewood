@@ -1,6 +1,8 @@
 //! Song files for the app: a handle on an open [`Project`].
 
 use std::ffi::{c_char, CString};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 
@@ -9,6 +11,7 @@ use tonewood_dsp::{Beat, SampleRate, TempoMap, MAX_MAP_TICK};
 use tonewood_project::{Applied, Op, Project, ProjectError, SaveStatus, Song, Timeline};
 
 use crate::bridge::{Command, TonewoodBridge};
+use crate::player::SongRef;
 use crate::types::*;
 use crate::{command, guard};
 
@@ -19,6 +22,9 @@ const JSON_MAX: usize = 1 << 24;
 
 /// An open song file, locked against other writers until it is closed.
 pub struct TonewoodSong {
+    /// Tells it from every other song opened, also from the same file.
+    id: u64,
+    bundle: PathBuf,
     project: Mutex<Project>,
     /// Apart from the project, which stays locked while the disk is awaited:
     /// the playhead must not wait with it.
@@ -82,7 +88,10 @@ unsafe fn report<T>(
 
 impl TonewoodSong {
     fn new(project: Project) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            bundle: project.path().to_path_buf(),
             shown: Mutex::new(Shown {
                 song: Arc::new(project.song().clone()),
                 timeline: None,
@@ -464,9 +473,15 @@ pub unsafe extern "C" fn tonewood_song_bars(
     })
 }
 
-/// Makes the click follow the tempo and time signatures of `song` as it is now,
-/// on the open device and any opened later; null returns to
-/// `tonewood_set_bpm`'s steady tempo. Call it again after each edit.
+/// Plays the recordings of `song` as it is now, and makes the click follow its
+/// tempo and time signatures, on the open device and any opened later. Null
+/// plays none, with the click at `tonewood_set_bpm`'s steady tempo. Call it
+/// again after each edit, which is then heard without stopping.
+///
+/// The result only answers for the click. The recordings are read meanwhile,
+/// and a `TONEWOOD_EVENT_SONG` tells what became of them each time; playing
+/// waits for a song that is read for the first time. A song may be closed while
+/// it plays, but its folder must stay where it is.
 ///
 /// # Safety
 /// `bridge` must be null or live, `song` null or an open song.
@@ -478,7 +493,11 @@ pub unsafe extern "C" fn tonewood_set_song(
     // SAFETY: per the caller.
     unsafe {
         command(bridge, || {
-            let song = song.as_ref().map(|s| Arc::clone(&lock(&s.shown).song));
+            let song = song.as_ref().map(|s| SongRef {
+                id: s.id,
+                bundle: s.bundle.clone(),
+                song: Arc::clone(&lock(&s.shown).song),
+            });
             Some(Command::Song(song))
         })
     }

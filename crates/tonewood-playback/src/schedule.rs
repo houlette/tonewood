@@ -46,6 +46,17 @@ pub enum ProblemKind {
     Changed,
 }
 
+impl fmt::Display for ProblemKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing => f.write_str("is missing"),
+            Self::Unreadable(why) => write!(f, "cannot be read ({why})"),
+            Self::Short => f.write_str("is shorter than its take"),
+            Self::Changed => f.write_str("has changed"),
+        }
+    }
+}
+
 /// Audio a clip should have played and could not; the clip is silent.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Problem {
@@ -57,14 +68,11 @@ pub struct Problem {
 
 impl fmt::Display for Problem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} ", self.file)?;
-        match &self.kind {
-            ProblemKind::Missing => f.write_str("is missing")?,
-            ProblemKind::Unreadable(why) => write!(f, "cannot be read ({why})")?,
-            ProblemKind::Short => f.write_str("is shorter than its take")?,
-            ProblemKind::Changed => f.write_str("has changed")?,
-        }
-        write!(f, "; clip {} is silent", self.clip)
+        write!(
+            f,
+            "{} {}; clip {} is silent",
+            self.file, self.kind, self.clip
+        )
     }
 }
 

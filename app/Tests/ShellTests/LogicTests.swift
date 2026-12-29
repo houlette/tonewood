@@ -54,6 +54,9 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(transport.frame(at: 990_000_000), 47_520, accuracy: 0.01)
         XCTAssertEqual(transport.frame(at: 60_000_000_000), 72_000, accuracy: 0.01)
         XCTAssertEqual(Transport(playing: true).frame(at: 0), 0)
+        transport.playing = true
+        transport.waiting = true
+        XCTAssertEqual(transport.frame(at: 1_500_000_000), 48_000, "ran on while the song was being read")
         transport.playing = false
         XCTAssertEqual(transport.frame(at: 1_010_000_000), 48_000)
     }
@@ -87,7 +90,8 @@ final class LogicTests: XCTestCase {
         for (milli, text) in [(92_000, "92"), (92_500, "92.5"), (120_050, "120.05"), (97_003, "97.003")] {
             let song = Song(
                 title: "", key: .init(tonic: "G", mode: "major"), tempoMilliBpm: milli,
-                timeSignature: .init(beats: 6, unit: 8), parts: [], sections: [], clips: [], lines: [])
+                timeSignature: .init(beats: 6, unit: 8), parts: [], sections: [], clips: [], takes: [],
+                lines: [])
             XCTAssertEqual(song.tempo, text)
             XCTAssertEqual(song.summary, "G major · \(text) BPM · 6/8")
         }

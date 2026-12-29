@@ -11,6 +11,7 @@ use tonewood_kernel::session::{Fault, PeakMeters};
 use tonewood_kernel::MonitoringMode;
 
 use crate::control::Control;
+use crate::player::SongRef;
 use crate::publish::{event, Events, ListCell, StatusCell};
 use crate::sim::{SimAudio, SimOptions};
 use crate::types::{
@@ -33,8 +34,8 @@ pub(crate) enum Command {
     Stop,
     Locate(u64),
     Bpm(f64),
-    /// The song whose active arrangement the click follows.
-    Song(Option<Arc<tonewood_project::Song>>),
+    /// The song whose active arrangement plays and leads the click.
+    Song(Option<SongRef>),
     Arm(PathBuf),
     PunchIn,
     PunchOut,

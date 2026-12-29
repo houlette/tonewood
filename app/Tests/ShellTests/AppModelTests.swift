@@ -363,4 +363,98 @@ final class AppModelTests: XCTestCase {
         model.fix(.dismiss)
         XCTAssertNil(model.notice)
     }
+
+    /// A song file with one recording per rate, each two seconds of a steady
+    /// level, on the first part from the start.
+    private func recordedSong(_ name: String, rates: [Int]) async throws -> URL {
+        let url = try songURL(name)
+        do {
+            let model = try makeModel()
+            model.newSong(at: url)
+            try await wait(model, "made") { model.song != nil }
+            var saved = false
+            model.finish { saved = $0 == nil }
+            try await wait(model, "saved") { saved }
+        }
+        var takes: [String] = []
+        var clips: [String] = []
+        let pool = url.appendingPathComponent("Audio")
+        try FileManager.default.createDirectory(at: pool, withIntermediateDirectories: true)
+        for (index, rate) in rates.enumerated() {
+            let (take, frames) = (3000 + 2 * index, 2 * rate)
+            try wav(rate: rate, frames: frames).write(to: pool.appendingPathComponent("Take \(take).wav"))
+            takes.append(
+                #"{"id": \#(take), "file": "Audio/Take \#(take).wav", "name": "Take \#(take)", "frames": \#(frames), "sample_rate": \#(rate), "channels": 1}"#)
+            clips.append(
+                #"{"id": \#(take + 1), "part": 1, "take": \#(take), "at": {"tick": 0}, "source_offset_frames": 0, "length_frames": \#(frames), "fade_in_frames": 0, "fade_out_frames": 0, "gain_centi_db": 0}"#)
+        }
+        let project = url.appendingPathComponent("project.json")
+        var text = try String(contentsOf: project, encoding: .utf8)
+        for (from, to) in [
+            (#""takes": []"#, #""takes": [\#(takes.joined(separator: ","))]"#),
+            (#""clips": []"#, #""clips": [\#(clips.joined(separator: ","))]"#),
+            (#""next_id": 8"#, #""next_id": 4000"#),
+        ] {
+            XCTAssertTrue(text.contains(from), from)
+            text = text.replacingOccurrences(of: from, with: to)
+        }
+        try Data(text.utf8).write(to: project)
+        try? FileManager.default.removeItem(at: url.appendingPathComponent("journal"))
+        return url
+    }
+
+    /// 24-bit mono at a quarter of full scale.
+    private func wav(rate: Int, frames: Int) -> Data {
+        var data = Data()
+        func put(_ text: String) { data.append(contentsOf: text.utf8) }
+        func put(_ value: Int, bytes: Int) {
+            for byte in 0..<bytes { data.append(UInt8(value >> (8 * byte) & 0xFF)) }
+        }
+        put("RIFF")
+        put(36 + 3 * frames, bytes: 4)
+        put("WAVEfmt ")
+        for (value, bytes) in [(16, 4), (1, 2), (1, 2), (rate, 4), (3 * rate, 4), (3, 2), (24, 2)] {
+            put(value, bytes: bytes)
+        }
+        put("data")
+        put(3 * frames, bytes: 4)
+        for _ in 0..<frames { put(1 << 21, bytes: 3) }
+        return data
+    }
+
+    func testRecordingsAreHeardAtTheRateTheyWereMadeAt() async throws {
+        let url = try await recordedSong("Slow", rates: [44_100])
+        let model = try makeModel()
+        try await openSimulated(model)
+        XCTAssertEqual(model.transport.sampleRate, 48_000)
+        // Unlike the click, recordings go to every output.
+        model.playOrStop()
+        try await wait(model, "bar 1 beat 2") { model.position.beat == 2 }
+        XCTAssertEqual(model.level.lit, 0)
+
+        model.openSong(at: url)
+        try await wait(model, "opened") { model.song != nil }
+        try await wait(model, "at the song's rate") { model.isReady && model.transport.sampleRate == 44_100 }
+        model.playOrStop()
+        try await wait(model, "the recording") { model.level.verdict == .good }
+        XCTAssertNil(model.notice)
+        XCTAssertNil(model.message)
+    }
+
+    func testRecordingsThatCannotBePlayedAreExplained() async throws {
+        let url = try await recordedSong("Mixed", rates: [44_100, 48_000])
+        let model = try makeModel()
+        try await openSimulated(model)
+        model.openSong(at: url)
+        try await wait(model, "told") { model.notice != nil }
+        XCTAssertEqual(model.notice?.title, "This song's recordings can't be played.")
+        XCTAssertEqual(model.notice?.detail, "They were made at different sample rates: 44.1 kHz, 48.0 kHz.")
+        model.fix(.dismiss)
+        XCTAssertNil(model.notice)
+        // An edit does not bring it back, and the click still plays.
+        model.setTempo("240")
+        model.playOrStop()
+        try await wait(model, "bar 2") { model.position.bar == 2 }
+        XCTAssertNil(model.notice)
+    }
 }
