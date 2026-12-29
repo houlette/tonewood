@@ -9,7 +9,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use tonewood_dsp::{read_bwf_layout, SampleRate, WavBitDepth};
+use tonewood_dsp::{read_bwf_layout, SampleRate, StudioRoom, WavBitDepth};
 use tonewood_kernel::GraphError;
 use tonewood_project::model::{Clip, Take};
 use tonewood_project::{Id, Song, Timeline};
@@ -156,6 +156,11 @@ impl Schedule {
         Self { clips, latest_end }
     }
 
+    /// Where the last clip ends.
+    pub fn end(&self) -> Option<i64> {
+        self.latest_end.last().copied()
+    }
+
     /// The clips sounding in `from..to`, in timeline order.
     pub fn overlapping(&self, from: i64, to: i64) -> impl Iterator<Item = &ScheduledClip> {
         let first = self.latest_end.partition_point(|&end| end <= from);
@@ -246,17 +251,19 @@ fn playback_rate(takes: &[&Take], asked: Option<SampleRate>) -> Result<SampleRat
 fn unevaluated(song: &Song) -> Vec<String> {
     let arrangement = song.header.active_arrangement;
     let mut notes = Vec::new();
-    let distant: Vec<&str> = song
-        .parts
-        .iter()
-        .filter(|p| p.distance != 0)
-        .map(|p| p.name.as_str())
-        .collect();
-    if !distant.is_empty() {
+    if let Err(room) = song.studio_room() {
         notes.push(format!(
-            "distance is not applied ({}), and there is no studio room yet",
-            distant.join(", ")
+            "this version has no studio room {room:?}; {} is used instead",
+            StudioRoom::default().title()
         ));
+    }
+    for part in &song.parts {
+        for band in part.make_room.iter().filter_map(|m| m.known_band().err()) {
+            notes.push(format!(
+                "{:?} makes room in a band this version does not have, {band:?}; it is not applied",
+                part.name
+            ));
+        }
     }
     let count = |n: usize, what: &str| (n > 0).then(|| format!("{n} {what} not applied"));
     notes.extend(count(

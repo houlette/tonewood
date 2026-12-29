@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use common::*;
 use serde_json::{json, Value};
+use tonewood_dsp::{ClearBand, StudioRoom};
 use tonewood_project::model::FadeOut;
 use tonewood_project::{Op, Position, Project, PPQ};
 
@@ -83,6 +84,7 @@ fn unknown_fields_at_every_level_survive_load_edit_and_save() {
             mode: "minor".into(),
         },
         Op::SetTimeSignature { beats: 3, unit: 4 },
+        Op::SetStudioRoom(StudioRoom::Plate),
         Op::SetSectionTimeSignature {
             section: turnaround,
             time_signature: Some((6, 4)),
@@ -236,6 +238,33 @@ fn the_version_1_fixture_opens_with_its_journal_and_history() {
 }
 
 #[test]
+fn the_studio_room_is_stored_by_name_and_an_unknown_one_is_kept() {
+    let t = Temp::new("room");
+    let mut p = Project::create(t.song(), "x").expect("create");
+    assert_eq!(p.song().studio_room(), Ok(StudioRoom::Barn));
+    p.apply("Room", &[Op::SetStudioRoom(StudioRoom::Booth)])
+        .expect("room");
+    assert_eq!(p.song().studio_room(), Ok(StudioRoom::Booth));
+    p.undo().expect("undo").expect("room");
+    assert_eq!(p.song().header.studio_room, None);
+    p.redo().expect("redo").expect("room");
+    p.close(WAIT).expect("close");
+
+    let path = t.song().join("project.json");
+    let text = fs::read_to_string(&path).expect("read");
+    assert!(text.contains(r#""studio_room": "booth""#), "{text}");
+    fs::remove_dir_all(t.song().join("journal")).expect("journal");
+    fs::write(&path, text.replace("booth", "cathedral")).expect("write");
+    let mut p = Project::open(t.song()).expect("open");
+    assert_eq!(p.song().studio_room(), Err("cathedral"));
+    p.apply("Title", &[Op::SetTitle("y".into())])
+        .expect("title");
+    p.close(WAIT).expect("close");
+    let text = fs::read_to_string(&path).expect("read");
+    assert!(text.contains(r#""studio_room": "cathedral""#), "{text}");
+}
+
+#[test]
 fn saving_the_version_1_fixture_does_not_reshape_it() {
     let t = Temp::new("stable");
     copy_tree(&fixtures().join("v1.songproj"), &t.song());
@@ -247,4 +276,75 @@ fn saving_the_version_1_fixture_does_not_reshape_it() {
         .close(WAIT)
         .expect("close");
     assert_eq!(fs::read_to_string(&path).expect("read"), before);
+}
+
+#[test]
+fn making_room_is_stored_by_band_name_and_outlives_what_it_was_for() {
+    let t = Temp::new("make-room");
+    let mut p = Project::create(t.song(), "x").expect("create");
+    let [vocals, guitars, drums] = [0, 1, 5].map(|i| p.song().parts[i].id);
+    let add = Op::AddLane {
+        part: vocals,
+        name: "Lead".into(),
+    };
+    let lead = p.apply("Lane", &[add]).expect("lane").created[0];
+    let room = |part, key, band, amount| Op::SetMakeRoom {
+        part,
+        key,
+        band,
+        amount,
+    };
+    for (part, key, amount) in [
+        (guitars, lead, 601),
+        (guitars, lead, -1),
+        (guitars, 999, 100),
+        (guitars, guitars, 100),
+        (vocals, lead, 100),
+    ] {
+        p.apply("Bad", &[room(part, key, ClearBand::Vocal, Some(amount))])
+            .expect_err("refused");
+    }
+    p.apply("Room", &[room(guitars, lead, ClearBand::Vocal, Some(350))])
+        .expect("room");
+    p.apply("More", &[room(guitars, lead, ClearBand::Vocal, Some(600))])
+        .expect("changed in place");
+    p.apply("Kick", &[room(guitars, drums, ClearBand::Kick, Some(200))])
+        .expect("kick");
+    let amounts = |p: &Project| -> Vec<i32> {
+        let list = &p.song().parts[1].make_room;
+        list.iter().map(|m| m.amount).collect()
+    };
+    assert_eq!(amounts(&p), [600, 200]);
+    p.apply("Off", &[room(guitars, drums, ClearBand::Kick, None)])
+        .expect("off");
+    assert_eq!(amounts(&p), [600]);
+
+    // Removing the lane takes the entry along, and undo brings it back.
+    p.apply("Remove", &[Op::RemoveLane { lane: lead }])
+        .expect("remove");
+    assert!(amounts(&p).is_empty());
+    p.undo().expect("undo").expect("lane");
+    assert_eq!(amounts(&p), [600]);
+    p.close(WAIT).expect("close");
+
+    // An older version removes the lane and leaves the entry; a newer one has
+    // bands of its own. Both open, and are kept.
+    let path = t.song().join("project.json");
+    let mut json: Value = serde_json::from_slice(&fs::read(&path).expect("read")).expect("json");
+    let parts = &mut json["song"]["parts"];
+    let want = json!([{ "for": lead, "band": "vocal", "amount": 600 }]);
+    assert_eq!(parts[1]["make_room"], want);
+    parts[0]["lanes"] = json!([]);
+    parts[1]["make_room"][0]["band"] = json!("cymbals");
+    parts[1]["make_room"][0]["later"] = json!(1);
+    let kept = parts[1]["make_room"].clone();
+    fs::remove_dir_all(t.song().join("journal")).expect("journal");
+    fs::write(&path, json.to_string()).expect("write");
+    let mut p = Project::open(t.song()).expect("open");
+    assert_eq!(p.song().parts[1].make_room[0].known_band(), Err("cymbals"));
+    p.apply("Title", &[Op::SetTitle("y".into())])
+        .expect("title");
+    p.close(WAIT).expect("close");
+    let json: Value = serde_json::from_slice(&fs::read(&path).expect("read")).expect("json");
+    assert_eq!(json["song"]["parts"][1]["make_room"], kept);
 }

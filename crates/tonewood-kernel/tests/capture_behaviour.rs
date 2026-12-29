@@ -125,6 +125,7 @@ fn arm_during_a_take_is_refused_and_leaves_it_intact() {
     finish(&mut writer);
     assert_eq!(samples(&path), ramp(0, 128));
     assert_eq!(std::fs::read(&other).unwrap(), b"keep me");
+    let _ = std::fs::remove_file(&other);
     writer.arm(&other, &spec()).expect("free again");
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_file(&other);
@@ -171,7 +172,9 @@ fn concurrent_disarm_and_punch_in_have_exactly_one_winner() {
         if punched {
             tap.punch_out();
             finish(&mut writer);
+            std::fs::remove_file(&path).expect("the take's file");
         }
+        assert!(!path.exists(), "a cancelled take left its file");
     }
     let _ = std::fs::remove_file(&path);
 }

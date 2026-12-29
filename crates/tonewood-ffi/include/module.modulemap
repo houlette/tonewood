@@ -1,0 +1,10 @@
+// Lets Swift `import Tonewood` with this directory on the import path, linking
+// libtonewood_ffi.a and what it needs.
+module Tonewood {
+    header "tonewood.h"
+    link "tonewood_ffi"
+    link framework "CoreAudio"
+    link framework "CoreMIDI"
+    link framework "CoreFoundation"
+    export *
+}
