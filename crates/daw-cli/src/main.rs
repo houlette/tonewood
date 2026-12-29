@@ -30,6 +30,8 @@ mod spectrum_checks;
 mod spectrum_cmd;
 mod stream_checks;
 mod tempo_checks;
+mod transient_checks;
+mod transient_cmd;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -398,6 +400,7 @@ fn run_verify(json: bool) -> bool {
     // 57-60. P4.3 amp: curves, off and overdrive, wrong notes, automation
     // 61-64. P4.3 de-esser: curve, null, what it touches, automation
     // 65-68. P4.3 drum gate: curve, null, timing, automation
+    // 69-72. P4.3 transient shaper: curves, null, hits, automation
     // Last: P6.2 loudness and true-peak calibration, true-peak limiter
     for c in graph_checks::run_graph_checks()
         .into_iter()
@@ -415,6 +418,7 @@ fn run_verify(json: bool) -> bool {
         .chain(amp_checks::run_amp_checks())
         .chain(de_ess_checks::run_de_ess_checks())
         .chain(drum_gate_checks::run_drum_gate_checks())
+        .chain(transient_checks::run_transient_checks())
         .chain(loudness_checks::run_loudness_checks())
     {
         results.push(GateResult {
@@ -1043,6 +1047,13 @@ fn main() -> ExitCode {
             }
         },
         "drum-gate" => match drum_gate_cmd::run_drum_gate_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        "transient" => match transient_cmd::run_transient_cmd(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");
