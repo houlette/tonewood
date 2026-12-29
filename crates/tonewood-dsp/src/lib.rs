@@ -6,6 +6,7 @@ pub mod amp;
 pub mod buffer;
 pub mod cabinet;
 pub mod carve;
+pub mod channel_reverb;
 pub mod click;
 pub mod compressor;
 pub mod cue;
@@ -39,6 +40,10 @@ pub use cabinet::{
     Cabinet, CabinetError, CabinetIr, CabinetSettings, CAB_BLEND, CAB_OUTPUT_DB, MAX_CAB_IR_SECS,
 };
 pub use carve::{Carve, ClearBand};
+pub use channel_reverb::{
+    ChannelReverb, ReverbKind, ReverbSettings, REVERB_BLEND, REVERB_DAMPING_HZ, REVERB_DECAY_SECS,
+    REVERB_LOW_CUT_HZ, REVERB_PREDELAY_MS,
+};
 pub use click::{
     mix_click, ClickConfig, ClickGenerator, ClickRouting, TapTempo, MAX_BPM, MIN_BPM,
     TEMPO_HISTORY_CAPACITY,
