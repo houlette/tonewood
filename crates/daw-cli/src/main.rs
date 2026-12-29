@@ -9,6 +9,8 @@ mod cabinet_checks;
 mod cabinet_cmd;
 mod compress_checks;
 mod compress_cmd;
+mod convolve_checks;
+mod convolve_cmd;
 mod de_ess_checks;
 mod de_ess_cmd;
 mod delay_checks;
@@ -406,6 +408,7 @@ fn run_verify(json: bool) -> bool {
     // 65-68. P4.3 drum gate: curve, null, timing, automation
     // 69-72. P4.3 transient shaper: curves, null, hits, automation
     // 73-76. P4.3 channel reverb: decay, null, silence, automation
+    // 77-80. P4.3 convolution reverb: null, timing, files, automation
     // 81-84. P4.3 channel delay: timing, null, ducking, automation
     // Last: P6.2 loudness and true-peak calibration, true-peak limiter
     for c in graph_checks::run_graph_checks()
@@ -426,6 +429,7 @@ fn run_verify(json: bool) -> bool {
         .chain(drum_gate_checks::run_drum_gate_checks())
         .chain(transient_checks::run_transient_checks())
         .chain(reverb_checks::run_reverb_checks())
+        .chain(convolve_checks::run_convolve_checks())
         .chain(delay_checks::run_delay_checks())
         .chain(loudness_checks::run_loudness_checks())
     {
@@ -613,6 +617,8 @@ fn print_usage() {
            daw-cli reverb --input <PATH> --output <PATH> [--kind room|plate|hall|spring]\n\
                       [--decay <SECS>] [--predelay <MS>] [--damping <HZ>] [--low-cut <HZ>]\n\
                       [--blend 0.25] [--bit-depth 32f|24]\n\
+           daw-cli convolve --input <PATH> --ir <PATH> --output <PATH> [--predelay <MS>]\n\
+                      [--low-cut 100] [--blend 0.25] [--bit-depth 32f|24]\n\
            daw-cli delay --input <PATH> --output <PATH> [--note 1/8d --bpm 120 | --time <MS>]\n\
                       [--feedback 0.35] [--low-cut 150] [--high-cut 5000] [--ping-pong]\n\
                       [--duck 9] [--duck-threshold -36] [--duck-release 250] [--blend 0.25]\n\
@@ -1041,6 +1047,13 @@ fn main() -> ExitCode {
             }
         },
         "compress" => match compress_cmd::run_compress_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        "convolve" => match convolve_cmd::run_convolve_cmd(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");

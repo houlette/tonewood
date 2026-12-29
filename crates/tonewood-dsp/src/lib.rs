@@ -10,11 +10,14 @@ pub mod channel_delay;
 pub mod channel_reverb;
 pub mod click;
 pub mod compressor;
+pub mod convolution_reverb;
+mod convolve;
 pub mod cue;
 pub mod de_esser;
 pub mod delay;
 pub mod drum_gate;
 pub mod eq;
+mod impulse;
 pub mod limiter;
 pub mod loudness;
 pub mod map_click;
@@ -57,6 +60,10 @@ pub use click::{
 pub use compressor::{
     Character, Compression, Compressor, COMP_ATTACK_MS, COMP_KEY_LOW_CUT_HZ, COMP_MAKEUP_DB,
     COMP_RATIO, COMP_RELEASE_MS, COMP_THRESHOLD_DB,
+};
+pub use convolution_reverb::{
+    ConvolutionError, ConvolutionIr, ConvolutionReverb, ConvolutionSettings, CONV_BLEND,
+    CONV_LOW_CUT_HZ, CONV_PREDELAY_MS, MAX_CONV_IR_SECS,
 };
 pub use cue::tilt_gains;
 pub use de_esser::{DeEsser, DeEssing, DE_ESS_HZ, DE_ESS_MOST_DB, DE_ESS_THRESHOLD_DB};

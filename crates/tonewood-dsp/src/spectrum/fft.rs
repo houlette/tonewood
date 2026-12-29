@@ -34,26 +34,66 @@ impl Fft {
     /// Transforms `data`, as long as the size given to `new`, in place.
     #[nonblocking]
     pub fn forward(&self, data: &mut [Complex]) {
-        let size = self.reversed.len();
-        assert_eq!(data.len(), size);
+        assert_eq!(data.len(), self.reversed.len());
         for (i, &j) in self.reversed.iter().enumerate() {
             if i < j as usize {
                 data.swap(i, j as usize);
             }
         }
-        let mut half = 1;
-        while half < size {
-            let stride = size / (2 * half);
-            for group in data.chunks_exact_mut(2 * half) {
-                let (low, high) = group.split_at_mut(half);
-                let twiddles = self.twiddles.iter().step_by(stride);
-                for ((a, b), w) in low.iter_mut().zip(high).zip(twiddles) {
-                    let t = [b[0] * w[0] - b[1] * w[1], b[0] * w[1] + b[1] * w[0]];
-                    *b = [a[0] - t[0], a[1] - t[1]];
-                    *a = [a[0] + t[0], a[1] + t[1]];
-                }
-            }
-            half *= 2;
+        for number in 0..self.passes() {
+            self.pass(data, number);
+        }
+    }
+
+    /// Where the input with this index goes before the first pass.
+    #[inline]
+    #[nonblocking]
+    pub fn place(&self, index: usize) -> usize {
+        self.reversed[index] as usize
+    }
+
+    /// How many passes there are.
+    #[nonblocking]
+    pub fn passes(&self) -> usize {
+        self.reversed.len().trailing_zeros() as usize
+    }
+
+    /// One pass. All of them, one after the other, transform data whose inputs
+    /// are at their [`Self::place`].
+    #[nonblocking]
+    fn pass(&self, data: &mut [Complex], number: usize) {
+        for group in data.chunks_exact_mut(2 << number) {
+            let (low, high) = group.split_at_mut(1 << number);
+            self.combine(low, high, number, 0);
+        }
+    }
+
+    /// A piece of a pass: one of `pieces`, a power of two, which may be done in
+    /// any order, with other work in between.
+    #[nonblocking]
+    pub fn part_of_pass(&self, data: &mut [Complex], number: usize, piece: usize, pieces: usize) {
+        let half = 1 << number;
+        let width = self.twiddles.len() / pieces;
+        if half <= width {
+            self.pass(&mut data[2 * width * piece..][..2 * width], number);
+        } else {
+            let start = width * piece;
+            let (group, first) = (start / half, start % half);
+            let (low, high) = data[2 * half * group..][..2 * half].split_at_mut(half);
+            let (low, high) = (&mut low[first..][..width], &mut high[first..][..width]);
+            self.combine(low, high, number, first);
+        }
+    }
+
+    #[inline]
+    #[nonblocking]
+    fn combine(&self, low: &mut [Complex], high: &mut [Complex], number: usize, first: usize) {
+        let stride = self.twiddles.len() >> number;
+        let twiddles = self.twiddles[first * stride..].iter().step_by(stride);
+        for ((a, b), w) in low.iter_mut().zip(high).zip(twiddles) {
+            let t = [b[0] * w[0] - b[1] * w[1], b[0] * w[1] + b[1] * w[0]];
+            *b = [a[0] - t[0], a[1] - t[1]];
+            *a = [a[0] + t[0], a[1] + t[1]];
         }
     }
 }
