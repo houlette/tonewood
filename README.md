@@ -68,8 +68,9 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # song playback null, clip placement, crossfade power, locate,
 # click-free play/stop/locate, 1000 clips, studio room, making room,
 # EQ curves, null, dynamics and automation, spectrum levels and masking,
-# compressor curves, null, release and automation, cabinet null, timing,
-# sample rates, files and automation, drum gate curve, null, timing and automation,
+# compressor curves, null, release and automation, saturation harmonics, null,
+# wrong notes and automation, cabinet null, timing, sample rates, files and
+# automation, drum gate curve, null, timing and automation,
 # loudness and true-peak limiter)
 cargo run -p daw-cli -- verify
 
@@ -236,7 +237,26 @@ cargo run -p daw-cli -- compress --input vocal.wav --output test-renders/vocal-o
   --character opto --threshold -24 --match
 ```
 
-The characters are about movement only: the harmonics that such hardware adds are left to the saturation effect still to come. They are not modeled on particular units, and nobody has judged them by ear. **No song uses it yet**, as with the EQ.
+The characters are about movement only: the harmonics that such hardware adds are left to the saturation effect. They are not modeled on particular units, and nobody has judged them by ear. **No song uses it yet**, as with the EQ.
+
+### Tape and tube saturation (P4.3, headless)
+
+`Saturator` in `tonewood-dsp` rounds off what is loud, which adds harmonics, and leaves quiet sounds as they were. `drive` says how far down it reaches: more drive is quieter, not louder, and `output-gain` makes up for that.
+
+| Character | Adds | Highs |
+|---|---|---|
+| `tape` | odd harmonics | rounded off sooner than lows, so loud, bright sounds get softer |
+| `tube` | even and odd harmonics, the octave first | the same as lows |
+
+The bending happens at 8 times the sample rate (4 times at 88.2 and 96 kHz) to keep out wrong notes. The effect is always 31 samples late (0.6 ms at 48 kHz), which it reports. The sound itself is only delayed, and what the bending changes is added to it: `blend` is an exact mix without phase trouble, and at 0, or switched off, the audio is bit for bit the same.
+
+```bash
+# Warmth on a vocal, as loud as before
+cargo run -p daw-cli -- saturate --input vocal.wav --output test-renders/vocal-tape.wav \
+  --character tape --drive 9 --match
+```
+
+These are simple curves, not models of particular machines: there is no hiss, flutter, head bump or hysteresis. Up to 12 dB of drive, wrong notes from a 7.9 kHz tone at -6 dBFS stay about 100 dB below it. At the full 24 dB, on tape, they come up to 44 dB below it; lower tones stay much cleaner. Nobody has judged it by ear. **No song uses it yet**, as with the EQ and the compressor.
 
 ### Speaker cabinets (P4.3, headless)
 
