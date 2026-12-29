@@ -270,6 +270,79 @@ pub struct TonewoodAlias {
     pub kind_or_role: u32,
 }
 
+/// Array size of `TonewoodSongResult.text` and `TonewoodSaveStatus.text`.
+pub const TONEWOOD_SONG_TEXT_LEN: usize = 2048;
+
+/// `TonewoodSongResult.code`.
+pub const TONEWOOD_SONG_OK: i32 = 0;
+/// The file system refused; `text` says what was being done and why it failed.
+pub const TONEWOOD_SONG_IO: i32 = 1;
+/// Not a song, or one that could lead outside its own folder.
+pub const TONEWOOD_SONG_NOT_A_SONG: i32 = 2;
+/// Saved by a newer Tonewood; it was not changed.
+pub const TONEWOOD_SONG_NEWER: i32 = 3;
+/// `project.json` cannot be read; it was not changed.
+pub const TONEWOOD_SONG_DAMAGED: i32 = 4;
+/// Something else has the song open.
+pub const TONEWOOD_SONG_IN_USE: i32 = 5;
+/// The edit or name was refused and nothing changed.
+pub const TONEWOOD_SONG_REFUSED: i32 = 6;
+/// The disk is failing, so edits are refused until `tonewood_song_save`
+/// succeeds.
+pub const TONEWOOD_SONG_NOT_SAVED: i32 = 7;
+/// The undo history did not fit the song and was dropped; the song is
+/// unchanged.
+pub const TONEWOOD_SONG_HISTORY_LOST: i32 = 8;
+/// The disk has not answered yet.
+pub const TONEWOOD_SONG_TIMEOUT: i32 = 9;
+/// A null or malformed argument.
+pub const TONEWOOD_SONG_BAD_ARGUMENT: i32 = 10;
+/// A bug was caught at the boundary.
+pub const TONEWOOD_SONG_INTERNAL: i32 = 11;
+/// There was nothing to undo or redo.
+pub const TONEWOOD_SONG_NOTHING: i32 = 12;
+
+/// `TonewoodSaveStatus.state`.
+pub const TONEWOOD_SAVE_SAVED: u32 = 0;
+pub const TONEWOOD_SAVE_SAVING: u32 = 1;
+pub const TONEWOOD_SAVE_FAILED: u32 = 2;
+
+/// What became of a call on a song.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct TonewoodSongResult {
+    pub code: i32,
+    /// UTF-8, NUL-terminated; empty on success.
+    pub text: [c_char; TONEWOOD_SONG_TEXT_LEN],
+}
+
+/// Whether the song in memory is the song on disk.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct TonewoodSaveStatus {
+    /// Edits not on disk yet.
+    pub unsaved: u64,
+    /// `TONEWOOD_SAVE_*`.
+    pub state: u32,
+    pub reserved: u32,
+    /// Why saving failed.
+    pub text: [c_char; TONEWOOD_SONG_TEXT_LEN],
+}
+
+/// A moment of a song as musicians count it.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TonewoodPlace {
+    /// How much of the bar has gone by, from 0 up to 1.
+    pub bar_part: f64,
+    /// The first bar is 1; bars before the song count down from 0.
+    pub bar: i64,
+    /// From 1. It turns on the sample its click starts at.
+    pub beat: u32,
+    /// Beats in this bar.
+    pub beats: u32,
+}
+
 // The status is published as 64-bit words, so it must have no padding.
 const _: () = assert!(
     std::mem::size_of::<TonewoodStatus>() == 9 * 8 + 8 * 4 + 16 + 2 * 4 * TONEWOOD_MAX_CHANNELS

@@ -1,11 +1,15 @@
 //! The typed edit operations. Each one is applied to a copy of the song, which
 //! is then validated, so a failing operation changes nothing.
 
+use serde::Deserialize;
+
 use crate::model::*;
 
 /// One edit. New objects receive ids from the song; see
-/// [`Applied::created`](crate::Applied).
-#[derive(Debug, Clone, PartialEq)]
+/// [`Applied::created`](crate::Applied). The app sends them as JSON, such as
+/// `{"set_tempo":{"milli_bpm":92000}}`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Op {
     SetTitle(String),
     SetKey {

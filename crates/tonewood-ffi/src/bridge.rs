@@ -33,6 +33,8 @@ pub(crate) enum Command {
     Stop,
     Locate(u64),
     Bpm(f64),
+    /// The song whose active arrangement the click follows.
+    Song(Option<Arc<tonewood_project::Song>>),
     Arm(PathBuf),
     PunchIn,
     PunchOut,

@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import TonewoodShell
+import UniformTypeIdentifiers
 
 /// The app. `--simulated` offers the simulated interface, to look around
 /// without a real one.
@@ -12,6 +13,7 @@ public struct TonewoodMain: App {
     public var body: some Scene {
         Window("Tonewood", id: "main") {
             RootView(model: delegate.model)
+                .onOpenURL { delegate.model.openSong(at: $0) }
         }
         .defaultSize(width: 1470, height: 890)
         .commands { ShellCommands(model: delegate.model) }
@@ -36,18 +38,72 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Common, so that it goes on while a menu is open or a slider dragged.
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
+        model.ask = { [model] in ask($0, model) }
+        // Unless the app was started by opening another song.
+        model.openLastSong()
         keys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [model] event in
             MainActor.assumeIsolated { handle(event, model) } ? nil : event
         }
     }
 
+    func application(_ application: NSApplication, open urls: [URL]) {
+        if let url = urls.first(where: \.isFileURL) { model.openSong(at: url) }
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard model.song != nil else { return .terminateNow }
+        model.finish { problem in
+            let quits = problem.map(quitsAnyway) ?? true
+            sender.reply(toApplicationShouldTerminate: quits)
+            // Closing the window asks to quit too, and it is needed again.
+            if !quits { sender.windows.first(where: \.canBecomeMain)?.makeKeyAndOrderFront(nil) }
+        }
+        return .terminateLater
+    }
+}
+
+@MainActor
+private func quitsAnyway(_ problem: String) -> Bool {
+    let alert = NSAlert()
+    alert.alertStyle = .critical
+    alert.messageText = "Your latest changes aren't saved."
+    alert.informativeText = "They will be lost if you quit now. \(problem)"
+    alert.addButton(withTitle: "Cancel")
+    alert.addButton(withTitle: "Quit Anyway").hasDestructiveAction = true
+    return alert.runModal() == .alertSecondButtonReturn
+}
+
+@MainActor
+private func ask(_ question: AppModel.FileQuestion, _ model: AppModel) {
+    let type = UTType("com.houlette.tonewood.song") ?? UTType(filenameExtension: "songproj", conformingTo: .package)
+    switch question {
+    case .newSong:
+        let panel = NSSavePanel()
+        panel.title = "New Song"
+        panel.prompt = "Create"
+        panel.nameFieldLabel = "Song name:"
+        panel.nameFieldStringValue = "New Song"
+        panel.allowedContentTypes = type.map { [$0] } ?? []
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        model.newSong(at: url.pathExtension == "songproj" ? url : url.appendingPathExtension("songproj"))
+    case .openSong:
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = type.map { [$0] } ?? []
+        // For a Mac that does not know yet that song folders are files.
+        panel.canChooseDirectories = true
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        model.openSong(at: url)
+    }
 }
 
 /// Space plays whatever has the focus, and the palette's keys never reach the
 /// text field.
 @MainActor
 private func handle(_ event: NSEvent, _ model: AppModel) -> Bool {
+    // A file dialog has the keyboard to itself.
+    guard NSApp.modalWindow == nil else { return false }
     let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
     guard modifiers.isEmpty else { return false }
     let typing = event.window?.firstResponder is NSText
@@ -68,8 +124,34 @@ private func handle(_ event: NSEvent, _ model: AppModel) -> Bool {
 private struct ShellCommands: Commands {
     var model: AppModel
 
+    /// Undo belongs to a text field while one is being typed in.
+    @MainActor private var typing: UndoManager? {
+        (NSApp.keyWindow?.firstResponder as? NSText)?.undoManager
+    }
+
     var body: some Commands {
-        CommandGroup(replacing: .newItem) {}
+        CommandGroup(replacing: .newItem) {
+            Button("New Song…") { model.ask?(.newSong) }.keyboardShortcut("n")
+            Button("Open…") { model.ask?(.openSong) }.keyboardShortcut("o")
+            Menu("Open Recent") {
+                ForEach(model.recentSongs, id: \.self) { url in
+                    Button(AppModel.name(of: url)) { model.openSong(at: url) }
+                }
+            }
+            .disabled(model.recentSongs.isEmpty)
+            Divider()
+            Button("Save") { model.save() }.keyboardShortcut("s").disabled(model.song == nil)
+        }
+        CommandGroup(replacing: .undoRedo) {
+            Button(model.undoLabel.map { "Undo: \($0)" } ?? "Undo") {
+                if let typing { typing.undo() } else { model.undo() }
+            }
+            .keyboardShortcut("z")
+            Button(model.redoLabel.map { "Redo: \($0)" } ?? "Redo") {
+                if let typing { typing.redo() } else { model.redo() }
+            }
+            .keyboardShortcut("z", modifiers: [.command, .shift])
+        }
         CommandGroup(before: .toolbar) {
             ForEach(Lens.allCases) { lens in
                 Button(lens.title) { model.go(to: lens) }

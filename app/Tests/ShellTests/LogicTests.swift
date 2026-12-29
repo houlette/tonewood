@@ -4,20 +4,22 @@ import XCTest
 
 final class LogicTests: XCTestCase {
     func testCommandsAreFoundByTheirWords() {
-        func titles(_ query: String) -> [String] { Command.matching(query).map(\.title) }
-        XCTAssertEqual(titles("").count, Command.all.filter(\.isCommon).count)
+        let all = Command.all(parts: BandPart.ofNewSong)
+        func titles(_ query: String) -> [String] { Command.matching(query, in: all).map(\.title) }
+        XCTAssertEqual(titles("").count, all.filter(\.isCommon).count)
         XCTAssertEqual(titles("  please "), titles(""))
         XCTAssertEqual(titles("edit the drums"), ["Edit Drums"])
         XCTAssertEqual(titles("drum"), ["Edit Drums"])
         XCTAssertEqual(titles("organs"), ["Edit Keys / Organ"])
         XCTAssertEqual(titles("MOTU"), ["Set up inputs and outputs"])
         XCTAssertEqual(titles("lyrics"), ["Go to Write"])
+        XCTAssertEqual(titles("bpm"), ["Change title, key or tempo"])
         XCTAssertEqual(titles("kazoo"), [])
-        XCTAssertEqual(Set(Command.all.map(\.id)).count, Command.all.count)
+        XCTAssertEqual(Set(all.map(\.id)).count, all.count)
     }
 
     func testThePaletteWrapsAndStartsOverWhenTyping() {
-        var palette = Palette()
+        var palette = Palette(parts: BandPart.ofNewSong)
         palette.move(-1)
         XCTAssertEqual(palette.chosen, palette.found.last)
         palette.move(1)
@@ -37,13 +39,13 @@ final class LogicTests: XCTestCase {
         let framesPerBeat = 60 * 44_100 / 97.0
         for beat in [1, 2, 3, 4, 5, 1_000, 100_000] {
             let click = (Double(beat) * framesPerBeat).rounded(.up)
-            let at = SongPosition(beats: meter.beats(atFrame: click, sampleRate: 44_100))
-            let before = SongPosition(beats: meter.beats(atFrame: click - 1, sampleRate: 44_100))
+            let at = meter.place(atFrame: click, sampleRate: 44_100).position
+            let before = meter.place(atFrame: click - 1, sampleRate: 44_100).position
             XCTAssertEqual(at.bar, beat / 4 + 1)
             XCTAssertEqual(at.beat, beat % 4 + 1)
             XCTAssertNotEqual(at, before)
         }
-        XCTAssertEqual(SongPosition(beats: 0).description, "1 · 1")
+        XCTAssertEqual(meter.place(atFrame: 0, sampleRate: 44_100).position.description, "1 · 1")
     }
 
     func testThePlayheadFollowsTheClockButNotForLong() {
@@ -57,13 +59,19 @@ final class LogicTests: XCTestCase {
     }
 
     func testTheTimelineTurnsItsPageAndKeepsInside() {
+        func place(_ bar: Int, _ part: Double) -> SongPlace {
+            SongPlace(position: SongPosition(bar: bar, beat: 1), barPart: part)
+        }
         let timeline = Timeline(width: 1200, height: 600)
-        XCTAssertEqual(Timeline.firstBar(atBeats: 47.9), 0)
-        XCTAssertEqual(Timeline.firstBar(atBeats: 48), 12)
-        XCTAssertEqual(timeline.x(ofBeats: 24, firstBar: 0), 600)
-        XCTAssertEqual(timeline.x(ofBeats: 48, firstBar: 12), 0)
-        for beats in [0, 13.7, 47.99, 48, 1000.5] {
-            let quads = timeline.quads(beats: beats, selected: .bass)
+        XCTAssertEqual(Timeline.firstBar(at: SongPosition(bar: 12, beat: 4)), 0)
+        XCTAssertEqual(Timeline.firstBar(at: SongPosition(bar: 13, beat: 1)), 12)
+        XCTAssertEqual(timeline.x(of: place(6, 0.5), firstBar: 0), 550)
+        XCTAssertEqual(timeline.x(of: place(13, 0), firstBar: 12), 0)
+        let bars = [4, 4, 1, 6, 3, 4, 4, 4, 4, 4, 4, 32]
+        for (bar, part) in [(1, 0), (4, 0.42), (12, 0.999), (13, 0), (251, 0.1)] {
+            let quads = timeline.quads(
+                place: place(bar, part), beatsInBars: bars, parts: BandPart.ofNewSong, selected: 5)
+            XCTAssertEqual(quads.count, 6 + 1 + bars.reduce(0, +) + 1)
             for quad in quads {
                 XCTAssertGreaterThanOrEqual(quad.frame.x, 0)
                 XCTAssertGreaterThanOrEqual(quad.frame.y, 0)
@@ -73,6 +81,16 @@ final class LogicTests: XCTestCase {
             XCTAssertEqual(quads.last?.frame.w, 600, "the playhead is on top")
         }
         XCTAssertEqual(MemoryLayout<Quad>.stride, 32, "the shader's layout")
+    }
+
+    func testTemposAreWrittenWithoutNeedlessDecimals() {
+        for (milli, text) in [(92_000, "92"), (92_500, "92.5"), (120_050, "120.05"), (97_003, "97.003")] {
+            let song = Song(
+                title: "", key: .init(tonic: "G", mode: "major"), tempoMilliBpm: milli,
+                timeSignature: .init(beats: 6, unit: 8), parts: [], sections: [], clips: [], lines: [])
+            XCTAssertEqual(song.tempo, text)
+            XCTAssertEqual(song.summary, "G major · \(text) BPM · 6/8")
+        }
     }
 
     func testInputLevelsHoldWarningsAndFallSlowly() {

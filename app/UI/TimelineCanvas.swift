@@ -14,7 +14,8 @@ struct TimelineCanvas: NSViewRepresentable {
 
     func updateNSView(_ view: TimelineCanvasView, context: Context) {
         // Read here so that SwiftUI calls again when any of them changes.
-        view.show(selected: model.selectedPart, playing: model.playing, at: model.position)
+        _ = (model.selectedPart, model.parts, model.beatsInBars, model.position)
+        view.show(playing: model.playing)
     }
 }
 
@@ -23,7 +24,6 @@ final class TimelineCanvasView: NSView, CAMetalDisplayLinkDelegate {
     private let renderer = TimelineRenderer()
     private let metalLayer = CAMetalLayer()
     private var link: CAMetalDisplayLink?
-    private var selected = BandPart.vocals
     /// Frames still to draw before resting: a change must reach the screen.
     private var framesLeft = 0
     private var playing = false
@@ -44,8 +44,7 @@ final class TimelineCanvasView: NSView, CAMetalDisplayLinkDelegate {
 
     override func makeBackingLayer() -> CALayer { metalLayer }
 
-    func show(selected: BandPart, playing: Bool, at position: SongPosition) {
-        self.selected = selected
+    func show(playing: Bool) {
         self.playing = playing
         wake()
     }
@@ -94,7 +93,9 @@ final class TimelineCanvasView: NSView, CAMetalDisplayLinkDelegate {
         // Where the playhead will be when this frame is seen.
         let shown = UInt64(max(0, update.targetPresentationTimestamp) * 1e9)
         let timeline = Timeline(width: bounds.width, height: bounds.height)
-        let quads = timeline.quads(beats: model.beats(at: shown), selected: selected)
+        let quads = timeline.quads(
+            place: model.place(at: shown), beatsInBars: model.beatsInBars, parts: model.parts,
+            selected: model.selectedPart)
         let size = SIMD2(Float(bounds.width), Float(bounds.height))
         guard let commands = renderer?.draw(quads, size: size, into: update.drawable.texture) else { return }
         commands.present(update.drawable)

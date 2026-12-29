@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import Tonewood
 
 /// Everything the windows show, and everything they can ask for.
 @MainActor
@@ -7,30 +8,36 @@ import Observation
 public final class AppModel {
     /// Something wrong that stays on screen until it is dealt with.
     public struct Notice: Equatable {
-        public enum Fix: Equatable { case reopen, setUp }
+        public enum Fix: Equatable { case reopen, setUp, saveAgain, dismiss }
 
         public var title: String
         public var detail: String
         public var fix: Fix?
     }
 
+    /// Questions only a file dialog can answer.
+    public enum FileQuestion { case newSong, openSong }
+
     public enum Key { case space, escape, enter, up, down }
 
     // What is on screen.
     public var lens = Lens.write
-    public var selectedPart = BandPart.vocals
+    public var selectedPart = BandPart.ofNewSong[0].id
     public var toneFolded = false
     public var palette: Palette?
     public var settingUp = false
+    public var showsSongSettings = false
     /// The last thing that went wrong, for a few seconds.
     public private(set) var message: String?
 
     // What the engine says.
     public private(set) var state = EngineStatus.State.closed
     public private(set) var playing = false
-    public private(set) var position = SongPosition(beats: 0)
+    public private(set) var position = SongPosition(bar: 1, beat: 1)
     /// The first bar, from 0, of the timeline's page.
     public private(set) var firstBar = 0
+    /// The beats in each bar of that page.
+    public private(set) var beatsInBars = AppModel.steadyBars
     public private(set) var level = InputLevel()
     public private(set) var speakersMuted = false
     public private(set) var simulated = false
@@ -38,6 +45,17 @@ public final class AppModel {
     public private(set) var reopening = false
     public private(set) var devices: [AudioDevice] = []
     public private(set) var labels: [ChannelLabel] = []
+
+    // The open song.
+    public private(set) var song: Song?
+    public private(set) var saveState = SaveState.saved
+    /// The change that undo would take back, and redo make again.
+    public private(set) var undoLabel: String?
+    public private(set) var redoLabel: String?
+    /// Another song is being opened or this one saved, and the disk awaited.
+    public private(set) var waitingForDisk = false
+    /// Opened lately, the latest first.
+    public private(set) var recentSongs: [URL] = []
 
     // What the user set.
     public private(set) var deviceUID: String?
@@ -48,6 +66,16 @@ public final class AppModel {
     public private(set) var heard: Set<Int> = []
 
     public let meter = Meter()
+
+    /// Shows a file dialog, then calls `newSong(at:)` or `openSong(at:)`.
+    @ObservationIgnored public var ask: ((FileQuestion) -> Void)?
+    @ObservationIgnored private var file: SongFile?
+    /// Asked for while waiting for the disk.
+    @ObservationIgnored private var nextSong: URL?
+    /// Something the user should know about the song just opened.
+    private var songNotice: Notice?
+    /// Everything that waits for the disk, one thing at a time.
+    @ObservationIgnored private let disk = DispatchQueue(label: "tonewood.songs", qos: .userInitiated)
 
     @ObservationIgnored private let engine: Engine?
     @ObservationIgnored private let settings: UserDefaults
@@ -63,6 +91,9 @@ public final class AppModel {
     /// The reverb's level when it is on.
     private static let reverbLevel: Float = 0.35
     private static let deviceKey = "audioDevice"
+    private static let songKey = "openSong"
+    private static let recentKey = "recentSongs"
+    private static let steadyBars = [Int](repeating: Meter.beatsPerBar, count: Timeline.barsPerPage)
 
     /// `labelFile` is shared with `daw-cli`.
     public init(engine: Engine?, settings: UserDefaults, labelFile: URL) {
@@ -70,6 +101,7 @@ public final class AppModel {
         self.settings = settings
         self.labelFile = labelFile
         deviceUID = settings.string(forKey: Self.deviceKey)
+        listRecentSongs()
         engine?.loadLabels(from: labelFile) { [weak self] outcome in
             // Without its labels the engine takes every channel for unknown,
             // which is safe, but the file must not be written over.
@@ -95,6 +127,7 @@ public final class AppModel {
             messageLeft -= seconds
             if messageLeft <= 0 { message = nil }
         }
+        if let file { set(\.saveState, waitingForDisk ? .saving : file.saveState) }
         guard let engine else { return set(\.state, .failed) }
         let listsChanged = engine.poll()
         guard let status = engine.status() else { return }
@@ -110,9 +143,7 @@ public final class AppModel {
         set(\.playing, status.state == .open && status.transport.playing)
         set(\.speakersMuted, status.speakersMuted)
         set(\.simulated, status.simulated)
-        let beats = self.beats(at: now)
-        set(\.position, SongPosition(beats: beats))
-        set(\.firstBar, Timeline.firstBar(atBeats: beats))
+        showPosition(at: now)
         var level = self.level
         level.update(peak: status.inputPeaks.max() ?? 0, seconds: seconds)
         set(\.level, level)
@@ -125,9 +156,24 @@ public final class AppModel {
         if self[keyPath: path] != value { self[keyPath: path] = value }
     }
 
-    /// Beats from the start of the song at a time on `Engine.hostTime`'s clock.
-    public func beats(at time: UInt64) -> Double {
-        meter.beats(atFrame: transport.frame(at: time), sampleRate: transport.sampleRate)
+    /// Where the playhead is at a time on `Engine.hostTime`'s clock.
+    public func place(at time: UInt64) -> SongPlace {
+        let frame = transport.frame(at: time)
+        return file?.place(atFrame: frame, sampleRate: transport.sampleRate)
+            ?? meter.place(atFrame: frame, sampleRate: transport.sampleRate)
+    }
+
+    private func showPosition(at time: UInt64) {
+        set(\.position, place(at: time).position)
+        let first = Timeline.firstBar(at: position)
+        if first != firstBar {
+            firstBar = first
+            showBars()
+        }
+    }
+
+    private func showBars() {
+        set(\.beatsInBars, file?.beatsInBars(from: firstBar, count: Timeline.barsPerPage) ?? Self.steadyBars)
     }
 
     // MARK: The audio device
@@ -138,6 +184,16 @@ public final class AppModel {
     public var device: AudioDevice? { devices.first { $0.uid == deviceUID } }
 
     public var notice: Notice? {
+        // Work that could be lost comes first.
+        if case .failed(let reason) = saveState, song != nil {
+            return Notice(
+                title: "Your latest changes aren't saved.",
+                detail: "Nothing more can be changed until they are. \(reason)", fix: .saveAgain)
+        }
+        return deviceNotice ?? songNotice
+    }
+
+    private var deviceNotice: Notice? {
         switch state {
         case .failed:
             Notice(title: "The audio engine stopped.", detail: "Quit Tonewood and open it again.")
@@ -162,6 +218,8 @@ public final class AppModel {
         switch fix {
         case .reopen: reopen()
         case .setUp: setUp()
+        case .saveAgain: save()
+        case .dismiss: songNotice = nil
         }
     }
 
@@ -297,6 +355,222 @@ public final class AppModel {
         }
     }
 
+    // MARK: The song
+
+    public var songURL: URL? { file?.url }
+
+    public var parts: [BandPart] { song.map { BandPart.all(in: $0.parts) } ?? BandPart.ofNewSong }
+
+    /// The part being edited.
+    public var part: BandPart { parts.first { $0.id == selectedPart } ?? parts[0] }
+
+    /// Whether anything is recorded for a part.
+    public func hasRecordings(_ part: BandPart) -> Bool {
+        song?.clips.contains { $0.part == part.id } ?? false
+    }
+
+    /// Opens the song that was open when the app was last used.
+    public func openLastSong() {
+        guard file == nil, !waitingForDisk, let path = settings.string(forKey: Self.songKey) else { return }
+        openSong(at: URL(fileURLWithPath: path))
+    }
+
+    /// Creates a song named after its file.
+    public func newSong(at url: URL) {
+        let name = Self.name(of: url)
+        if FileManager.default.fileExists(atPath: url.path) {
+            return say("There is already something called “\(name)” there. Choose another name.")
+        }
+        guard !waitingForDisk else { return say(Self.stillWaiting) }
+        change(to: url) { SongFile.create(at: url, title: name) } explain: {
+            "“\(name)” could not be created. \($0.text)"
+        }
+    }
+
+    public func openSong(at url: URL) {
+        guard file?.url.standardizedFileURL != url.standardizedFileURL else { return }
+        guard !waitingForDisk else { return nextSong = url }
+        change(to: url) { SongFile.open(url) } explain: { Self.whyNotOpened(Self.name(of: url), $0) }
+    }
+
+    private static let stillWaiting = "Still waiting for the disk. Try again in a moment."
+
+    public static func name(of url: URL) -> String { url.deletingPathExtension().lastPathComponent }
+
+    private static func whyNotOpened(_ name: String, _ problem: SongFile.Problem) -> String {
+        switch problem.code {
+        case TONEWOOD_SONG_NOT_A_SONG: "“\(name)” is not a Tonewood song."
+        case TONEWOOD_SONG_NEWER: "“\(name)” was saved by a newer Tonewood. Update this one to open it."
+        case TONEWOOD_SONG_DAMAGED: "“\(name)” is damaged and can't be read. It was not changed."
+        case TONEWOOD_SONG_IN_USE: "“\(name)” is already open in another Tonewood. Close it there first."
+        default: "“\(name)” could not be opened. \(problem.text)"
+        }
+    }
+
+    /// Puts the song that `make` returns in place of the open one, once that is
+    /// saved.
+    private func change(
+        to url: URL, _ make: @escaping @Sendable () -> Result<SongFile, SongFile.Problem>,
+        explain: @escaping (SongFile.Problem) -> String
+    ) {
+        waitForDisk { [file] () -> Result<SongFile, SongFile.Problem>? in
+            if file?.save() != nil { return nil }
+            return make()
+        } then: { model, made in
+            switch made {
+            case .success(let new): model.show(new)
+            case .failure(let problem): model.say(explain(problem))
+            case nil:
+                model.say("“\(Self.name(of: url))” was not opened, because the changes to this song aren't saved.")
+            }
+        }
+    }
+
+    /// Runs `work` where waiting does no harm, and `done` with its result.
+    private func waitForDisk<Value: Sendable>(
+        _ work: @escaping @Sendable () -> Value, then done: @escaping (AppModel, Value) -> Void
+    ) {
+        waitingForDisk = true
+        Task {
+            let value = await withCheckedContinuation { waiting in
+                disk.async { waiting.resume(returning: work()) }
+            }
+            waitingForDisk = false
+            done(self, value)
+            if let next = nextSong {
+                nextSong = nil
+                openSong(at: next)
+            }
+        }
+    }
+
+    private func show(_ new: SongFile) {
+        engine?.stop()
+        engine?.locate(0)
+        file = new
+        showsSongSettings = false
+        songNotice = nil
+        let found = refreshSong()
+        selectedPart = parts[0].id
+        remember(new.url)
+        guard let found else { return }
+        if !found.problems.isEmpty {
+            songNotice = Notice(
+                title: "Part of this song's file was damaged.",
+                detail: "Check that nothing is missing. \(found.problems.joined(separator: ". "))", fix: .dismiss)
+        } else if !found.missingAudio.isEmpty {
+            let count = found.missingAudio.count
+            songNotice = Notice(
+                title: count == 1 ? "A recording is missing." : "\(count) recordings are missing.",
+                detail: found.missingAudio.prefix(3).joined(separator: ", "), fix: .dismiss)
+        } else if found.recoveredEdits > 0 {
+            say("Your latest changes were brought back from before Tonewood last closed.")
+        }
+    }
+
+    /// Takes in the song after it changed.
+    @discardableResult private func refreshSong() -> SongFile.Contents? {
+        guard let file, let contents = file.contents() else { return nil }
+        set(\.song, contents.song)
+        set(\.undoLabel, contents.undo)
+        set(\.redoLabel, contents.redo)
+        set(\.saveState, file.saveState)
+        if !parts.contains(where: { $0.id == selectedPart }) { selectedPart = parts[0].id }
+        engine?.setSong(file) { [weak self] outcome in
+            MainActor.assumeIsolated { self?.report(outcome, "The click can't follow this song.") }
+        }
+        showBars()
+        return contents
+    }
+
+    private func remember(_ url: URL) {
+        settings.set(url.path, forKey: Self.songKey)
+        let others = (settings.stringArray(forKey: Self.recentKey) ?? []).filter { $0 != url.path }
+        settings.set(Array(([url.path] + others).prefix(10)), forKey: Self.recentKey)
+        listRecentSongs()
+    }
+
+    /// Those on a drive that isn't there come back with it.
+    private func listRecentSongs() {
+        recentSongs = (settings.stringArray(forKey: Self.recentKey) ?? [])
+            .filter { FileManager.default.fileExists(atPath: $0) }
+            .map { URL(fileURLWithPath: $0) }
+    }
+
+    public func edit(_ edit: SongEdit) {
+        change { $0.edit(edit) }
+    }
+
+    public func undo() {
+        let label = undoLabel
+        if change({ $0.undo() }), let label { say("Undone: \(label)") }
+    }
+
+    public func redo() {
+        let label = redoLabel
+        if change({ $0.redo() }), let label { say("Done again: \(label)") }
+    }
+
+    /// Returns whether the song changed.
+    @discardableResult private func change(_ make: (SongFile) -> SongFile.Problem?) -> Bool {
+        guard let file else {
+            say("Open a song first.")
+            return false
+        }
+        // The song is locked while it is written.
+        guard !waitingForDisk else {
+            say(Self.stillWaiting)
+            return false
+        }
+        let problem = make(file)
+        switch problem?.code {
+        case nil: break
+        case TONEWOOD_SONG_NOTHING: say("Nothing to undo or redo.")
+        case TONEWOOD_SONG_NOT_SAVED: say("Not changed, because earlier changes aren't saved yet.")
+        case TONEWOOD_SONG_HISTORY_LOST: say("That can't be undone any more. The song has not changed.")
+        default: say("Not changed: \(problem?.text ?? "").")
+        }
+        refreshSong()
+        return problem == nil
+    }
+
+    /// Takes a tempo as typed, such as "92.5".
+    public func setTempo(_ typed: String) {
+        let number = typed.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespaces)
+        guard let bpm = Double(number), (20...400).contains(bpm) else {
+            return say("A tempo is a number from 20 to 400.")
+        }
+        edit(.tempo(milliBpm: Int((bpm * 1000).rounded())))
+    }
+
+    public func setTitle(_ typed: String) {
+        let title = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !title.isEmpty, title != song?.title { edit(.title(title)) }
+    }
+
+    /// Songs save themselves; this is for trying again, and for the habit.
+    public func save() {
+        guard let file else { return say("Open a song first.") }
+        guard !waitingForDisk else { return }
+        waitForDisk {
+            file.save()
+        } then: { model, problem in
+            model.refreshSong()
+            model.say(problem == nil ? "Saved. Tonewood saves every change by itself." : "Still not saved.")
+        }
+    }
+
+    /// Saves before the app quits. `done` gets what is wrong if changes would be
+    /// lost.
+    public func finish(_ done: @escaping (String?) -> Void) {
+        guard let file else { return done(nil) }
+        waitForDisk {
+            file.save()
+        } then: { _, problem in
+            done(problem?.text)
+        }
+    }
+
     // MARK: Transport
 
     public func playOrStop() {
@@ -309,6 +583,9 @@ public final class AppModel {
         } else {
             engine?.play { [weak self] outcome in
                 MainActor.assumeIsolated { self?.report(outcome, "Playback did not start.") }
+            }
+            if song?.clips.isEmpty == false {
+                say("Only the click plays. The app can't play a song's recordings yet.")
             }
         }
     }
@@ -328,7 +605,7 @@ public final class AppModel {
 
     public func togglePalette() {
         guard !settingUp else { return }
-        palette = palette == nil ? Palette() : nil
+        palette = palette == nil ? Palette(parts: parts) : nil
     }
 
     /// Handles a key wherever the focus is, and returns whether it did.
@@ -353,6 +630,12 @@ public final class AppModel {
     public func run(_ command: Command) {
         palette = nil
         switch command.action {
+        case .newSong: ask?(.newSong)
+        case .openSong: ask?(.openSong)
+        case .songSettings:
+            if song == nil { say("Open a song first.") } else { showsSongSettings = true }
+        case .undo: undo()
+        case .redo: redo()
         case .go(let lens): go(to: lens)
         case .playOrStop: playOrStop()
         case .toStart: goToStart()

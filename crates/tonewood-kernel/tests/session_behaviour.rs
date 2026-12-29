@@ -4,7 +4,8 @@ mod common;
 
 use common::{config, random_layout, settings, temp_path, Rig, Rng, Streams};
 use tonewood_dsp::{
-    read_bwf_wav, write_bwf_wav, ClickRouting, SampleRate, WavBitDepth, WavError, WavSpec,
+    read_bwf_wav, write_bwf_wav, ClickConfig, ClickRouting, MapClick, MeterChange, SampleRate,
+    TempoChange, TempoMap, WavBitDepth, WavError, WavSpec,
 };
 use tonewood_kernel::session::{
     detect_ping, ping_signal, BlockTime, Fault, HalBuffer, RecordError, SessionError, PING_LEN,
@@ -482,4 +483,60 @@ fn all_zero_inputs_are_noticed() {
     let audio = vec![vec![0.0; 64], vec![1e-4; 64]];
     rig.block(&audio, 0, 64, &mut vec![Vec::new(); 4]);
     assert_eq!(rig.ctl.status().live_inputs, 0b10);
+}
+
+#[test]
+fn the_click_follows_a_tempo_map_until_it_is_taken_away() {
+    let map = |rate| {
+        // 3/4 at 200, then 6/8 at 240 quarters a minute.
+        let tempo = [(0, 200_000), (2_880, 240_000)].map(|(tick, milli_bpm)| TempoChange {
+            tick,
+            milli_bpm,
+            bend: None,
+        });
+        let meters =
+            [(0, 3, 4), (2_880, 6, 8)].map(|(tick, beats, unit)| MeterChange { tick, beats, unit });
+        TempoMap::new(rate, &tempo, &meters).expect("map")
+    };
+    let mut rig = Rig::new(config(2, 4, &[]));
+    assert!(matches!(
+        rig.ctl.set_tempo_map(Some(map(SampleRate::Hz44100))),
+        Err(SessionError::WrongRate)
+    ));
+    let song = map(SampleRate::Hz48000);
+    rig.ctl.set_tempo_map(Some(song.clone())).expect("map");
+    rig.silence(16_000);
+    rig.ctl.play().expect("play");
+    let heard = rig.silence(96_000);
+    let mut click = vec![0.0; 96_000];
+    MapClick::new(ClickConfig::default()).render(&song, 0, &mut click);
+    // The headphones scale it, by the same amount throughout.
+    let loudest = (0..click.len())
+        .max_by(|&a, &b| click[a].abs().total_cmp(&click[b].abs()))
+        .expect("frames");
+    let gain = heard[2][loudest] / click[loudest];
+    assert!(gain > 0.1, "no click in the headphones: {gain}");
+    for (i, (h, c)) in heard[2].iter().zip(&click).enumerate() {
+        assert!(
+            (h - c * gain).abs() < 1e-5,
+            "frame {i}: {h}, not {c} * {gain}"
+        );
+    }
+
+    // Without a map: 120 BPM, so no click where the map had its second.
+    rig.ctl.set_tempo_map(None).expect("no map");
+    rig.ctl.locate(0).expect("locate");
+    let heard = rig.silence(48_000);
+    let loud = |from: usize| heard[2][from..from + 400].iter().any(|s| s.abs() > 0.01);
+    assert!(loud(0) && loud(24_000));
+    assert!(!loud(14_400));
+}
+
+#[test]
+fn a_session_that_takes_no_maps_says_so() {
+    let mut rig = Rig::new(config(2, 4, &[]));
+    let full = (0..100).find(|_| rig.ctl.set_tempo_map(None).is_err());
+    assert!(full.is_some());
+    rig.silence(64);
+    rig.ctl.set_tempo_map(None).expect("room again");
 }

@@ -16,7 +16,7 @@ public struct RootView: View {
             }
             Group {
                 switch model.lens {
-                case .write: WriteView()
+                case .write: WriteView(model: model)
                 case .track: TrackView(model: model)
                 case .sculpt: SculptView(model: model)
                 case .stage: StageView()
@@ -52,7 +52,21 @@ struct TopBar: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Text("Untitled song").font(.system(size: 13, weight: .semibold)).padding(.trailing, 4)
+            // The only one to give way when the window is narrow.
+            SongButton(model: model).padding(.trailing, 4).layoutPriority(1)
+            left.fixedSize()
+            Spacer(minLength: 0)
+            right.fixedSize()
+        }
+        .lineLimit(1)
+        .padding(.horizontal, 12)
+        .frame(height: 48)
+        .background(Theme.base)
+        .overlay(alignment: .bottom) { Theme.border.frame(height: 1) }
+    }
+
+    private var left: some View {
+        HStack(spacing: 8) {
             HStack(spacing: 2) {
                 ForEach(Lens.allCases) { lens in
                     LensTab(lens: lens, selected: model.lens == lens) { model.go(to: lens) }
@@ -75,9 +89,22 @@ struct TopBar: View {
                 .frame(minWidth: 72, minHeight: 28)
                 .background(Theme.deep, in: RoundedRectangle(cornerRadius: 6))
                 .accessibilityLabel("Bar \(model.position.bar), beat \(model.position.beat)")
+        }
+    }
 
-            Spacer(minLength: 8)
-            if model.simulated { Chip(text: "Simulated interface, no sound", warns: true) }
+    private var right: some View {
+        HStack(spacing: 8) {
+            if model.simulated { Chip(text: "Simulated", warns: true).help("Simulated interface, no sound") }
+            if model.song != nil {
+                Text(saved)
+                    .font(.system(size: 12))
+                    .foregroundStyle(isUnsaved ? Theme.amber : Theme.faint)
+                    .frame(minWidth: 62, alignment: .trailing)
+                Button("Undo") { model.undo() }
+                    .buttonStyle(ShellButtonStyle())
+                    .disabled(model.undoLabel == nil)
+                    .help(model.undoLabel.map { "Undo: \($0) (⌘Z)" } ?? "Nothing to undo")
+            }
             Button("Headphones ▾") { showsHeadphones.toggle() }
                 .buttonStyle(ShellButtonStyle())
                 .popover(isPresented: $showsHeadphones, arrowEdge: .bottom) {
@@ -88,11 +115,18 @@ struct TopBar: View {
                 .help("Find a command (⌘K)")
                 .accessibilityLabel("Commands")
         }
-        .lineLimit(1)
-        .padding(.horizontal, 12)
-        .frame(height: 48)
-        .background(Theme.base)
-        .overlay(alignment: .bottom) { Theme.border.frame(height: 1) }
+    }
+
+    private var isUnsaved: Bool {
+        if case .failed = model.saveState { true } else { false }
+    }
+
+    private var saved: String {
+        switch model.saveState {
+        case .saved: "✓ Saved"
+        case .saving: "Saving…"
+        case .failed: "⚠ Not saved"
+        }
     }
 }
 
@@ -128,7 +162,7 @@ private struct NoticeBar: View {
             Text(notice.detail).foregroundStyle(Theme.secondary)
             Spacer()
             if let offered = notice.fix {
-                Button(offered == .reopen ? "Connect again" : "Set up…") { fix(offered) }
+                Button(label(offered)) { fix(offered) }
                     .buttonStyle(ShellButtonStyle())
             }
         }
@@ -137,5 +171,14 @@ private struct NoticeBar: View {
         .padding(.vertical, 8)
         .background(Theme.amber.opacity(0.1))
         .overlay(alignment: .bottom) { Theme.amber.opacity(0.5).frame(height: 1) }
+    }
+
+    private func label(_ fix: AppModel.Notice.Fix) -> String {
+        switch fix {
+        case .reopen: "Connect again"
+        case .setUp: "Set up…"
+        case .saveAgain: "Try again"
+        case .dismiss: "OK"
+        }
     }
 }

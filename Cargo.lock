@@ -433,9 +433,12 @@ version = "0.1.0"
 dependencies = [
  "cbindgen",
  "rtsan-standalone",
+ "serde",
+ "serde_json",
  "tonewood-dsp",
  "tonewood-kernel",
  "tonewood-macos",
+ "tonewood-project",
 ]
 
 [[package]]

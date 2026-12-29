@@ -52,7 +52,9 @@ fn header_is_generated_from_the_current_sources() {
     assert!(header.contains(&uid), "cbindgen.toml has another UID");
 
     // Every exported function is declared (cbindgen skips what macros make).
-    let source = std::fs::read_to_string(format!("{DIR}/src/lib.rs")).expect("lib.rs");
+    let source = ["lib.rs", "song.rs"]
+        .map(|f| std::fs::read_to_string(format!("{DIR}/src/{f}")).expect("source"))
+        .concat();
     let mut exported = 0;
     for after in source.split("#[no_mangle]").skip(1) {
         let name = after.split("fn ").nth(1).and_then(|s| s.split('(').next());
@@ -63,7 +65,7 @@ fn header_is_generated_from_the_current_sources() {
         );
         exported += 1;
     }
-    assert!(exported >= 30, "found only {exported} functions");
+    assert!(exported >= 42, "found only {exported} functions");
 }
 
 /// `(name, offset, size)` of every field, and the struct's size.
@@ -95,6 +97,9 @@ fn c_sees_the_same_layout() {
             min_buffer_frames, max_buffer_frames, sample_rate_hz, buffer_frames, simulated),
         layout!(TonewoodMidiPort: source_id, port, connected, name),
         layout!(TonewoodAlias: device_uid, name, direction, channel, kind_or_role),
+        layout!(TonewoodSongResult: code, text),
+        layout!(TonewoodSaveStatus: unsaved, state, reserved, text),
+        layout!(TonewoodPlace: bar_part, bar, beat, beats),
     ];
     let mut program = String::from(
         "#include <stddef.h>\n#include <stdio.h>\n#include \"tonewood.h\"\nint main(void) {\n",

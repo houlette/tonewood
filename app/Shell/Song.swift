@@ -14,38 +14,31 @@ public enum Lens: Int, CaseIterable, Identifiable {
     }
 }
 
-/// The Band Parts of a new song.
-public enum BandPart: Int, CaseIterable, Identifiable {
-    case vocals, acoustic, electric, keys, bass, drums
-
-    public var id: Int { rawValue }
-
-    public var name: String {
-        switch self {
-        case .vocals: "Vocals"
-        case .acoustic: "Acoustic Guitars"
-        case .electric: "Electric Guitars"
-        case .keys: "Keys / Organ"
-        case .bass: "Bass"
-        case .drums: "Drums"
-        }
-    }
-
+/// A Band Part of the open song, or of a new one.
+public struct BandPart: Equatable, Identifiable {
+    public var id: UInt64
+    public var name: String
     /// Red, green and blue as 0xRRGGBB.
-    public var color: UInt32 {
-        switch self {
-        case .vocals: 0xE8D45F
-        case .acoustic: 0xE9A3C6
-        case .electric: 0xB3CC52
-        case .keys: 0x55CFD6
-        case .bass: 0x7FA2F2
-        case .drums: 0xB9C1CB
+    public var color: UInt32
+
+    /// A song has at most eight.
+    private static let colors: [UInt32] = [
+        0xE8D45F, 0xE9A3C6, 0xB3CC52, 0x55CFD6, 0x7FA2F2, 0xB9C1CB, 0xC3A6F0, 0x7FD6A4,
+    ]
+
+    static func all(in parts: [Song.Named]) -> [BandPart] {
+        parts.enumerated().map { index, part in
+            BandPart(id: part.id, name: part.name, color: colors[index % colors.count])
         }
     }
+
+    /// What every new song starts with.
+    public static let ofNewSong = all(
+        in: ["Vocals", "Acoustic Guitars", "Electric Guitars", "Keys / Organ", "Bass", "Drums"]
+            .enumerated().map { Song.Named(id: UInt64($0) + 1, name: $1) })
 }
 
-/// A steady tempo in 4/4: what the engine's click plays until songs, with
-/// their tempo maps, can be opened.
+/// A steady tempo in 4/4: what the engine's click plays while no song is open.
 public struct Meter: Equatable {
     public static let beatsPerBar = 4
     public var bpm: Double
@@ -54,9 +47,14 @@ public struct Meter: Equatable {
         self.bpm = bpm
     }
 
-    /// Beats from the start of the song, whole on each click.
-    public func beats(atFrame frame: Double, sampleRate: Double) -> Double {
-        frame * bpm / (60 * sampleRate)
+    public func place(atFrame frame: Double, sampleRate: Double) -> SongPlace {
+        // A click a rounding error away has been reached.
+        let beats = max(0, frame * bpm / (60 * sampleRate)) + 1e-6
+        let whole = Int(beats)
+        let bars = beats / Double(Self.beatsPerBar)
+        return SongPlace(
+            position: SongPosition(bar: whole / Self.beatsPerBar + 1, beat: whole % Self.beatsPerBar + 1),
+            barPart: bars - bars.rounded(.down))
     }
 }
 
@@ -65,12 +63,21 @@ public struct SongPosition: Equatable, CustomStringConvertible {
     public var bar: Int
     public var beat: Int
 
-    public init(beats: Double) {
-        // A click a rounding error away has been reached.
-        let whole = Int((max(0, beats) + 1e-6).rounded(.down))
-        bar = whole / Meter.beatsPerBar + 1
-        beat = whole % Meter.beatsPerBar + 1
+    public init(bar: Int, beat: Int) {
+        self.bar = bar
+        self.beat = beat
     }
 
     public var description: String { "\(bar) · \(beat)" }
+}
+
+/// A position, and how much of its bar has gone by, from 0 up to 1.
+public struct SongPlace: Equatable {
+    public var position: SongPosition
+    public var barPart: Double
+
+    public init(position: SongPosition, barPart: Double) {
+        self.position = position
+        self.barPart = barPart
+    }
 }

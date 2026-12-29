@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # P2.1 verification gates (Rust side): the C bridge the app will use (header, C
 # program against the static library, lifecycle and safety on the simulated
-# device), peak meters, and every earlier gate. There is no Swift app, and
-# nothing here touches a real interface or MIDI device: off macOS the CoreAudio
-# and CoreMIDI code is only type-checked and linted, and the Swift import test
-# does not run.
+# device), peak meters, and every earlier gate. The Swift app has its own tests
+# (swift test). Nothing here touches a real interface or MIDI device: off macOS
+# the CoreAudio and CoreMIDI code is only type-checked and linted, and the Swift
+# import test does not run.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

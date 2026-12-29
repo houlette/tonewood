@@ -24,35 +24,41 @@ public struct Timeline: Equatable {
         self.height = height
     }
 
-    /// The first bar, from 0, of the page `beats` is on.
-    public static func firstBar(atBeats beats: Double) -> Int {
-        let bar = SongPosition(beats: beats).bar - 1
-        return bar / barsPerPage * barsPerPage
+    /// The first bar, from 0, of the page `position` is on.
+    public static func firstBar(at position: SongPosition) -> Int {
+        max(0, position.bar - 1) / barsPerPage * barsPerPage
     }
 
-    public func x(ofBeats beats: Double, firstBar: Int) -> Double {
-        let bars = beats / Double(Meter.beatsPerBar) - Double(firstBar)
+    /// Every bar is as wide as the next, whatever its length.
+    public func x(of place: SongPlace, firstBar: Int) -> Double {
+        let bars = Double(place.position.bar - 1 - firstBar) + place.barPart
         return bars / Double(Self.barsPerPage) * width
     }
 
-    /// Everything to draw with the playhead at `beats`, back to front.
-    public func quads(beats: Double, selected: BandPart) -> [Quad] {
-        let lane = height / Double(BandPart.allCases.count)
+    /// Everything to draw with the playhead at `place`, back to front.
+    /// `beatsInBars` is for the bars of its page.
+    public func quads(
+        place: SongPlace, beatsInBars: [Int], parts: [BandPart], selected: BandPart.ID
+    ) -> [Quad] {
+        let lane = height / Double(max(1, parts.count))
         var quads: [Quad] = []
-        for part in BandPart.allCases {
-            let y = lane * Double(part.rawValue)
-            if part == selected {
+        for (index, part) in parts.enumerated() {
+            let y = lane * Double(index)
+            if part.id == selected {
                 quads.append(Quad(x: 0, y: y, width: width, height: lane, color: rgba(part.color, 0.08)))
             }
             quads.append(Quad(x: 0, y: y + lane - 1, width: width, height: 1, color: rgba(0xFFF4E6, 0.1)))
         }
-        for beat in 0..<Self.barsPerPage * Meter.beatsPerBar {
-            let strength: Float = beat % Meter.beatsPerBar == 0 ? 0.14 : 0.04
-            let x = self.x(ofBeats: Double(beat), firstBar: 0).rounded()
-            quads.append(Quad(x: x, y: 0, width: 1, height: height, color: rgba(0xFFF4E6, strength)))
+        let bar = width / Double(Self.barsPerPage)
+        for (index, beats) in beatsInBars.prefix(Self.barsPerPage).enumerated() {
+            for beat in 0..<max(1, beats) {
+                let strength: Float = beat == 0 ? 0.14 : 0.04
+                let x = (bar * (Double(index) + Double(beat) / Double(max(1, beats)))).rounded()
+                quads.append(Quad(x: x, y: 0, width: 1, height: height, color: rgba(0xFFF4E6, strength)))
+            }
         }
         // Not rounded, so that it moves evenly at a slow tempo.
-        let playhead = x(ofBeats: beats, firstBar: Self.firstBar(atBeats: beats))
+        let playhead = x(of: place, firstBar: Self.firstBar(at: place.position))
         quads.append(Quad(x: max(0, playhead - 1), y: 0, width: 2, height: height, color: rgba(0xFFF4E6, 1)))
         return quads
     }
