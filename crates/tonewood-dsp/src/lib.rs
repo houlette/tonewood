@@ -15,6 +15,7 @@ pub mod sample_rate;
 pub mod section_cue;
 pub mod signal;
 pub mod smoothing;
+pub mod spectrum;
 pub mod tempo_map;
 mod true_peak;
 pub mod verify;
@@ -39,6 +40,9 @@ pub use sample_rate::{InvalidSampleRateError, SampleRate};
 pub use section_cue::{SectionCues, SpokenCues};
 pub use signal::{write_dirac_impulse, FolkChordSynthesizer, SineGenerator};
 pub use smoothing::OnePoleSmoother;
+pub use spectrum::{
+    spectrum_hz, Averaging, Spectrum, SpectrumAnalyzer, SPECTRUM_HZ, SPECTRUM_POINTS,
+};
 pub use tempo_map::{
     Beat, MeterChange, TempoChange, TempoMap, TempoMapError, MAX_BEND, MAX_MAP_TICK,
     TICKS_PER_QUARTER,

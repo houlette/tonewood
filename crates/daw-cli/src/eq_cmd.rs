@@ -10,7 +10,7 @@ use tonewood_dsp::{
 
 /// `KIND:HZ[:GAIN or SLOPE[:Q]]`, then `:mid` or `:side` and
 /// `:THRESHOLD/RATIO/RANGE` in any order.
-fn parse_band(text: &str) -> Result<Band, String> {
+pub(crate) fn parse_band(text: &str) -> Result<Band, String> {
     let bad = |what: &str| format!("band '{text}': {what}");
     let number = |s: &str| {
         s.parse::<f64>()
