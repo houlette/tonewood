@@ -75,6 +75,7 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # drum gate curve, null, timing and automation,
 # transient shaper curves, null, hits and automation,
 # reverb decay, null, silence and automation,
+# delay timing, null, ducking and automation,
 # loudness and true-peak limiter)
 cargo run -p daw-cli -- verify
 
@@ -358,6 +359,23 @@ cargo run -p daw-cli -- reverb --input vocal.wav --output test-renders/vocal-pla
 ```
 
 It is not modeled on particular rooms, plates or springs, and nobody has judged it by ear. A hall set to much less than a second is not accurate, as its echoes are too far apart. The result is always stereo, also from a mono recording. The convolution reverb is still to come. **No song uses it yet**, as with the EQ and the compressor.
+
+### The channel delay (P4.3, headless)
+
+`ChannelDelay` in `tonewood-dsp` gives one part echoes in time with the song, which step back while the part itself plays. The direct sound is never delayed or filtered, and off or at a blend of 0 the audio stays bit for bit as it was.
+
+- **Time:** a half, quarter, eighth or sixteenth note, straight, dotted or triplet, or anything from 1 ms to 2 s.
+- **Tempo changes:** when the tempo drifts, the echoes slide along, which bends their pitch by at most 17 cents. When it jumps, or the note changes, the new time fades in within 30 ms and nothing is bent.
+- **Feedback** sets how loud each echo is compared with the one before, and the two cuts make each one thinner and darker. With **ping-pong**, echoes alternate between left and right.
+- **Ducking:** the echoes are turned down as far as the part is above the threshold, up to a limit, and come back at the release.
+
+```bash
+# Dotted eighths on a vocal at 96 BPM; the file gets longer, for the echoes to end
+cargo run -p daw-cli -- delay --input vocal.wav --output test-renders/vocal-delay.wav \
+  --note 1/8d --bpm 96 --feedback 0.35 --duck 9 --blend 0.25
+```
+
+`--note` takes `1/2`, `1/4`, `1/8` or `1/16`, with `d` for dotted or `t` for triplet; `--time` takes milliseconds instead. The command has one tempo for the whole file and does not read a song's tempo map. Nobody has judged the defaults by ear. **No song uses it yet**, as with the EQ and the compressor.
 
 ### Loudness, true peak and the limiter (P6.2, headless)
 
