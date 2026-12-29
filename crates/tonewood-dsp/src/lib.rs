@@ -9,6 +9,7 @@ pub mod carve;
 pub mod click;
 pub mod compressor;
 pub mod cue;
+pub mod de_esser;
 pub mod delay;
 pub mod drum_gate;
 pub mod eq;
@@ -46,6 +47,7 @@ pub use compressor::{
     COMP_RATIO, COMP_RELEASE_MS, COMP_THRESHOLD_DB,
 };
 pub use cue::tilt_gains;
+pub use de_esser::{DeEsser, DeEssing, DE_ESS_HZ, DE_ESS_MOST_DB, DE_ESS_THRESHOLD_DB};
 pub use delay::DelayLine;
 pub use drum_gate::{
     DrumGate, Gating, GATE_ATTACK_MS, GATE_HOLD_MS, GATE_HYSTERESIS_DB, GATE_KEY_HIGH_CUT_HZ,

@@ -157,6 +157,9 @@ impl SimDevice {
             stop: AtomicBool::new(false),
             faults: controller.faults(),
         });
+        // macOS allocates a mutex when it is first locked, which must not fall to
+        // the audio thread.
+        drop(audio.io.lock());
         let thread = if options.manual {
             None
         } else {

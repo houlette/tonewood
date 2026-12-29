@@ -3,6 +3,9 @@ import Tonewood
 /// Where the transport was at a moment, to work out where it is at another.
 public struct Transport: Equatable {
     public var playing = false
+    /// Told to play, but the song's recordings are still being read: it stands
+    /// still until they are ready.
+    public var waiting = false
     public var frame: UInt64 = 0
     /// When `frame` was, on `Engine.hostTime`'s clock.
     public var hostTime: UInt64 = 0
@@ -19,7 +22,7 @@ public struct Transport: Equatable {
     /// last block, so that a device that stops does not leave the playhead
     /// running.
     public func frame(at time: UInt64) -> Double {
-        guard playing else { return Double(frame) }
+        guard playing, !waiting else { return Double(frame) }
         let since = time >= hostTime ? Double(time - hostTime) : -Double(hostTime - time)
         return max(0, Double(frame) + min(since / 1e9, 0.5) * sampleRate)
     }
@@ -28,6 +31,16 @@ public struct Transport: Equatable {
 /// Why the audio device stopped by itself.
 public enum Fault: Equatable {
     case unplugged, slept, changed, stopped
+}
+
+/// What became of the recordings of the song given to the engine.
+public struct SongReport: Equatable {
+    /// OK if it plays, apart from `silent` recordings, `missing` of which are
+    /// not in the song's folder.
+    public var code: Int32
+    public var silent: Int
+    public var missing: Int
+    public var text: String
 }
 
 /// The part of the engine's status the app uses.
@@ -58,6 +71,7 @@ public struct EngineStatus: Equatable {
             frame: raw.transport_frame,
             hostTime: raw.transport_host_ns,
             sampleRate: raw.sample_rate_hz == 0 ? 48_000 : Double(raw.sample_rate_hz))
+        transport.waiting = raw.waiting != 0
         speakersMuted = raw.fully_muted != 0
         simulated = raw.simulated != 0
         needsReopen = raw.aliases_pending != 0
@@ -121,14 +135,21 @@ public struct AudioDevice: Equatable, Identifiable {
     /// The engine needs inputs and outputs in one device.
     public var isUsable: Bool { inputs > 0 && outputs > 0 && rates != 0 }
 
-    /// The rate it runs at now if the engine can use it, else 48 kHz or the
-    /// closest there is.
-    var preferredRate: UInt32 {
+    /// Best first.
+    private var supportedRates: [UInt32] {
         let known: [(UInt32, Int32)] = [
             (48_000, TONEWOOD_RATE_48000), (44_100, TONEWOOD_RATE_44100),
             (96_000, TONEWOOD_RATE_96000), (88_200, TONEWOOD_RATE_88200),
         ]
-        let supported = known.filter { rates & UInt32($0.1) != 0 }.map(\.0)
+        return known.filter { rates & UInt32($0.1) != 0 }.map(\.0)
+    }
+
+    func supports(rate: UInt32) -> Bool { supportedRates.contains(rate) }
+
+    /// The rate it runs at now if the engine can use it, else 48 kHz or the
+    /// closest there is.
+    var preferredRate: UInt32 {
+        let supported = supportedRates
         return supported.contains(rate) ? rate : supported.first ?? 48_000
     }
 

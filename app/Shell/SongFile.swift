@@ -27,6 +27,13 @@ public struct Song: Decodable, Equatable {
 
     public struct Clip: Decodable, Equatable {
         public var part: UInt64
+        public var take: UInt64
+    }
+
+    /// A recording.
+    public struct Take: Decodable, Equatable {
+        public var id: UInt64
+        public var sampleRate: UInt32
     }
 
     /// Words and chords.
@@ -41,6 +48,7 @@ public struct Song: Decodable, Equatable {
     public var parts: [Named]
     public var sections: [Named]
     public var clips: [Clip]
+    public var takes: [Take]
     public var lines: [Line]
 
     /// Quarter notes a minute, without needless decimals.
@@ -49,6 +57,13 @@ public struct Song: Decodable, Equatable {
         let rest = String(tempoMilliBpm % 1000 + 1000).dropFirst()
         let decimals = String(rest.reversed().drop { $0 == "0" }.reversed())
         return decimals.isEmpty ? "\(whole)" : "\(whole).\(decimals)"
+    }
+
+    /// The sample rates of the recordings in use. The engine plays only a song
+    /// that has one, at that rate.
+    var sampleRates: Set<UInt32> {
+        let used = Set(clips.map(\.take))
+        return Set(takes.filter { used.contains($0.id) }.map(\.sampleRate))
     }
 
     public var summary: String { "\(key.tonic) \(key.mode) · \(tempo) BPM · \(timeSignature)" }
