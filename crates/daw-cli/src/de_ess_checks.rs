@@ -106,7 +106,7 @@ fn check_level(_: &Path) -> Outcome {
     let hiss = tones(-100.0, -70.0, 48_000, rate);
     ensure(through(&mut de, &hiss) == hiss, "it turned down hiss")?;
     Ok(format!(
-        "{:.1} dB for the same sound at three levels 30 dB apart; hiss at -70 dBFS untouched",
+        "{:.1} dB for the same sound at three levels spread over 30 dB; hiss at -70 dBFS untouched",
         downs[0]
     ))
 }
