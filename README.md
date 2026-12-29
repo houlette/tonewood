@@ -67,7 +67,8 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # song playback null, clip placement, crossfade power, locate,
 # click-free play/stop/locate, 1000 clips,
 # EQ curves, null, dynamics and automation, spectrum levels and masking,
-# compressor curves, null, release and automation, loudness and true-peak limiter)
+# compressor curves, null, release and automation, cabinet null, timing,
+# sample rates, files and automation, loudness and true-peak limiter)
 cargo run -p daw-cli -- verify
 
 # Render a saved song as it plays
@@ -188,6 +189,22 @@ cargo run -p daw-cli -- compress --input vocal.wav --output test-renders/vocal-o
 ```
 
 The characters are about movement only: the harmonics that such hardware adds are left to the saturation effect still to come. They are not modeled on particular units, and nobody has judged them by ear. **No song uses it yet**, as with the EQ.
+
+### Speaker cabinets (P4.3, headless)
+
+`Cabinet` in `tonewood-dsp` plays a guitar or bass amp through a speaker cabinet, from a `.wav` impulse response of one. It adds no latency; silence at the start of a file does, and the command shows where the response is loudest.
+
+- **Files:** 16, 24 or 32-bit, mono or stereo, at 44.1, 48, 88.2 or 96 kHz. They are converted to the song's sample rate, which keeps their sound within 0.01 dB up to 18 kHz. Anything after 200 ms fades out.
+- **Level:** recordings of cabinets differ a lot in loudness, so all are brought to the same average level between 80 Hz and 5 kHz.
+- **Changing cabinets** crossfades for 20 ms. A `CabinetIr` is prepared away from the audio thread, and the old one is handed back to be freed there.
+
+```bash
+# A recorded amp without its speaker, through a cabinet, as loud as before
+cargo run -p daw-cli -- cabinet --input amp.wav --ir cab.wav \
+  --output test-renders/amp-cab.wav --match
+```
+
+No cabinets are included, and it has only been tested with made-up responses, not recorded ones. The amp itself is still to come. **No song uses it yet**, as with the EQ and the compressor.
 
 ### Loudness, true peak and the limiter (P6.2, headless)
 
