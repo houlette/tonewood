@@ -12,6 +12,8 @@ mod playback_checks;
 mod project_checks;
 mod project_cmd;
 mod project_render;
+mod spectrum_checks;
+mod spectrum_cmd;
 mod stream_checks;
 mod tempo_checks;
 
@@ -371,6 +373,7 @@ fn run_verify(json: bool) -> bool {
     // 30-35. P4.1 playing a song: null, placement, crossfade, block size and
     // workers, locate, a thousand clips
     // 36-39. P4.3 EQ: sweep, null, dynamics curve, automation
+    // 40-43. P4.3 spectrum: level, EQ traces, masking, live tap
     // Last: P6.2 loudness and true-peak calibration, true-peak limiter
     for c in graph_checks::run_graph_checks()
         .into_iter()
@@ -380,6 +383,7 @@ fn run_verify(json: bool) -> bool {
         .chain(tempo_checks::run_tempo_checks())
         .chain(playback_checks::run_playback_checks())
         .chain(eq_checks::run_eq_checks())
+        .chain(spectrum_checks::run_spectrum_checks())
         .chain(loudness_checks::run_loudness_checks())
     {
         results.push(GateResult {
@@ -559,6 +563,8 @@ fn print_usage() {
                             notch:<HZ>[:<Q>]  lowcut|highcut:<HZ>[:<SLOPE 12-96>[:<Q>]]\n\
                             each with [:mid|:side], and with a gain also\n\
                             [:<THRESHOLD>/<RATIO>/<RANGE dB>] to make it dynamic\n\
+           daw-cli spectrum --input <PATH> [--band <BAND> ...] [--against <PATH> ...]\n\
+                      [--csv <PATH>]\n\
            daw-cli project new <NAME.songproj> [--title <TITLE>]\n\
            daw-cli project info|check <NAME.songproj>\n\
            daw-cli project click <NAME.songproj> --out <PATH> [--sample-rate 48000] [--cues]\n\
@@ -964,6 +970,13 @@ fn main() -> ExitCode {
             }
         },
         "eq" => match eq_cmd::run_eq_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        "spectrum" => match spectrum_cmd::run_spectrum_cmd(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");

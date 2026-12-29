@@ -66,7 +66,7 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # tempo map round trip, curves, odd bars, block size, cues off the mains,
 # song playback null, clip placement, crossfade power, locate,
 # click-free play/stop/locate, 1000 clips,
-# EQ curves, null, dynamics and automation, loudness and true-peak limiter)
+# EQ curves, null, dynamics and automation, spectrum levels and masking, loudness and true-peak limiter)
 cargo run -p daw-cli -- verify
 
 # Render a saved song as it plays
@@ -155,7 +155,19 @@ cargo run -p daw-cli -- eq --input take.wav --output test-renders/take-eq.wav \
   --band lowcut:80:24 --band bell:250:-3:1.2 --band bell:3000:0:2:-30/4/-6
 ```
 
-**No song uses it yet**: it is not in the song file, playback or a UI. The spectrum analyzer, the masking overlay and the other effects of `[P4.3]` are still to come, and nobody has judged it by ear.
+**No song uses it yet**: it is not in the song file, playback or a UI. The other effects of `[P4.3]` are still to come, and nobody has judged it by ear.
+
+### The spectrum analyzer (P4.3, headless)
+
+`SpectrumAnalyzer` in `tonewood-dsp` gives the level at 241 points from 20 Hz to 20 kHz, each a sixth of an octave wide, about 45 times a second. One before and one after the EQ make its two traces. `Spectrum::hidden_by` estimates where other parts cover a part up, and by how many dB, from a simple model of hearing. For live audio, `spectrum_tap` in `tonewood-kernel` only copies samples on the audio thread; the FFT runs on the thread that draws.
+
+```bash
+# The average spectrum before and after an EQ, and where two other parts hide it
+cargo run -p daw-cli -- spectrum --input guitar.wav --band bell:250:-3:1.2 \
+  --against vocal.wav --against organ.wav --csv test-renders/guitar.csv
+```
+
+Below about 200 Hz it separates sounds no better than 23 Hz apart, and noise there reads too high, by 7 dB at 40 Hz; tones do not. **Nothing draws it yet**, and the masking estimate has not been compared with what people hear.
 
 ### Loudness, true peak and the limiter (P6.2, headless)
 
