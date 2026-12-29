@@ -11,6 +11,7 @@ pub mod compressor;
 pub mod cue;
 pub mod de_esser;
 pub mod delay;
+pub mod drum_gate;
 pub mod eq;
 pub mod limiter;
 pub mod loudness;
@@ -48,6 +49,10 @@ pub use compressor::{
 pub use cue::tilt_gains;
 pub use de_esser::{DeEsser, DeEssing, DE_ESS_HZ, DE_ESS_MOST_DB, DE_ESS_THRESHOLD_DB};
 pub use delay::DelayLine;
+pub use drum_gate::{
+    DrumGate, Gating, GATE_ATTACK_MS, GATE_HOLD_MS, GATE_HYSTERESIS_DB, GATE_KEY_HIGH_CUT_HZ,
+    GATE_KEY_LOW_CUT_HZ, GATE_MOST_DB, GATE_RATIO, GATE_RELEASE_MS, GATE_THRESHOLD_DB,
+};
 pub use eq::{
     Band, BandKind, Dynamics, Note, ParametricEq, Placement, EQ_GAIN_DB, EQ_HZ, EQ_Q, MAX_EQ_BANDS,
 };
