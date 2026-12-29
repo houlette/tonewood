@@ -2,7 +2,7 @@
 
 **A musician-first native macOS Digital Audio Workstation (DAW)** for solo folk-rock and Americana production—built to capture multi-part vocal harmonies, layered acoustic and electric guitars, live V-Drums, piano, Wurlitzer, and Hammond B3 organ without spreadsheet track sprawl or 1970s patchbay routing.
 
-> **Status:** Phase 1 in progress — P1.1 (Rust workspace, lock-free queues, RTSan gate, headless `daw-cli`) and P1.2 (dynamic RCU-swapped audio DAG, automatic PDC, parallel scheduler) merged; P1.3 (direct-from-disk SSD streaming, BWF capture, sample-accurate click & Tap Tempo) merged; P1.4 (monitoring, CoreAudio and CoreMIDI) implemented, hardware testing pending for `#4`. P2.1 (`#5`) has its Rust half, the C bridge for the app; **there is no Swift app or UI yet**.
+> **Status:** Phase 1 in progress — P1.1 (Rust workspace, lock-free queues, RTSan gate, headless `daw-cli`) and P1.2 (dynamic RCU-swapped audio DAG, automatic PDC, parallel scheduler) merged; P1.3 (direct-from-disk SSD streaming, BWF capture, sample-accurate click & Tap Tempo) merged; P1.4 (monitoring, CoreAudio and CoreMIDI) implemented, hardware testing pending for `#4`. P2.1 (`#5`) has the C bridge and a first version of the macOS app, which **cannot open songs or record yet**.
 
 ---
 
@@ -122,9 +122,31 @@ The CoreAudio and CoreMIDI bindings are type-checked for Apple Silicon but **hav
 - **I/O aliases** (`aliases.rs`): versioned text file, replaced atomically. The MOTU UltraLite-mk3 Hybrid name template assumes a channel order that is **unverified on hardware**, so all its kinds and roles are Unknown until confirmed.
 - **MIDI** (`midi`): MIDI 1.0 byte-stream and UMP channel voice parsing, one lock-free ring per port, time-ordered merge with sample offsets; a port that overflows is reset (sustain off, all notes off).
 
+### The macOS app (P2.1, first version)
+
+On a Mac with Xcode 16 or later and Rust:
+
+```bash
+./scripts/build-app.sh && open target/Tonewood.app
+# To look around without an audio interface:
+open target/Tonewood.app --args --simulated
+```
+
+**What works:** the four lenses (`Cmd+1` to `Cmd+4`), the `Cmd+K` command palette, choosing the audio interface and saying what is plugged into it, hearing an input in the headphones with balance and reverb, live input level in Track, and Play, which moves the playhead over an empty Metal timeline and plays the click in the headphones at 120 BPM.
+
+**What does not:** opening, saving or playing songs, and recording. Those places say so. The layout follows the UI prototype.
+
+The app has no logic for audio: `app/Shell` asks the Rust engine through the bridge below and holds what the windows show, `app/UI` draws it, `app/App` starts it. `app/Shell` has no UI in it and is also tested on Linux:
+
+```bash
+./scripts/build-engine.sh && swift test    # drives the real engine on its simulated device
+```
+
+On a Mac, `TONEWOOD_PICTURES=<folder> swift test` also saves a picture of every view; CI keeps them as `app-pictures`.
+
 ### App bridge (P2.1, Rust side)
 
-`tonewood-ffi` is the C ABI the SwiftUI/AppKit/Metal app will use; [`include/tonewood.h`](crates/tonewood-ffi/include/tonewood.h) and `module.modulemap` let Swift `import Tonewood`. **No Swift app exists yet, and CoreAudio through the bridge has not been run on an audio interface.** On macOS, CI links and runs a small C and a small Swift program against it, on the simulated device.
+`tonewood-ffi` is the C ABI the SwiftUI/AppKit/Metal app will use; [`include/tonewood.h`](crates/tonewood-ffi/include/tonewood.h) and `module.modulemap` let Swift `import Tonewood`. **CoreAudio through the bridge has not been run on an audio interface.** On macOS, CI links and runs a small C and a small Swift program against it, on the simulated device.
 
 - **One control thread** owns the device, session and MIDI. The app queues commands (each returns a request id, answered by exactly one result event), polls events, and copies a tear-free status struct every frame: state, latch, playhead with its host time, peak meters. No call waits for the control thread except destroy. The app never processes audio.
 - **Safety** stays with the session: the bridge only retries a punch-in while the speakers are muting. A new input kind or output role on an open device applies at the next open; until then the status says so, software monitoring is switched off (a take in progress carries on), and arm, punch-in and turning monitoring on are refused. Saving labels never replaces a file that was not loaded first.

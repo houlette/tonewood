@@ -1,0 +1,188 @@
+import Foundation
+import Tonewood
+
+/// The Rust audio engine. It has its own control and audio threads; the calls
+/// here only queue requests and copy out what it published. Use it from one
+/// thread.
+public final class Engine {
+    /// The simulated device's identifier.
+    public static let simulatedUID = TONEWOOD_SIMULATED_UID
+
+    /// What became of a request.
+    public struct Outcome: Equatable {
+        public var code: Int32
+        public var text: String
+        public var isOK: Bool { code == TONEWOOD_CODE_OK }
+    }
+
+    public typealias Completion = (Outcome) -> Void
+
+    private let bridge: OpaquePointer
+    private var waiting: [UInt64: Completion] = [:]
+
+    /// Fails if the engine cannot start, or was built from other sources than
+    /// its header.
+    public init?(simulated: Bool = false, loopback: Bool = false) {
+        guard tonewood_abi_version() == UInt32(TONEWOOD_ABI_VERSION) else { return nil }
+        var flags: UInt32 = 0
+        if simulated { flags |= UInt32(TONEWOOD_CREATE_SIMULATED) }
+        if loopback { flags |= UInt32(TONEWOOD_CREATE_SIMULATED_LOOPBACK) }
+        guard let bridge = tonewood_bridge_create(flags) else { return nil }
+        self.bridge = bridge
+    }
+
+    /// Stops audio. Waits for a device that is still opening.
+    deinit {
+        tonewood_bridge_destroy(bridge)
+    }
+
+    /// The clock of `Transport.hostTime`.
+    public static var hostTime: UInt64 { tonewood_host_time_ns() }
+
+    // MARK: Reading
+
+    /// Nil if nothing consistent could be read this time. Levels are the peaks
+    /// since the last call, so only one place may call this.
+    public func status() -> EngineStatus? {
+        var raw = TonewoodStatus()
+        guard tonewood_status(bridge, &raw) == TONEWOOD_OK else { return nil }
+        return EngineStatus(raw)
+    }
+
+    /// Answers finished requests and returns whether the device or label lists
+    /// may have changed.
+    public func poll() -> Bool {
+        var event = TonewoodEvent()
+        var listsChanged = false
+        while tonewood_poll_event(bridge, &event) == 1 {
+            switch event.kind {
+            case UInt32(TONEWOOD_EVENT_RESULT):
+                let outcome = Outcome(code: event.code, text: string(event.text))
+                waiting.removeValue(forKey: event.request_id)?(outcome)
+            case UInt32(TONEWOOD_EVENT_DEVICES_CHANGED):
+                listsChanged = true
+            default:
+                break
+            }
+        }
+        return listsChanged
+    }
+
+    public func devices() -> [AudioDevice] {
+        list { bridge, generation, index, out in
+            tonewood_device_at(bridge, generation, index, out)
+        } count: {
+            $0.device_count
+        } empty: {
+            TonewoodDevice()
+        }.map(AudioDevice.init)
+    }
+
+    /// The labels of every device.
+    public func labels() -> [ChannelLabel] {
+        list { bridge, generation, index, out in
+            tonewood_alias_at(bridge, generation, index, out)
+        } count: {
+            $0.alias_count
+        } empty: {
+            TonewoodAlias()
+        }.compactMap(ChannelLabel.init)
+    }
+
+    /// Reads a whole list at one generation, trying again if it changes
+    /// meanwhile.
+    private func list<Item>(
+        at read: (OpaquePointer, UInt64, UInt32, UnsafeMutablePointer<Item>) -> Int32,
+        count: (TonewoodSnapshot) -> UInt32,
+        empty: () -> Item
+    ) -> [Item] {
+        for _ in 0..<10 {
+            var snapshot = TonewoodSnapshot()
+            guard tonewood_snapshot(bridge, &snapshot) == TONEWOOD_OK else { continue }
+            let total = count(snapshot)
+            var items: [Item] = []
+            for index in 0..<total {
+                var item = empty()
+                guard read(bridge, snapshot.generation, index, &item) == TONEWOOD_OK else { break }
+                items.append(item)
+            }
+            if items.count == Int(total) { return items }
+        }
+        return []
+    }
+
+    // MARK: Requests
+
+    /// Calls `done` from `poll` once the engine has answered `request`, or at
+    /// once if it was not accepted.
+    private func expect(_ request: UInt64, _ done: Completion?) {
+        guard request != 0 else {
+            done?(Outcome(code: TONEWOOD_CODE_BUSY, text: "The audio engine is busy"))
+            return
+        }
+        waiting[request] = done
+    }
+
+    public func open(_ device: AudioDevice, done: Completion? = nil) {
+        expect(
+            tonewood_open_device(
+                bridge, device.uid, device.preferredRate, device.preferredBuffer, nil, 0),
+            done)
+    }
+
+    public func close(done: Completion? = nil) { expect(tonewood_close_device(bridge), done) }
+    public func play(done: Completion? = nil) { expect(tonewood_play(bridge), done) }
+    public func stop(done: Completion? = nil) { expect(tonewood_stop(bridge), done) }
+
+    public func locate(_ frame: UInt64, done: Completion? = nil) {
+        expect(tonewood_locate(bridge, frame), done)
+    }
+
+    public func setTempo(_ bpm: Double, done: Completion? = nil) {
+        expect(tonewood_set_bpm(bridge, bpm), done)
+    }
+
+    /// -1 is all "me", 1 all "band".
+    public func setTilt(_ tilt: Float, done: Completion? = nil) {
+        expect(tonewood_set_tilt(bridge, tilt), done)
+    }
+
+    public func setReverb(_ level: Float, done: Completion? = nil) {
+        expect(tonewood_set_reverb_level(bridge, level), done)
+    }
+
+    public func setHeard(_ heard: Bool, input: Int, done: Completion? = nil) {
+        expect(tonewood_set_monitored(bridge, UInt32(input), heard ? 1 : 0), done)
+    }
+
+    public func refreshDevices(done: Completion? = nil) {
+        expect(tonewood_refresh_devices(bridge), done)
+    }
+
+    public func setLabel(_ label: ChannelLabel, done: Completion? = nil) {
+        let channel = UInt32(label.channel)
+        switch label.use {
+        case .input(let kind):
+            expect(
+                tonewood_set_input_alias(
+                    bridge, label.deviceUID, channel, label.name, kind.rawValue), done)
+        case .output(let role):
+            expect(
+                tonewood_set_output_alias(
+                    bridge, label.deviceUID, channel, label.name, role.rawValue), done)
+        }
+    }
+
+    public func loadLabels(from file: URL, done: Completion? = nil) {
+        expect(tonewood_load_aliases(bridge, file.path), done)
+    }
+
+    public func saveLabels(to file: URL, done: Completion? = nil) {
+        expect(tonewood_save_aliases(bridge, file.path), done)
+    }
+}
+
+/// The text in a fixed-size, NUL-terminated C array.
+func string<Characters>(_ characters: Characters) -> String {
+    withUnsafeBytes(of: characters) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+}
