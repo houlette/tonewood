@@ -3,6 +3,7 @@
 //! verification utilities for Tonewood.
 
 pub mod buffer;
+pub mod cabinet;
 pub mod channel_reverb;
 pub mod click;
 pub mod compressor;
@@ -12,6 +13,7 @@ pub mod eq;
 pub mod limiter;
 pub mod loudness;
 pub mod map_click;
+mod resample;
 pub mod reverb;
 pub mod sample_rate;
 pub mod section_cue;
@@ -25,6 +27,9 @@ pub mod wav;
 pub mod wav_stream;
 
 pub use buffer::{MasterBusAccumulator64, PlanarAudioBuffer};
+pub use cabinet::{
+    Cabinet, CabinetError, CabinetIr, CabinetSettings, CAB_BLEND, CAB_OUTPUT_DB, MAX_CAB_IR_SECS,
+};
 pub use channel_reverb::{
     ChannelReverb, ReverbKind, ReverbSettings, REVERB_BLEND, REVERB_DAMPING_HZ, REVERB_DECAY_SECS,
     REVERB_LOW_CUT_HZ, REVERB_PREDELAY_MS,

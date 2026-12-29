@@ -10,7 +10,10 @@
 //!
 //! * **Headphone outputs:** `me_gain * (dry Me + reverb) + band_gain *
 //!   (playback + click)`, where "Me" is the sum of the monitored inputs and the
-//!   gains come from the "More Me <-> More Band" tilt.
+//!   gains come from the "More Me <-> More Band" tilt. A stereo-linked
+//!   zero-latency peak limiter holds this mix at or below
+//!   [`HEADPHONE_CEILING`] (-1 dBFS sample peak); below it, the mix is
+//!   untouched.
 //! * **Every other output** (Mains, Other, Unknown): playback + click (per
 //!   [`ClickRouting`]) + monitored Instrument/Line/Digital inputs (software mode), then the
 //!   safety latch. Mic and Unknown inputs are never routed here, armed or not.
@@ -39,6 +42,12 @@
 //! is set so the UI can warn. The engine knows only the mode it is given; it
 //! does not read the interface's CueMix settings.
 //!
+//! # Test signal
+//!
+//! [`MonitorEngine::process_with_probe`] replaces the mix of chosen outputs
+//! with a test signal (channel identification, latency ping). It is clamped to
+//! [`MAX_PROBE_LEVEL`] and non-headphone outputs still pass the latch.
+//!
 //! # Threads
 //!
 //! [`MonitorController`] publishes the whole configuration and arm state as one
@@ -47,9 +56,10 @@
 //! [`MonitorError::Busy`] and nothing changes.
 
 mod latch;
+mod limiter;
 
 use std::fmt;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use rtsan_standalone::nonblocking;
@@ -59,12 +69,17 @@ use crate::aliases::IoAliases;
 use crate::params::AtomicF32;
 use crate::rcu::{swap_channel, SwapPublisher, SwapReceiver, DEFAULT_SWAP_CAPACITY};
 use latch::Latch;
+use limiter::Limiter;
+pub use limiter::HEADPHONE_CEILING;
 
 /// Most input or output channels a monitor engine handles.
 pub const MAX_MONITOR_CHANNELS: usize = 64;
 
 /// Time constant of every monitor gain change.
 const SMOOTHING_MS: f32 = 5.0;
+
+/// Hard ceiling of the test signal (-20 dBFS).
+pub const MAX_PROBE_LEVEL: f32 = 0.1;
 
 /// What is plugged into an input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -269,6 +284,8 @@ struct OutputFeed {
 
 /// Settings plus everything derived from them off the audio thread.
 struct Snapshot {
+    /// Counts successful [`MonitorController::configure`] calls.
+    revision: u64,
     settings: MonitorSettings,
     outputs: Vec<OutputFeed>,
     configured: bool,
@@ -311,6 +328,7 @@ impl Snapshot {
                 .iter()
                 .any(|i| i.armed && i.kind.can_feed_back());
         Self {
+            revision: 0,
             settings,
             outputs,
             configured,
@@ -324,6 +342,8 @@ struct Shared {
     tilt: AtomicF32,
     reverb_level: AtomicF32,
     status: AtomicU32,
+    /// Revision of the configuration the last block used.
+    applied_revision: AtomicU64,
 }
 
 /// Construction parameters for [`build_monitor`].
@@ -364,6 +384,15 @@ struct InputSmoothers {
     speakers: OnePoleSmoother,
 }
 
+/// A test signal for some outputs.
+#[derive(Debug, Clone, Copy)]
+pub struct MonitorProbe<'a> {
+    /// Bit `n` selects output channel `n`.
+    pub outputs: u64,
+    /// Mono, one sample per frame; missing samples are silent.
+    pub signal: &'a [f32],
+}
+
 /// Scratch for one chunk.
 struct Mixes {
     cue: [Box<[f32]>; 2],
@@ -386,6 +415,7 @@ pub struct MonitorEngine {
     click_cue: OnePoleSmoother,
     click_speakers: OnePoleSmoother,
     reverb: ComfortReverb,
+    limiter: Limiter,
     mixes: Mixes,
     /// A configuration has been applied.
     primed: bool,
@@ -399,6 +429,7 @@ pub struct MonitorController {
     num_outputs: usize,
     /// Last settings successfully published.
     settings: Option<MonitorSettings>,
+    revision: u64,
 }
 
 /// Allocates a monitor engine, engaged and silent until configured. Channel
@@ -415,6 +446,7 @@ pub fn build_monitor(config: MonitorConfig) -> (MonitorEngine, MonitorController
         tilt: AtomicF32::new(0.0),
         reverb_level: AtomicF32::new(0.0),
         status: AtomicU32::new(START_STATUS.pack()),
+        applied_revision: AtomicU64::new(0),
     });
     let engine = MonitorEngine {
         max_frames,
@@ -437,6 +469,7 @@ pub fn build_monitor(config: MonitorConfig) -> (MonitorEngine, MonitorController
         click_cue: smoother(0.0),
         click_speakers: smoother(0.0),
         reverb: ComfortReverb::new(rate),
+        limiter: Limiter::new(rate),
         mixes: Mixes {
             cue: [buffer(), buffer()],
             speakers: [buffer(), buffer()],
@@ -450,6 +483,7 @@ pub fn build_monitor(config: MonitorConfig) -> (MonitorEngine, MonitorController
         num_inputs,
         num_outputs,
         settings: None,
+        revision: 0,
     };
     (engine, controller)
 }
@@ -466,9 +500,12 @@ impl MonitorController {
         if gains.iter().any(|g| !g.is_finite() || *g < 0.0) {
             return Err(MonitorError::InvalidClickGain);
         }
+        let mut snapshot = Snapshot::build(settings.clone(), true);
+        snapshot.revision = self.revision + 1;
         self.publisher
-            .publish(Snapshot::build(settings.clone(), true))
+            .publish(snapshot)
             .map_err(|_| MonitorError::Busy)?;
+        self.revision += 1;
         self.settings = Some(settings);
         Ok(())
     }
@@ -531,6 +568,17 @@ impl MonitorController {
         }
     }
 
+    /// Number of the configuration last accepted by [`Self::configure`].
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Number of the configuration the engine has applied. A [`Self::status`]
+    /// read afterwards is at least as new.
+    pub fn applied_revision(&self) -> u64 {
+        self.shared.applied_revision.load(Ordering::Acquire)
+    }
+
     pub fn status(&self) -> MonitorStatus {
         MonitorStatus::unpack(self.shared.status.load(Ordering::Acquire))
     }
@@ -588,6 +636,19 @@ impl MonitorEngine {
         outputs: &mut [&mut [f32]],
         frames: usize,
     ) {
+        self.process_with_probe(block, None, outputs, frames);
+    }
+
+    /// [`Self::process_block`] with a test signal replacing the mix of the
+    /// outputs it selects. See the module documentation.
+    #[nonblocking]
+    pub fn process_with_probe(
+        &mut self,
+        block: MonitorBlock<'_>,
+        probe: Option<MonitorProbe<'_>>,
+        outputs: &mut [&mut [f32]],
+        frames: usize,
+    ) {
         if self.updates.take_latest(&mut self.snapshot) > 0 {
             self.apply_snapshot();
         }
@@ -596,6 +657,9 @@ impl MonitorEngine {
             let n = (frames - start).min(self.max_frames);
             self.mix(&block, start, n);
             self.write(outputs, start, n);
+            if let Some(probe) = probe {
+                self.write_probe(probe, outputs, start, n);
+            }
             start += n;
         }
         for out in outputs.iter_mut() {
@@ -604,6 +668,54 @@ impl MonitorEngine {
             }
         }
         self.publish_status();
+    }
+
+    /// Overwrites the selected outputs of one chunk with the test signal.
+    #[nonblocking]
+    fn write_probe(
+        &mut self,
+        probe: MonitorProbe<'_>,
+        outputs: &mut [&mut [f32]],
+        start: usize,
+        n: usize,
+    ) {
+        if !self.snapshot.configured {
+            return;
+        }
+        for (ch, out) in outputs.iter_mut().enumerate().take(MAX_MONITOR_CHANNELS) {
+            let Some(feed) = self.snapshot.outputs.get(ch) else {
+                continue;
+            };
+            if probe.outputs & (1 << ch) == 0 {
+                continue;
+            }
+            let end = out.len().min(start + n);
+            let Some(dst) = out.get_mut(start..end) else {
+                continue;
+            };
+            for (i, d) in dst.iter_mut().enumerate() {
+                let x = finite(probe.signal.get(start + i).copied().unwrap_or(0.0))
+                    .clamp(-MAX_PROBE_LEVEL, MAX_PROBE_LEVEL);
+                let g = if feed.headphones {
+                    1.0
+                } else {
+                    self.mixes.latch.get(i).copied().unwrap_or(0.0)
+                };
+                *d = if g == 0.0 { 0.0 } else { x * g };
+            }
+        }
+    }
+
+    /// Revision of the configuration the last block used.
+    #[nonblocking]
+    pub(crate) fn applied_now(&self) -> u64 {
+        self.snapshot.revision
+    }
+
+    /// Whether non-headphone outputs were at zero at the end of the last block.
+    #[nonblocking]
+    pub(crate) fn muted_now(&self) -> bool {
+        self.latch.fully_muted()
     }
 
     /// Reacts to a new snapshot before any of it is heard.
@@ -670,6 +782,7 @@ impl MonitorEngine {
             let live = (live * f64::from(dry)) as f32;
 
             let wet = [wet_l, wet_r];
+            let mut cue = [0.0_f32; 2];
             for side in 0..2 {
                 let band = sample(playback[side], f);
                 let mut own = dry_me;
@@ -677,11 +790,15 @@ impl MonitorEngine {
                 if level != 0.0 {
                     own += wet[side] * level;
                 }
-                if let Some(s) = self.mixes.cue[side].get_mut(i) {
-                    *s = finite(me_gain * own + band_gain * (band + click_cue));
-                }
+                cue[side] = me_gain * own + band_gain * (band + click_cue);
                 if let Some(s) = self.mixes.speakers[side].get_mut(i) {
                     *s = finite(band + click_speakers + live);
+                }
+            }
+            let (left, right) = self.limiter.next(cue[0], cue[1]);
+            for (mix, x) in self.mixes.cue.iter_mut().zip([left, right]) {
+                if let Some(s) = mix.get_mut(i) {
+                    *s = x;
                 }
             }
             let gain = self.latch.next_gain(engaged);
@@ -733,5 +850,8 @@ impl MonitorEngine {
             hardware_direct_mic_risk: self.snapshot.hardware_direct_mic_risk,
         };
         self.shared.status.store(status.pack(), Ordering::Release);
+        self.shared
+            .applied_revision
+            .store(self.snapshot.revision, Ordering::Release);
     }
 }

@@ -1,0 +1,1088 @@
+//! A live hardware session, independent of any operating system API: one audio
+//! callback object and the controller that drives it.
+//!
+//! # Signal flow of one block
+//!
+//! raw inputs -> [`crate::CaptureTap`] (before any monitoring);
+//! [`crate::StreamVoice`]s -> [`crate::GraphEngine`] -> playback bus; the
+//! click; the MIDI merger; and last the [`crate::MonitorEngine`], the **only**
+//! writer of device outputs. Live input never enters the playback bus: the
+//! graph's inputs are the streamed voices alone.
+//!
+//! # Recording and the safety latch
+//!
+//! [`SessionController::arm`] record-arms every captured input in the monitor
+//! settings. [`SessionController::punch_in`] is refused until the engine has
+//! applied that configuration and, if any captured input is Mic or Unknown, the
+//! latch reports the speakers fully muted. Inputs can only be disarmed after
+//! punch-out.
+//!
+//! # Faults
+//!
+//! After any [`Fault`] the callback outputs silence and ends the take. Nothing
+//! clears a fault: build a new session.
+
+mod callback;
+mod fault;
+mod hal;
+mod probe;
+
+use std::fmt;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+
+use rtsan_standalone::nonblocking;
+use tonewood_dsp::{
+    ClickConfig, ClickGenerator, ClickRouting, SampleRate, WavError, WavLayout, WavSpec,
+};
+
+pub use callback::CallbackCell;
+pub use fault::{device_change, DeviceState, Fault, FaultCell, Watchdog};
+pub use hal::{HalBuffer, SessionCallback};
+pub use probe::{detect_ping, ping_signal, Detection, PING_LEN};
+
+use crate::capture::{capture_channel, CaptureConfig, CaptureStatus, CaptureTap, CaptureWriter};
+use crate::graph::{GraphError, GraphReport, GraphSpec, NodeKind};
+use crate::graph_engine::{
+    build_graph_engine, GraphController, GraphEngine, GraphEngineConfig, GraphPublishError,
+};
+use crate::midi::{BlockMidiEvent, ClockAnchor, MidiMerger};
+use crate::monitor::{
+    build_monitor, MonitorBlock, MonitorConfig, MonitorController, MonitorEngine, MonitorError,
+    MonitorProbe, MonitorSettings, MonitorStatus, MonitoringMode, MAX_MONITOR_CHANNELS,
+    MAX_PROBE_LEVEL,
+};
+use crate::queue::{spsc_channel, SpscConsumer, SpscProducer};
+use crate::sample_ring::{sample_ring, SampleRingConsumer, SampleRingProducer};
+use crate::scheduler::WorkgroupHandle;
+use crate::streaming::StreamVoice;
+use fault::SleepDetector;
+use probe::Tone;
+
+/// Most streamed voices one session plays.
+pub const MAX_SESSION_VOICES: usize = 128;
+const COMMANDS: usize = 64;
+const MIDI_QUEUE: usize = 4096;
+
+#[derive(Debug, Clone)]
+pub struct SessionConfig {
+    pub sample_rate: SampleRate,
+    /// Device channel counts.
+    pub num_inputs: usize,
+    pub num_outputs: usize,
+    /// Internal block size; larger callbacks are processed in pieces.
+    pub chunk_frames: usize,
+    /// Device input channels recorded by a take, in file channel order.
+    pub capture_inputs: Vec<usize>,
+    pub capture_ring_frames: usize,
+    /// Extra DSP threads of the graph scheduler.
+    pub worker_threads: usize,
+    /// The device's IO thread workgroup, for those threads. Must outlive the
+    /// [`SessionCallback`].
+    pub workgroup: Option<WorkgroupHandle>,
+    /// Longest ping window.
+    pub ping_frames: usize,
+}
+
+impl SessionConfig {
+    pub fn new(sample_rate: SampleRate, num_inputs: usize, num_outputs: usize) -> Self {
+        Self {
+            sample_rate,
+            num_inputs,
+            num_outputs,
+            chunk_frames: 512,
+            capture_inputs: Vec::new(),
+            capture_ring_frames: 1 << 17,
+            worker_threads: 0,
+            workgroup: None,
+            ping_frames: sample_rate.as_hz() as usize / 2,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum SessionError {
+    ChannelOutOfRange,
+    TooManyVoices,
+    Graph(GraphError),
+    Monitor(MonitorError),
+    /// The audio thread has not taken earlier commands; nothing changed.
+    Busy,
+}
+
+impl fmt::Display for SessionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SessionError::ChannelOutOfRange => f.write_str("channel out of range"),
+            SessionError::TooManyVoices => f.write_str("too many voices"),
+            SessionError::Graph(e) => write!(f, "{e}"),
+            SessionError::Monitor(e) => write!(f, "{e}"),
+            SessionError::Busy => f.write_str("the audio command queue is full"),
+        }
+    }
+}
+
+impl std::error::Error for SessionError {}
+
+/// Why a recording step was refused.
+#[derive(Debug)]
+pub enum RecordError {
+    Faulted(Fault),
+    /// No input was chosen for capture.
+    NoCaptureInputs,
+    /// Not possible in the current state of the take.
+    NotArmed,
+    AlreadyArmed,
+    /// The engine has not applied the arm yet; try again.
+    NotApplied,
+    /// A microphone is armed and the speakers are not fully muted yet.
+    NotMuted,
+    /// Punch-out first.
+    Recording,
+    /// The audio thread did not start the take.
+    Refused,
+    Busy,
+    Monitor(MonitorError),
+    Wav(WavError),
+}
+
+impl fmt::Display for RecordError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RecordError::Faulted(fault) => write!(f, "session stopped: {fault}"),
+            RecordError::NoCaptureInputs => f.write_str("no input chosen for recording"),
+            RecordError::NotArmed => f.write_str("not armed"),
+            RecordError::AlreadyArmed => f.write_str("already armed"),
+            RecordError::NotApplied => f.write_str("the engine has not armed the inputs yet"),
+            RecordError::NotMuted => f.write_str("the speakers are not muted yet"),
+            RecordError::Recording => f.write_str("still recording"),
+            RecordError::Refused => f.write_str("the audio thread refused the punch-in"),
+            RecordError::Busy => f.write_str("the audio command queue is full"),
+            RecordError::Monitor(e) => write!(f, "arming failed: {e}"),
+            RecordError::Wav(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for RecordError {}
+
+/// When a block's first input frame was captured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BlockTime {
+    /// Host time, on the clock MIDI timestamps use.
+    pub host_ns: u64,
+    /// Time including sleep minus time excluding it.
+    pub sleep_offset_ns: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Command {
+    Play,
+    Stop,
+    Locate(u64),
+    Bpm(f64),
+    PunchIn {
+        revision: u64,
+        needs_mute: bool,
+    },
+    PunchOut,
+    Tone {
+        outputs: u64,
+        hz: f64,
+        amplitude: f32,
+        frames: u64,
+    },
+    Ping {
+        outputs: u64,
+        input: usize,
+        amplitude: f32,
+        seq: u64,
+    },
+    StopProbe,
+}
+
+#[derive(Debug, Default)]
+struct Shared {
+    position: AtomicU64,
+    playing: AtomicBool,
+    recording: AtomicBool,
+    commands_done: AtomicU64,
+    refused_punch_ins: AtomicU64,
+    ping_done: AtomicU64,
+    tone_on: AtomicBool,
+    /// Bit per input that has carried a non-zero sample.
+    live_inputs: AtomicU64,
+    input_frames: AtomicU64,
+    midi_dropped: AtomicU64,
+    workgroup_threads: AtomicU64,
+}
+
+enum Probe {
+    Idle,
+    Tone {
+        outputs: u64,
+        tone: Tone,
+    },
+    Ping {
+        outputs: u64,
+        input: usize,
+        elapsed: usize,
+        seq: u64,
+    },
+}
+
+/// Audio-thread side of a session. See the module documentation.
+pub struct SessionAudio {
+    rate: SampleRate,
+    chunk: usize,
+    faults: Arc<FaultCell>,
+    shared: Arc<Shared>,
+    commands: SpscConsumer<Command>,
+    tap: CaptureTap,
+    capture_inputs: Box<[usize]>,
+    voices: Box<[StreamVoice]>,
+    /// Two channels per voice, `chunk` frames each.
+    voice_buffer: Box<[f32]>,
+    graph: GraphEngine,
+    playback: [Box<[f32]>; 2],
+    click: ClickGenerator,
+    click_buffer: Box<[f32]>,
+    midi: Option<MidiMerger>,
+    midi_out: SpscProducer<BlockMidiEvent>,
+    monitor: MonitorEngine,
+    probe: Probe,
+    ping_table: [f32; PING_LEN],
+    probe_buffer: Box<[f32]>,
+    ping_ring: SampleRingProducer,
+    ping_frames: usize,
+    sleep: SleepDetector,
+    playing: bool,
+    position: u64,
+    /// Sample clock of the device since the session started.
+    device_frames: u64,
+}
+
+/// Where a take is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Take {
+    Disarmed,
+    /// Inputs armed by `revision`, file ready.
+    Armed {
+        revision: u64,
+    },
+    /// Punch-in sent as command number `command`.
+    In {
+        command: u64,
+    },
+    /// Punch-out sent as command number `command`; inputs still armed.
+    Out {
+        command: u64,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionStatus {
+    pub fault: Option<Fault>,
+    pub monitor: MonitorStatus,
+    pub position: u64,
+    pub playing: bool,
+    pub recording: bool,
+    pub overloads: u32,
+    pub callbacks: u64,
+    pub refused_punch_ins: u64,
+    /// Bit per input that has ever been non-zero.
+    pub live_inputs: u64,
+    pub input_frames: u64,
+    /// MIDI events the control side did not take in time.
+    pub midi_dropped: u64,
+    /// Scheduler threads that joined the device's workgroup.
+    pub workgroup_threads: usize,
+}
+
+/// Non-real-time side of a session.
+pub struct SessionController {
+    monitor: MonitorController,
+    graph: GraphController,
+    writer: CaptureWriter,
+    commands: SpscProducer<Command>,
+    sent: u64,
+    shared: Arc<Shared>,
+    faults: Arc<FaultCell>,
+    midi: SpscConsumer<BlockMidiEvent>,
+    ping: SampleRingConsumer,
+    ping_seq: u64,
+    capture_inputs: Vec<usize>,
+    num_inputs: usize,
+    num_outputs: usize,
+    take: Take,
+}
+
+/// One input node per voice (channels `2n, 2n + 1`) into the master.
+fn voice_graph(voices: usize) -> GraphSpec {
+    let mut spec = GraphSpec::new();
+    let master = spec.add_node(NodeKind::MasterOutput);
+    for voice in 0..voices {
+        let input = spec.add_node(NodeKind::Input {
+            first_channel: 2 * voice,
+        });
+        spec.connect(input, master);
+    }
+    spec
+}
+
+/// Builds the callback object and its controller. `settings` gives the channel
+/// kinds, roles and monitoring choices; nothing in it may be record-armed.
+/// `voices` play through the graph, voice `n` on graph input channels `2n` and
+/// `2n + 1`.
+pub fn build_session(
+    config: SessionConfig,
+    settings: MonitorSettings,
+    voices: Vec<StreamVoice>,
+    midi: Option<MidiMerger>,
+) -> Result<(SessionCallback, SessionController), SessionError> {
+    if config
+        .capture_inputs
+        .iter()
+        .any(|&c| c >= config.num_inputs.min(MAX_MONITOR_CHANNELS))
+    {
+        return Err(SessionError::ChannelOutOfRange);
+    }
+    if voices.len() > MAX_SESSION_VOICES {
+        return Err(SessionError::TooManyVoices);
+    }
+    let rate = config.sample_rate;
+    let chunk = config.chunk_frames.max(1);
+    let buffer = || vec![0.0_f32; chunk].into_boxed_slice();
+
+    let (monitor, mut monitor_ctl) = build_monitor(MonitorConfig {
+        sample_rate: rate,
+        num_inputs: config.num_inputs,
+        num_outputs: config.num_outputs,
+        max_frames: chunk,
+    });
+    let mut settings = settings;
+    settings.inputs.truncate(MAX_MONITOR_CHANNELS);
+    settings.outputs.truncate(MAX_MONITOR_CHANNELS);
+    for input in &mut settings.inputs {
+        input.armed = false;
+    }
+    monitor_ctl
+        .configure(settings)
+        .map_err(SessionError::Monitor)?;
+
+    let (graph, graph_ctl) = build_graph_engine(
+        GraphEngineConfig {
+            sample_rate: rate,
+            num_channels: 2,
+            max_frames: chunk,
+            worker_threads: config.worker_threads,
+            workgroup: config.workgroup,
+            ..GraphEngineConfig::default()
+        },
+        &voice_graph(voices.len()),
+    )
+    .map_err(SessionError::Graph)?;
+
+    let (tap, writer) = capture_channel(CaptureConfig {
+        channels: config.capture_inputs.len().max(1),
+        ring_frames: config.capture_ring_frames,
+        max_block_frames: chunk,
+    });
+    let (command_tx, command_rx) = spsc_channel(COMMANDS);
+    let (midi_tx, midi_rx) = spsc_channel(MIDI_QUEUE);
+    let (ping_tx, ping_rx) = sample_ring(config.ping_frames.max(PING_LEN));
+    let shared = Arc::new(Shared::default());
+    let faults = Arc::new(FaultCell::default());
+
+    let controller = SessionController {
+        monitor: monitor_ctl,
+        graph: graph_ctl,
+        writer,
+        commands: command_tx,
+        sent: 0,
+        shared: Arc::clone(&shared),
+        faults: Arc::clone(&faults),
+        midi: midi_rx,
+        ping: ping_rx,
+        ping_seq: 0,
+        capture_inputs: config.capture_inputs.clone(),
+        num_inputs: config.num_inputs.min(MAX_MONITOR_CHANNELS),
+        num_outputs: config.num_outputs.min(MAX_MONITOR_CHANNELS),
+        take: Take::Disarmed,
+    };
+    let voice_buffer = vec![0.0_f32; voices.len() * 2 * chunk].into_boxed_slice();
+    let audio = SessionAudio {
+        rate,
+        chunk,
+        faults,
+        shared,
+        commands: command_rx,
+        tap,
+        capture_inputs: config.capture_inputs.into_boxed_slice(),
+        voices: voices.into_boxed_slice(),
+        voice_buffer,
+        graph,
+        playback: [buffer(), buffer()],
+        click: ClickGenerator::new(ClickConfig {
+            sample_rate: rate,
+            ..ClickConfig::default()
+        }),
+        click_buffer: buffer(),
+        midi,
+        midi_out: midi_tx,
+        monitor,
+        probe: Probe::Idle,
+        ping_table: [0.0; PING_LEN],
+        probe_buffer: buffer(),
+        ping_ring: ping_tx,
+        ping_frames: config.ping_frames.max(PING_LEN),
+        sleep: SleepDetector::default(),
+        playing: false,
+        position: 0,
+        device_frames: 0,
+    };
+    let callback = SessionCallback::new(audio, config.num_inputs, config.num_outputs, chunk);
+    Ok((callback, controller))
+}
+
+impl SessionAudio {
+    #[nonblocking]
+    pub fn rate_hz(&self) -> u32 {
+        self.rate.as_hz()
+    }
+
+    #[nonblocking]
+    pub fn raise(&self, fault: Fault) {
+        self.faults.raise(fault);
+    }
+
+    /// Processes `frames` of planar audio. `outputs` is silent after a fault.
+    #[nonblocking]
+    pub fn process(
+        &mut self,
+        inputs: &[&[f32]],
+        outputs: &mut [&mut [f32]],
+        frames: usize,
+        time: BlockTime,
+    ) {
+        if self.sleep.slept(time.sleep_offset_ns) {
+            self.faults.raise(Fault::Slept);
+        }
+        if self.faults.get().is_some() {
+            for out in outputs.iter_mut() {
+                out.fill(0.0);
+            }
+            self.tap.punch_out();
+            self.probe = Probe::Idle;
+            self.shared.tone_on.store(false, Ordering::Release);
+            self.publish();
+            return;
+        }
+        self.apply_commands();
+        self.watch_inputs(inputs, frames);
+
+        let mut start = 0;
+        while start < frames {
+            let n = (frames - start).min(self.chunk);
+            self.chunk(inputs, outputs, start, n, time);
+            start += n;
+        }
+        for out in outputs.iter_mut() {
+            if let Some(rest) = out.get_mut(frames..) {
+                rest.fill(0.0);
+            }
+        }
+        self.faults.ran();
+        self.publish();
+    }
+
+    #[nonblocking]
+    fn publish(&mut self) {
+        self.shared.position.store(self.position, Ordering::Relaxed);
+        self.shared.playing.store(self.playing, Ordering::Relaxed);
+        self.shared
+            .recording
+            .store(self.tap.is_recording(), Ordering::Release);
+        self.shared.workgroup_threads.store(
+            self.graph.scheduler().workgroup_joined_workers() as u64,
+            Ordering::Relaxed,
+        );
+    }
+
+    #[nonblocking]
+    fn apply_commands(&mut self) {
+        let mut done = 0;
+        while let Some(command) = self.commands.try_pop() {
+            match command {
+                Command::Play => {
+                    self.playing = true;
+                    for voice in self.voices.iter_mut() {
+                        voice.resume();
+                    }
+                }
+                Command::Stop => {
+                    self.playing = false;
+                    for voice in self.voices.iter_mut() {
+                        voice.pause();
+                    }
+                }
+                Command::Locate(frame) => {
+                    self.position = frame;
+                    self.graph.reset();
+                    for voice in self.voices.iter_mut() {
+                        voice.locate(frame);
+                        if self.playing {
+                            voice.resume();
+                        }
+                    }
+                }
+                Command::Bpm(bpm) => self.click.set_bpm(bpm),
+                Command::PunchIn {
+                    revision,
+                    needs_mute,
+                } => {
+                    // The controller checked this; refuse rather than record
+                    // with open speakers should that ever be wrong.
+                    let safe = self.monitor.applied_now() >= revision
+                        && (!needs_mute || self.monitor.muted_now());
+                    if safe && self.tap.punch_in(self.position) {
+                        // Visible to the controller before the command count.
+                        self.shared.recording.store(true, Ordering::Release);
+                    } else {
+                        self.shared
+                            .refused_punch_ins
+                            .fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                Command::PunchOut => self.tap.punch_out(),
+                Command::Tone {
+                    outputs,
+                    hz,
+                    amplitude,
+                    frames,
+                } => {
+                    self.probe = Probe::Tone {
+                        outputs,
+                        tone: Tone::new(self.rate, hz, amplitude, frames),
+                    };
+                    self.shared.tone_on.store(true, Ordering::Release);
+                }
+                Command::Ping {
+                    outputs,
+                    input,
+                    amplitude,
+                    seq,
+                } => {
+                    self.ping_table = ping_signal(amplitude);
+                    self.probe = Probe::Ping {
+                        outputs,
+                        input,
+                        elapsed: 0,
+                        seq,
+                    };
+                    self.shared.tone_on.store(false, Ordering::Release);
+                }
+                Command::StopProbe => match &mut self.probe {
+                    Probe::Tone { tone, .. } => tone.stop(),
+                    _ => self.probe = Probe::Idle,
+                },
+            }
+            done += 1;
+        }
+        if done > 0 {
+            self.shared.commands_done.fetch_add(done, Ordering::Release);
+        }
+    }
+
+    /// Notes which inputs carry a signal, to recognise a denied microphone
+    /// permission (all zeros).
+    #[nonblocking]
+    fn watch_inputs(&mut self, inputs: &[&[f32]], frames: usize) {
+        let mut live = self.shared.live_inputs.load(Ordering::Relaxed);
+        for (ch, input) in inputs.iter().enumerate().take(MAX_MONITOR_CHANNELS) {
+            if live & (1 << ch) == 0 && input.iter().take(frames).any(|&s| s != 0.0) {
+                live |= 1 << ch;
+            }
+        }
+        self.shared.live_inputs.store(live, Ordering::Relaxed);
+        self.shared
+            .input_frames
+            .fetch_add(frames as u64, Ordering::Relaxed);
+    }
+
+    #[nonblocking]
+    fn chunk(
+        &mut self,
+        inputs: &[&[f32]],
+        outputs: &mut [&mut [f32]],
+        start: usize,
+        n: usize,
+        time: BlockTime,
+    ) {
+        let raw: [&[f32]; MAX_MONITOR_CHANNELS] = std::array::from_fn(|ch| {
+            inputs
+                .get(ch)
+                .and_then(|c| c.get(start..c.len().min(start + n)))
+                .unwrap_or(&[])
+        });
+        // 1. Capture, before anything can touch the inputs.
+        if self.tap.is_recording() {
+            let chosen: [&[f32]; MAX_MONITOR_CHANNELS] = std::array::from_fn(|i| {
+                self.capture_inputs
+                    .get(i)
+                    .and_then(|&ch| raw.get(ch).copied())
+                    .unwrap_or(&[])
+            });
+            self.tap.push(&chosen, n);
+        }
+
+        // 2. Streamed voices through the graph to the playback bus.
+        let voice_count = self.voices.len();
+        let chunk = self.chunk;
+        for (voice, pair) in self
+            .voices
+            .iter_mut()
+            .zip(self.voice_buffer.chunks_exact_mut(2 * chunk))
+        {
+            let (left, right) = pair.split_at_mut(chunk);
+            if let (Some(left), Some(right)) = (left.get_mut(..n), right.get_mut(..n)) {
+                voice.render(&mut [left, right], n);
+            }
+        }
+        {
+            let mut channels = self.voice_buffer.chunks_exact(chunk);
+            let graph_in: [&[f32]; 2 * MAX_SESSION_VOICES] =
+                std::array::from_fn(|_| channels.next().and_then(|c| c.get(..n)).unwrap_or(&[]));
+            let [left, right] = &mut self.playback;
+            if let (Some(left), Some(right)) = (left.get_mut(..n), right.get_mut(..n)) {
+                self.graph.process_block(
+                    graph_in.get(..2 * voice_count).unwrap_or(&[]),
+                    &mut [left, right],
+                    n,
+                );
+            }
+        }
+
+        // 3. Click.
+        if let Some(click) = self.click_buffer.get_mut(..n) {
+            if self.playing {
+                self.click.process(self.position, click);
+            } else {
+                click.fill(0.0);
+            }
+        }
+
+        // 4. MIDI.
+        if let Some(midi) = self.midi.as_mut() {
+            let offset_ns = start as u64 * 1_000_000_000 / u64::from(self.rate.as_hz());
+            let anchor = ClockAnchor {
+                host_ns: time.host_ns.saturating_add(offset_ns),
+                sample_time: self.device_frames,
+            };
+            for &event in midi.collect(anchor, self.device_frames, n) {
+                if self.midi_out.try_push(event).is_err() {
+                    self.shared.midi_dropped.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+
+        // 5. Test signal.
+        let probe_outputs = self.generate_probe(&raw, n);
+
+        // 6. Monitoring: the only writer of the outputs.
+        let count = outputs.len().min(MAX_MONITOR_CHANNELS);
+        let mut channels = outputs.iter_mut();
+        let mut out: [&mut [f32]; MAX_MONITOR_CHANNELS] = std::array::from_fn(|_| {
+            channels
+                .next()
+                .and_then(|c| {
+                    let end = c.len().min(start + n);
+                    c.get_mut(start..end)
+                })
+                .unwrap_or_default()
+        });
+        let [left, right] = &self.playback;
+        self.monitor.process_with_probe(
+            MonitorBlock {
+                inputs: &raw,
+                playback: &[left.get(..n).unwrap_or(&[]), right.get(..n).unwrap_or(&[])],
+                click: self.click_buffer.get(..n).unwrap_or(&[]),
+            },
+            probe_outputs.map(|outputs| MonitorProbe {
+                outputs,
+                signal: self.probe_buffer.get(..n).unwrap_or(&[]),
+            }),
+            out.get_mut(..count).unwrap_or_default(),
+            n,
+        );
+
+        if self.playing {
+            self.position = self.position.saturating_add(n as u64);
+        }
+        self.device_frames += n as u64;
+    }
+
+    /// Fills the probe buffer and records the ping's return. Returns the
+    /// outputs the probe drives.
+    #[nonblocking]
+    fn generate_probe(&mut self, raw: &[&[f32]], n: usize) -> Option<u64> {
+        let buffer = self.probe_buffer.get_mut(..n)?;
+        match &mut self.probe {
+            Probe::Idle => None,
+            Probe::Tone { outputs, tone } => {
+                for s in buffer.iter_mut() {
+                    *s = tone.next_sample();
+                }
+                let outputs = *outputs;
+                if tone.finished() {
+                    self.probe = Probe::Idle;
+                    self.shared.tone_on.store(false, Ordering::Release);
+                }
+                Some(outputs)
+            }
+            Probe::Ping {
+                outputs,
+                input,
+                elapsed,
+                seq,
+            } => {
+                for (i, s) in buffer.iter_mut().enumerate() {
+                    *s = self.ping_table.get(*elapsed + i).copied().unwrap_or(0.0);
+                }
+                // Output frame and input frame of this block share an index:
+                // the delay found is the round trip.
+                let take = n.min(self.ping_frames - *elapsed);
+                if let Some(x) = raw.get(*input).and_then(|c| c.get(..take)) {
+                    self.ping_ring.write(x);
+                }
+                *elapsed += take;
+                let (outputs, seq, done) = (*outputs, *seq, *elapsed >= self.ping_frames);
+                if done {
+                    self.probe = Probe::Idle;
+                    self.shared.ping_done.store(seq, Ordering::Release);
+                }
+                Some(outputs)
+            }
+        }
+    }
+}
+
+impl Drop for SessionAudio {
+    fn drop(&mut self) {
+        // The tap punches out as it drops.
+        self.shared.recording.store(false, Ordering::Release);
+    }
+}
+
+impl SessionController {
+    fn send(&mut self, command: Command) -> Result<u64, SessionError> {
+        self.commands
+            .try_push(command)
+            .map_err(|_| SessionError::Busy)?;
+        self.sent += 1;
+        Ok(self.sent)
+    }
+
+    fn done(&self, command: u64) -> bool {
+        self.shared.commands_done.load(Ordering::Acquire) >= command
+    }
+
+    pub fn play(&mut self) -> Result<(), SessionError> {
+        self.send(Command::Play).map(drop)
+    }
+
+    pub fn stop(&mut self) -> Result<(), SessionError> {
+        self.send(Command::Stop).map(drop)
+    }
+
+    pub fn locate(&mut self, frame: u64) -> Result<(), SessionError> {
+        self.send(Command::Locate(frame)).map(drop)
+    }
+
+    pub fn set_bpm(&mut self, bpm: f64) -> Result<(), SessionError> {
+        self.send(Command::Bpm(bpm)).map(drop)
+    }
+
+    /// Settings in force (or queued for the next block).
+    pub fn settings(&self) -> Option<&MonitorSettings> {
+        self.monitor.settings()
+    }
+
+    pub fn set_monitored(&mut self, channel: usize, on: bool) -> Result<(), SessionError> {
+        self.monitor
+            .set_monitored(channel, on)
+            .map_err(SessionError::Monitor)
+    }
+
+    pub fn set_mode(&mut self, mode: MonitoringMode) -> Result<(), SessionError> {
+        self.monitor.set_mode(mode).map_err(SessionError::Monitor)
+    }
+
+    pub fn set_click_routing(&mut self, click: ClickRouting) -> Result<(), SessionError> {
+        self.monitor
+            .update(|s| s.click = click)
+            .map_err(SessionError::Monitor)
+    }
+
+    pub fn set_tilt(&self, tilt: f32) {
+        self.monitor.set_tilt(tilt);
+    }
+
+    pub fn set_reverb_level(&self, level: f32) {
+        self.monitor.set_reverb_level(level);
+    }
+
+    /// Replaces the playback graph. Its inputs are the voices only.
+    pub fn publish_graph(&mut self, spec: &GraphSpec) -> Result<GraphReport, GraphPublishError> {
+        self.graph.publish(spec)
+    }
+
+    pub fn status(&self) -> SessionStatus {
+        SessionStatus {
+            fault: self.faults.get(),
+            monitor: self.monitor.status(),
+            position: self.shared.position.load(Ordering::Relaxed),
+            playing: self.shared.playing.load(Ordering::Relaxed),
+            recording: self.shared.recording.load(Ordering::Acquire),
+            overloads: self.faults.overloads(),
+            callbacks: self.faults.callbacks(),
+            refused_punch_ins: self.shared.refused_punch_ins.load(Ordering::Relaxed),
+            live_inputs: self.shared.live_inputs.load(Ordering::Relaxed),
+            input_frames: self.shared.input_frames.load(Ordering::Relaxed),
+            midi_dropped: self.shared.midi_dropped.load(Ordering::Relaxed),
+            workgroup_threads: self.shared.workgroup_threads.load(Ordering::Relaxed) as usize,
+        }
+    }
+
+    /// Shared with device listeners, which raise faults on it.
+    pub fn faults(&self) -> Arc<FaultCell> {
+        Arc::clone(&self.faults)
+    }
+
+    /// The next MIDI event the audio thread placed.
+    pub fn next_midi_event(&mut self) -> Option<BlockMidiEvent> {
+        self.midi.try_pop()
+    }
+
+    /// Opens the take file and record-arms every captured input. On any error
+    /// nothing is armed for this take, and punch-in stays refused.
+    pub fn arm(&mut self, path: impl AsRef<Path>, spec: &WavSpec) -> Result<(), RecordError> {
+        if let Some(fault) = self.faults.get() {
+            return Err(RecordError::Faulted(fault));
+        }
+        if self.capture_inputs.is_empty() {
+            return Err(RecordError::NoCaptureInputs);
+        }
+        match self.take {
+            Take::Disarmed => {}
+            Take::Out { command } if self.done(command) => {}
+            _ => return Err(RecordError::AlreadyArmed),
+        }
+        self.writer.arm(path, spec).map_err(RecordError::Wav)?;
+        if let Err(e) = self.set_captured_armed(true) {
+            // Best effort: the file is empty and the take never started.
+            let _ = self.writer.disarm();
+            return Err(RecordError::Monitor(e));
+        }
+        self.take = Take::Armed {
+            revision: self.monitor.revision(),
+        };
+        Ok(())
+    }
+
+    /// Arms the captured inputs without a take file, for the latch test.
+    pub fn arm_without_recording(&mut self) -> Result<(), RecordError> {
+        if self.take != Take::Disarmed {
+            return Err(RecordError::AlreadyArmed);
+        }
+        self.set_captured_armed(true).map_err(RecordError::Monitor)
+    }
+
+    fn set_captured_armed(&mut self, armed: bool) -> Result<(), MonitorError> {
+        let inputs = &self.capture_inputs;
+        self.monitor.update(|s| {
+            for &ch in inputs {
+                if let Some(input) = s.inputs.get_mut(ch) {
+                    input.armed = armed;
+                }
+            }
+        })
+    }
+
+    /// Whether any captured input could be picking up the speakers.
+    fn captures_a_microphone(&self) -> bool {
+        self.monitor.settings().is_some_and(|s| {
+            self.capture_inputs
+                .iter()
+                .any(|&ch| s.inputs.get(ch).is_some_and(|i| i.kind.can_feed_back()))
+        })
+    }
+
+    /// Starts the armed take at the transport position. See the module
+    /// documentation for when this is refused.
+    pub fn punch_in(&mut self) -> Result<(), RecordError> {
+        if let Some(fault) = self.faults.get() {
+            return Err(RecordError::Faulted(fault));
+        }
+        let Take::Armed { revision } = self.take else {
+            return Err(RecordError::NotArmed);
+        };
+        if self.monitor.applied_revision() < revision {
+            return Err(RecordError::NotApplied);
+        }
+        let needs_mute = self.captures_a_microphone();
+        if needs_mute && !self.monitor.status().fully_muted {
+            return Err(RecordError::NotMuted);
+        }
+        let command = self
+            .send(Command::PunchIn {
+                revision,
+                needs_mute,
+            })
+            .map_err(|_| RecordError::Busy)?;
+        self.take = Take::In { command };
+        Ok(())
+    }
+
+    /// Ends the take. Also valid after a fault.
+    pub fn punch_out(&mut self) -> Result<(), RecordError> {
+        if !matches!(self.take, Take::In { .. }) {
+            return Err(RecordError::NotArmed);
+        }
+        let command = self
+            .send(Command::PunchOut)
+            .map_err(|_| RecordError::Busy)?;
+        self.take = Take::Out { command };
+        Ok(())
+    }
+
+    /// Disarms the captured inputs. Refused while recording: punch out and
+    /// wait for the audio thread to take it.
+    pub fn disarm(&mut self) -> Result<(), RecordError> {
+        let faulted = self.faults.get().is_some();
+        let recording = self.shared.recording.load(Ordering::Acquire);
+        let pending = match self.take {
+            Take::In { .. } => !faulted || recording,
+            // A faulted or removed device takes no more commands.
+            Take::Out { command } => recording || !(faulted || self.done(command)),
+            Take::Disarmed | Take::Armed { .. } => false,
+        };
+        if pending {
+            return Err(RecordError::Recording);
+        }
+        if matches!(self.take, Take::Armed { .. }) {
+            self.writer.disarm().map_err(RecordError::Wav)?;
+        }
+        self.set_captured_armed(false)
+            .map_err(RecordError::Monitor)?;
+        self.take = Take::Disarmed;
+        Ok(())
+    }
+
+    /// Writes captured audio to disk; call every few milliseconds while a take
+    /// runs. Returns the file layout once the take is finalized.
+    pub fn service_capture(&mut self) -> Result<Option<WavLayout>, RecordError> {
+        match self.writer.service().map_err(RecordError::Wav)? {
+            CaptureStatus::Finished(layout) => Ok(Some(layout)),
+            CaptureStatus::Running(_) => {
+                if let Take::In { command } = self.take {
+                    if self.done(command)
+                        && !self.shared.recording.load(Ordering::Acquire)
+                        && self.faults.get().is_none()
+                    {
+                        self.take = Take::Armed {
+                            revision: self.monitor.revision(),
+                        };
+                        return Err(RecordError::Refused);
+                    }
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    fn output_mask(&self, outputs: &[usize]) -> Result<u64, SessionError> {
+        outputs.iter().try_fold(0, |mask, &ch| {
+            if ch < self.num_outputs {
+                Ok(mask | 1 << ch)
+            } else {
+                Err(SessionError::ChannelOutOfRange)
+            }
+        })
+    }
+
+    /// Plays a sine on `outputs` for `frames`, faded in and out, never above
+    /// -20 dBFS.
+    pub fn start_tone(
+        &mut self,
+        outputs: &[usize],
+        hz: f64,
+        amplitude: f32,
+        frames: u64,
+    ) -> Result<(), SessionError> {
+        let outputs = self.output_mask(outputs)?;
+        // Set before sending: afterwards it could overwrite the audio thread's
+        // "finished".
+        let was_on = self.shared.tone_on.swap(true, Ordering::AcqRel);
+        let sent = self.send(Command::Tone {
+            outputs,
+            hz,
+            amplitude: amplitude.clamp(0.0, MAX_PROBE_LEVEL),
+            frames,
+        });
+        // Only ever clear it here, so an earlier tone that has just finished
+        // stays finished.
+        if sent.is_err() && !was_on {
+            self.shared.tone_on.store(false, Ordering::Release);
+        }
+        sent.map(drop)
+    }
+
+    pub fn tone_playing(&self) -> bool {
+        self.shared.tone_on.load(Ordering::Acquire)
+    }
+
+    /// Fades the tone out, or cancels a ping.
+    pub fn stop_probe(&mut self) -> Result<(), SessionError> {
+        self.send(Command::StopProbe).map(drop)
+    }
+
+    /// Sends one ping to `output` and records `input`. Collect the recording
+    /// with [`Self::ping_capture`] and search it with [`detect_ping`].
+    pub fn start_ping(
+        &mut self,
+        output: usize,
+        input: usize,
+        amplitude: f32,
+    ) -> Result<(), SessionError> {
+        let outputs = self.output_mask(&[output])?;
+        if input >= self.num_inputs {
+            return Err(SessionError::ChannelOutOfRange);
+        }
+        let stale = self.ping.available_read();
+        self.ping.skip(stale);
+        self.send(Command::Ping {
+            outputs,
+            input,
+            amplitude,
+            seq: self.ping_seq + 1,
+        })?;
+        self.ping_seq += 1;
+        Ok(())
+    }
+
+    /// The recording of the last ping, once complete (and only once).
+    pub fn ping_capture(&mut self) -> Option<Vec<f32>> {
+        if self.ping_seq == 0 || self.shared.ping_done.load(Ordering::Acquire) != self.ping_seq {
+            return None;
+        }
+        let mut out = vec![0.0; self.ping.available_read()];
+        if out.is_empty() {
+            return None;
+        }
+        let read = self.ping.read(&mut out);
+        out.truncate(read);
+        Some(out)
+    }
+}
