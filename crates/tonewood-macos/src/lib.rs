@@ -6,9 +6,10 @@
 //! [`HardwareSession`] and [`MidiHub`] cannot exist.
 
 use std::fmt;
+use std::sync::Arc;
 
 use tonewood_dsp::SampleRate;
-use tonewood_kernel::session::SessionError;
+use tonewood_kernel::session::{PeakMeters, SessionError};
 use tonewood_kernel::{IoAliases, MidiMerger, StreamVoice};
 
 #[cfg(target_os = "macos")]
@@ -132,6 +133,7 @@ pub struct HardwareConfig {
     pub worker_threads: usize,
     pub voices: Vec<StreamVoice>,
     pub midi: Option<MidiMerger>,
+    pub meters: Arc<PeakMeters>,
 }
 
 impl HardwareConfig {
@@ -145,6 +147,7 @@ impl HardwareConfig {
             worker_threads: 0,
             voices: Vec::new(),
             midi: None,
+            meters: Arc::default(),
         }
     }
 }

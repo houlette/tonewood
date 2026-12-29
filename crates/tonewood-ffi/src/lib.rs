@@ -1,229 +1,638 @@
-//! Lock-free C ABI bridge for connecting Tonewood's Rust real-time audio
-//! kernel to the native macOS SwiftUI / AppKit / Metal host layer.
+//! The C ABI the macOS app uses to drive the audio engine. The app never
+//! processes audio: CoreAudio's callback stays in Rust.
+//!
+//! One bridge owns one control thread, which alone owns the device, the session
+//! and MIDI. The functions here only queue commands for it and copy out what it
+//! published, so none of them waits for it, except
+//! [`tonewood_bridge_destroy`].
+//!
+//! # Threads
+//!
+//! Every function may be called from any thread, concurrently, except
+//! `tonewood_bridge_destroy`, which must be the last call on a bridge. Status
+//! meters and events are consumed by reading, so give each to one reader.
+//!
+//! # Commands
+//!
+//! A command returns a request id, or 0 if it was not queued (queue full, bad
+//! argument or null handle). Its outcome arrives as a `TONEWOOD_EVENT_RESULT`
+//! carrying that id. Commands run in order, except that a punch-in may be
+//! answered after later commands while it waits for the speakers to mute.
+//! Destroying the bridge discards queued commands, apart from alias edits,
+//! loads and saves.
 
-use std::ptr;
+mod bridge;
+mod control;
+mod publish;
+mod sim;
+mod types;
 
-use rtsan_standalone::nonblocking;
-use tonewood_dsp::SampleRate;
-use tonewood_kernel::{
-    build_engine, EngineCommand, EngineConfig, KernelController, KernelEngine, MeterSnapshot,
-    ParamId,
-};
+use std::ffi::c_char;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::PathBuf;
 
-/// Maximum number of planar channels accepted per FFI callback invocation
-/// without heap allocation.
-pub const MAX_FFI_CHANNELS: usize = 64;
+use tonewood_kernel::{InputKind, MonitoringMode, OutputRole};
 
-/// C-compatible metering snapshot returned by [`tonewood_engine_poll_meter`].
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct TonewoodMeterSnapshot {
-    pub transport_frame: u64,
-    pub peak_linear: f32,
-    pub rms_linear: f32,
-    pub frames_processed: u32,
-    pub playing: u8,
-    pub bypassed: u8,
-    pub commands_drained: u32,
+pub use bridge::{BridgeOptions, TonewoodBridge};
+pub use sim::SimOptions;
+pub use types::*;
+
+use bridge::Command;
+
+/// No unwinding leaves this library.
+fn guard<T>(failed: T, f: impl FnOnce() -> T) -> T {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or(failed)
 }
 
-impl From<MeterSnapshot> for TonewoodMeterSnapshot {
-    fn from(s: MeterSnapshot) -> Self {
-        Self {
-            transport_frame: s.transport_frame,
-            peak_linear: s.peak_linear,
-            rms_linear: s.rms_linear,
-            frames_processed: s.frames_processed,
-            playing: u8::from(s.playing),
-            bypassed: u8::from(s.bypassed),
-            commands_drained: s.commands_drained,
+/// # Safety
+/// `bridge` must be null or a live bridge.
+unsafe fn command(bridge: *const TonewoodBridge, make: impl FnOnce() -> Option<Command>) -> u64 {
+    guard(0, || {
+        // SAFETY: per the caller.
+        match (unsafe { bridge.as_ref() }, make()) {
+            (Some(bridge), Some(command)) => bridge.submit(command),
+            _ => 0,
         }
-    }
+    })
 }
 
-/// Opaque handle owning both the real-time engine and non-RT controller.
-pub struct TonewoodEngineHandle {
-    engine: KernelEngine,
-    controller: KernelController,
-}
-
-/// Creates a new Tonewood kernel engine handle. Returns null if `sample_rate_hz`
-/// is unsupported or `num_channels` is outside `1..=MAX_FFI_CHANNELS`.
 #[no_mangle]
-pub extern "C" fn tonewood_engine_create(
+pub extern "C" fn tonewood_abi_version() -> u32 {
+    TONEWOOD_ABI_VERSION
+}
+
+/// The clock of `TonewoodStatus.transport_host_ns`.
+#[no_mangle]
+pub extern "C" fn tonewood_host_time_ns() -> u64 {
+    guard(0, sim::host_time_ns)
+}
+
+/// `flags` is zero or `TONEWOOD_CREATE_*` bits. Returns null for unknown bits
+/// or if no thread could be started. Device enumeration happens afterwards;
+/// wait for `TONEWOOD_EVENT_DEVICES_CHANGED`.
+#[no_mangle]
+pub extern "C" fn tonewood_bridge_create(flags: u32) -> *mut TonewoodBridge {
+    guard(std::ptr::null_mut(), || {
+        if flags & !(TONEWOOD_CREATE_SIMULATED | TONEWOOD_CREATE_SIMULATED_LOOPBACK) != 0 {
+            return std::ptr::null_mut();
+        }
+        let simulated = (flags & TONEWOOD_CREATE_SIMULATED != 0).then(|| SimOptions {
+            loopback: flags & TONEWOOD_CREATE_SIMULATED_LOOPBACK != 0,
+            ..SimOptions::default()
+        });
+        TonewoodBridge::new(BridgeOptions { simulated })
+            .map_or(std::ptr::null_mut(), |b| Box::into_raw(Box::new(b)))
+    })
+}
+
+/// Stops audio, finalizes a take being recorded and joins the control thread.
+/// Waits for a device that is still opening.
+///
+/// # Safety
+/// `bridge` must be null or from `tonewood_bridge_create`, not destroyed
+/// before, with no other call on it running or to come.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_bridge_destroy(bridge: *mut TonewoodBridge) -> i32 {
+    guard(TONEWOOD_ERR_INTERNAL, || {
+        if bridge.is_null() {
+            return TONEWOOD_ERR_NULL;
+        }
+        // SAFETY: per the caller.
+        drop(unsafe { Box::from_raw(bridge) });
+        TONEWOOD_OK
+    })
+}
+
+/// Opens a device. `capture_inputs` are the 0-based input channels a take
+/// records, in file order; null is allowed if `capture_count` is 0.
+///
+/// # Safety
+/// `bridge` must be null or live, `uid` null or a C string, and
+/// `capture_inputs` readable for `capture_count` elements.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_open_device(
+    bridge: *const TonewoodBridge,
+    uid: *const c_char,
     sample_rate_hz: u32,
-    num_channels: u32,
-    max_frames: u32,
-) -> *mut TonewoodEngineHandle {
-    let Ok(sample_rate) = SampleRate::try_from_hz(sample_rate_hz) else {
-        return ptr::null_mut();
-    };
-    let channels = num_channels as usize;
-    if channels == 0 || channels > MAX_FFI_CHANNELS || max_frames == 0 {
-        return ptr::null_mut();
-    }
-
-    let config = EngineConfig {
-        sample_rate,
-        num_channels: channels,
-        max_frames: max_frames as usize,
-        ..EngineConfig::default()
-    };
-    let (engine, controller) = build_engine(config);
-    Box::into_raw(Box::new(TonewoodEngineHandle { engine, controller }))
-}
-
-/// Destroys a handle previously returned by [`tonewood_engine_create`].
-///
-/// # Safety
-/// `handle` must be either null or a valid pointer returned by
-/// `tonewood_engine_create` that is not accessed concurrently or freed twice.
-#[no_mangle]
-pub unsafe extern "C" fn tonewood_engine_destroy(handle: *mut TonewoodEngineHandle) {
-    if !handle.is_null() {
-        unsafe {
-            drop(Box::from_raw(handle));
-        }
-    }
-}
-
-/// Sets a parameter target on the engine handle.
-/// Returns `0` on success, `-1` for null handle, `-2` if command queue is full.
-///
-/// # Safety
-/// `handle` must be null or a valid pointer to a live `TonewoodEngineHandle`.
-#[no_mangle]
-pub unsafe extern "C" fn tonewood_engine_set_param(
-    handle: *mut TonewoodEngineHandle,
-    param_id: u16,
-    value: f32,
-    immediate: u8,
-) -> i32 {
-    if handle.is_null() {
-        return -1;
-    }
-    let handle = unsafe { &*handle };
-    let cmd = if immediate != 0 {
-        EngineCommand::SetParamImmediate {
-            id: ParamId(param_id),
-            value,
-        }
-    } else {
-        EngineCommand::SetParamSmoothed {
-            id: ParamId(param_id),
-            value,
-        }
-    };
-    if handle.controller.send_command(cmd).is_ok() {
-        0
-    } else {
-        -2
-    }
-}
-
-/// Starts or stops transport playback.
-/// Returns `0` on success, `-1` for null handle, `-2` if command queue is full.
-///
-/// # Safety
-/// `handle` must be null or a valid pointer to a live `TonewoodEngineHandle`.
-#[no_mangle]
-pub unsafe extern "C" fn tonewood_engine_set_transport(
-    handle: *mut TonewoodEngineHandle,
-    playing: u8,
-) -> i32 {
-    if handle.is_null() {
-        return -1;
-    }
-    let handle = unsafe { &*handle };
-    if handle
-        .controller
-        .send_command(EngineCommand::SetTransportPlaying(playing != 0))
-        .is_ok()
-    {
-        0
-    } else {
-        -2
-    }
-}
-
-/// Polls the next queued meter snapshot without blocking.
-/// Returns `1` if a snapshot was written to `out_snapshot`, `0` if queue was
-/// empty, or `-1` on null pointer arguments.
-///
-/// # Safety
-/// `handle` and `out_snapshot` must be null or valid pointers; `handle` must
-/// not be polled concurrently from multiple consumer threads.
-#[no_mangle]
-pub unsafe extern "C" fn tonewood_engine_poll_meter(
-    handle: *mut TonewoodEngineHandle,
-    out_snapshot: *mut TonewoodMeterSnapshot,
-) -> i32 {
-    if handle.is_null() || out_snapshot.is_null() {
-        return -1;
-    }
-    let handle = unsafe { &mut *handle };
-    if let Some(snapshot) = handle.controller.poll_meter() {
-        unsafe {
-            *out_snapshot = snapshot.into();
-        }
-        1
-    } else {
-        0
-    }
-}
-
-/// Processes a planar `32-bit float` audio block strictly without allocation.
-///
-/// Returns `0` on success, `-1` for invalid arguments (null handle, null channel
-/// pointers, or `num_channels > MAX_FFI_CHANNELS`).
-///
-/// # Safety
-/// `handle` must be exclusively accessible on the calling audio thread.
-/// `inputs` must point to `num_channels` valid `*const f32` pointers each
-/// readable for `num_frames` samples, and `outputs` must point to `num_channels`
-/// distinct valid `*mut f32` pointers each writable for `num_frames` samples.
-#[nonblocking]
-#[no_mangle]
-pub unsafe extern "C" fn tonewood_engine_process_planar_f32(
-    handle: *mut TonewoodEngineHandle,
-    inputs: *const *const f32,
-    outputs: *const *mut f32,
-    num_channels: u32,
-    num_frames: u32,
-) -> i32 {
-    if handle.is_null() || outputs.is_null() {
-        return -1;
-    }
-    let ch = num_channels as usize;
-    if ch == 0 || ch > MAX_FFI_CHANNELS {
-        return -1;
-    }
-    let frames = num_frames as usize;
-    let handle = unsafe { &mut *handle };
-
-    let mut in_slices: [&[f32]; MAX_FFI_CHANNELS] = [&[]; MAX_FFI_CHANNELS];
-    let mut out_slices: [&mut [f32]; MAX_FFI_CHANNELS] = core::array::from_fn(|_| &mut [][..]);
-
-    if !inputs.is_null() {
-        for (i, slot) in in_slices.iter_mut().enumerate().take(ch) {
-            let ptr = unsafe { *inputs.add(i) };
-            if ptr.is_null() {
-                return -1;
+    buffer_frames: u32,
+    capture_inputs: *const u32,
+    capture_count: u32,
+) -> u64 {
+    // SAFETY: per the caller.
+    unsafe {
+        command(bridge, || {
+            let count = capture_count as usize;
+            if count > TONEWOOD_MAX_CHANNELS || (count > 0 && capture_inputs.is_null()) {
+                return None;
             }
-            *slot = unsafe { core::slice::from_raw_parts(ptr, frames) };
-        }
+            let capture_inputs = (0..count)
+                .map(|i| capture_inputs.add(i).read() as usize)
+                .collect();
+            Some(Command::Open {
+                uid: input(uid, TONEWOOD_UID_MAX)?,
+                rate_hz: sample_rate_hz,
+                buffer_frames,
+                capture_inputs,
+            })
+        })
     }
+}
 
-    for (i, slot) in out_slices.iter_mut().enumerate().take(ch) {
-        let ptr = unsafe { *outputs.add(i) };
-        if ptr.is_null() {
-            return -1;
-        }
-        *slot = unsafe { core::slice::from_raw_parts_mut(ptr, frames) };
+/// Stops audio, finalizing a take being recorded.
+///
+/// # Safety
+/// `bridge` must be null or live.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_close_device(bridge: *const TonewoodBridge) -> u64 {
+    // SAFETY: per the caller.
+    unsafe { command(bridge, || Some(Command::Close)) }
+}
+
+/// Starts the transport.
+///
+/// # Safety
+/// `bridge` must be null or live.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_play(bridge: *const TonewoodBridge) -> u64 {
+    // SAFETY: per the caller.
+    unsafe { command(bridge, || Some(Command::Play)) }
+}
+
+/// Stops the transport.
+///
+/// # Safety
+/// `bridge` must be null or live.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_stop(bridge: *const TonewoodBridge) -> u64 {
+    // SAFETY: per the caller.
+    unsafe { command(bridge, || Some(Command::Stop)) }
+}
+
+/// Moves the transport to `frame`.
+///
+/// # Safety
+/// `bridge` must be null or live.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_locate(bridge: *const TonewoodBridge, frame: u64) -> u64 {
+    // SAFETY: per the caller.
+    unsafe { command(bridge, || Some(Command::Locate(frame))) }
+}
+
+/// The click's tempo; refused unless finite and positive, then clamped to the
+/// engine's range.
+///
+/// # Safety
+/// `bridge` must be null or live.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_set_bpm(bridge: *const TonewoodBridge, bpm: f64) -> u64 {
+    // SAFETY: per the caller.
+    unsafe {
+        command(bridge, || {
+            (bpm.is_finite() && bpm > 0.0).then_some(Command::Bpm(bpm))
+        })
     }
+}
 
-    handle
-        .engine
-        .process_block(&in_slices[..ch], &mut out_slices[..ch], frames);
-    0
+/// Creates the take file at `path`, which must not exist, and record-arms the
+/// capture inputs.
+///
+/// # Safety
+/// `bridge` must be null or live and `path` null or a C string.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_arm(bridge: *const TonewoodBridge, path: *const c_char) -> u64 {
+    // SAFETY: per the caller.
+    unsafe {
+        command(bridge, || {
+            input(path, TONEWOOD_PATH_MAX).map(|p| Command::Arm(PathBuf::from(p)))
+        })
+    }
+}
+
+/// Starts the armed take. If a microphone is armed, waits up to 2 s for the
+/// speakers to mute; punch-out, disarm and close cancel the wait.
+///
+/// # Safety
+/// `bridge` must be null or live.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_punch_in(bridge: *const TonewoodBridge) -> u64 {
+    // SAFETY: per the caller.
+    unsafe { command(bridge, || Some(Command::PunchIn)) }
+}
+
+/// Ends the take. Answered once its file is finalized, with `value0` frames
+/// starting at frame `value1`.
+///
+/// # Safety
+/// `bridge` must be null or live.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_punch_out(bridge: *const TonewoodBridge) -> u64 {
+    // SAFETY: per the caller.
+    unsafe { command(bridge, || Some(Command::PunchOut)) }
+}
+
+/// Disarms the capture inputs; refused while recording. An armed take that was
+/// never punched in has its file removed.
+///
+/// # Safety
+/// `bridge` must be null or live.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_disarm(bridge: *const TonewoodBridge) -> u64 {
+    // SAFETY: per the caller.
+    unsafe { command(bridge, || Some(Command::Disarm)) }
+}
+
+/// Software monitoring of one input channel; `on` is 0 or 1.
+///
+/// # Safety
+/// `bridge` must be null or live.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_set_monitored(
+    bridge: *const TonewoodBridge,
+    channel: u32,
+    on: u32,
+) -> u64 {
+    // SAFETY: per the caller.
+    unsafe {
+        command(bridge, || {
+            (on <= 1).then_some(Command::Monitored {
+                channel: channel as usize,
+                on: on == 1,
+            })
+        })
+    }
+}
+
+/// `mode` is a `TONEWOOD_MONITOR_*` value.
+///
+/// # Safety
+/// `bridge` must be null or live.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_set_monitoring_mode(
+    bridge: *const TonewoodBridge,
+    mode: u32,
+) -> u64 {
+    // SAFETY: per the caller.
+    unsafe {
+        command(bridge, || match mode {
+            TONEWOOD_MONITOR_SOFTWARE => Some(Command::Mode(MonitoringMode::Software)),
+            TONEWOOD_MONITOR_HARDWARE_DIRECT => Some(Command::Mode(MonitoringMode::HardwareDirect)),
+            _ => None,
+        })
+    }
+}
+
+/// Where the click goes. `to_mains` and `to_cue` are 0 or 1; gains are linear.
+///
+/// # Safety
+/// `bridge` must be null or live.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_set_click_routing(
+    bridge: *const TonewoodBridge,
+    to_mains: u32,
+    to_cue: u32,
+    mains_gain: f32,
+    cue_gain: f32,
+) -> u64 {
+    // SAFETY: per the caller.
+    unsafe {
+        command(bridge, || {
+            (to_mains <= 1 && to_cue <= 1).then_some(Command::Click {
+                to_mains: to_mains == 1,
+                to_cue: to_cue == 1,
+                mains_gain,
+                cue_gain,
+            })
+        })
+    }
+}
+
+/// "More Me (-1) <-> More Band (+1)".
+///
+/// # Safety
+/// `bridge` must be null or live.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_set_tilt(bridge: *const TonewoodBridge, tilt: f32) -> u64 {
+    // SAFETY: per the caller.
+    unsafe { command(bridge, || tilt.is_finite().then_some(Command::Tilt(tilt))) }
+}
+
+/// Headphone-only Comfort Reverb, 0 to 1.
+///
+/// # Safety
+/// `bridge` must be null or live.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_set_reverb_level(
+    bridge: *const TonewoodBridge,
+    level: f32,
+) -> u64 {
+    // SAFETY: per the caller.
+    unsafe {
+        command(bridge, || {
+            level.is_finite().then_some(Command::Reverb(level))
+        })
+    }
+}
+
+/// Rebuilds the device and MIDI port lists.
+///
+/// # Safety
+/// `bridge` must be null or live.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_refresh_devices(bridge: *const TonewoodBridge) -> u64 {
+    // SAFETY: per the caller.
+    unsafe { command(bridge, || Some(Command::Refresh)) }
+}
+
+fn input_kind(kind: u32) -> Option<InputKind> {
+    Some(match kind {
+        TONEWOOD_INPUT_MIC => InputKind::Mic,
+        TONEWOOD_INPUT_INSTRUMENT => InputKind::Instrument,
+        TONEWOOD_INPUT_LINE => InputKind::Line,
+        TONEWOOD_INPUT_DIGITAL => InputKind::Digital,
+        TONEWOOD_INPUT_UNKNOWN => InputKind::Unknown,
+        _ => return None,
+    })
+}
+
+fn output_role(role: u32) -> Option<OutputRole> {
+    Some(match role {
+        TONEWOOD_OUTPUT_MAINS => OutputRole::Mains,
+        TONEWOOD_OUTPUT_HEADPHONES => OutputRole::Headphones,
+        TONEWOOD_OUTPUT_OTHER => OutputRole::Other,
+        TONEWOOD_OUTPUT_UNKNOWN => OutputRole::Unknown,
+        _ => return None,
+    })
+}
+
+/// Names a 0-based input channel and says what is plugged in.
+///
+/// A device that is open keeps the kind it was opened with. When the new one
+/// differs (`TonewoodStatus.aliases_pending`, result `value0` = 1), software
+/// monitoring of every input is switched off, also during a take, and stays
+/// off until turned on again, even if the label is changed back. Meanwhile arm,
+/// punch-in and turning monitoring on answer
+/// `TONEWOOD_CODE_ALIASES_PENDING`, and a waiting punch-in is cancelled with
+/// it; a take already recording, punch-out, disarm and stop are unaffected.
+/// Playback and click keep their routing. Reopen the device, or change the
+/// label back.
+///
+/// # Safety
+/// `bridge` must be null or live; `uid` and `name` null or C strings.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_set_input_alias(
+    bridge: *const TonewoodBridge,
+    uid: *const c_char,
+    channel: u32,
+    name: *const c_char,
+    kind: u32,
+) -> u64 {
+    // SAFETY: per the caller.
+    unsafe {
+        command(bridge, || {
+            if channel as usize >= TONEWOOD_MAX_CHANNELS {
+                return None;
+            }
+            Some(Command::InputAlias {
+                uid: input(uid, TONEWOOD_UID_MAX)?,
+                channel,
+                name: input(name, TONEWOOD_NAME_MAX)?,
+                kind: input_kind(kind)?,
+            })
+        })
+    }
+}
+
+/// Names a 0-based output channel and says where it goes. A new role on an
+/// open device waits for the next open and switches software monitoring off,
+/// as for `tonewood_set_input_alias`.
+///
+/// # Safety
+/// `bridge` must be null or live; `uid` and `name` null or C strings.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_set_output_alias(
+    bridge: *const TonewoodBridge,
+    uid: *const c_char,
+    channel: u32,
+    name: *const c_char,
+    role: u32,
+) -> u64 {
+    // SAFETY: per the caller.
+    unsafe {
+        command(bridge, || {
+            if channel as usize >= TONEWOOD_MAX_CHANNELS {
+                return None;
+            }
+            Some(Command::OutputAlias {
+                uid: input(uid, TONEWOOD_UID_MAX)?,
+                channel,
+                name: input(name, TONEWOOD_NAME_MAX)?,
+                role: output_role(role)?,
+            })
+        })
+    }
+}
+
+/// Replaces the alias table with the file's; a missing file is an empty table.
+/// Do this before editing: it is what allows saving back to the file. Changed
+/// kinds or roles of an open device wait, as for `tonewood_set_input_alias`.
+///
+/// # Safety
+/// `bridge` must be null or live and `path` null or a C string.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_load_aliases(
+    bridge: *const TonewoodBridge,
+    path: *const c_char,
+) -> u64 {
+    // SAFETY: per the caller.
+    unsafe {
+        command(bridge, || {
+            input(path, TONEWOOD_PATH_MAX).map(|p| Command::LoadAliases(p.into()))
+        })
+    }
+}
+
+/// Atomically writes the alias table. An existing file is replaced only if it
+/// is the one this bridge last loaded or saved, compared by canonical path
+/// (`TONEWOOD_CODE_ALIAS_NOT_LOADED` otherwise). A corrupt or newer file is
+/// not replaced either.
+///
+/// # Safety
+/// `bridge` must be null or live and `path` null or a C string.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_save_aliases(
+    bridge: *const TonewoodBridge,
+    path: *const c_char,
+) -> u64 {
+    // SAFETY: per the caller.
+    unsafe {
+        command(bridge, || {
+            input(path, TONEWOOD_PATH_MAX).map(|p| Command::SaveAliases(p.into()))
+        })
+    }
+}
+
+/// Copies the current status. Lock-free; meant to be called every frame.
+/// Returns `TONEWOOD_OK`, or a negative code leaving `out` untouched.
+///
+/// # Safety
+/// `bridge` must be null or live and `out` null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_status(
+    bridge: *const TonewoodBridge,
+    out: *mut TonewoodStatus,
+) -> i32 {
+    guard(TONEWOOD_ERR_INTERNAL, || {
+        // SAFETY: per the caller.
+        let Some(bridge) = (unsafe { bridge.as_ref() }) else {
+            return TONEWOOD_ERR_NULL;
+        };
+        if out.is_null() {
+            return TONEWOOD_ERR_NULL;
+        }
+        match bridge.status() {
+            Some(status) => {
+                // SAFETY: per the caller.
+                unsafe { out.write(status) };
+                TONEWOOD_OK
+            }
+            None => TONEWOOD_ERR_BUSY,
+        }
+    })
+}
+
+/// Takes the oldest event. Returns 1 if `out` was written, 0 if there is none,
+/// or a negative code.
+///
+/// # Safety
+/// `bridge` must be null or live and `out` null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_poll_event(
+    bridge: *const TonewoodBridge,
+    out: *mut TonewoodEvent,
+) -> i32 {
+    guard(TONEWOOD_ERR_INTERNAL, || {
+        // SAFETY: per the caller.
+        let Some(bridge) = (unsafe { bridge.as_ref() }) else {
+            return TONEWOOD_ERR_NULL;
+        };
+        if out.is_null() {
+            return TONEWOOD_ERR_NULL;
+        }
+        match bridge.shared.events.pop() {
+            Some(event) => {
+                // SAFETY: per the caller.
+                unsafe { out.write(event) };
+                1
+            }
+            None => 0,
+        }
+    })
+}
+
+/// The current generation of the lists and their sizes.
+///
+/// # Safety
+/// `bridge` must be null or live and `out` null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_snapshot(
+    bridge: *const TonewoodBridge,
+    out: *mut TonewoodSnapshot,
+) -> i32 {
+    guard(TONEWOOD_ERR_INTERNAL, || {
+        // SAFETY: per the caller.
+        let Some(bridge) = (unsafe { bridge.as_ref() }) else {
+            return TONEWOOD_ERR_NULL;
+        };
+        if out.is_null() {
+            return TONEWOOD_ERR_NULL;
+        }
+        let lists = bridge.shared.lists.get();
+        let snapshot = TonewoodSnapshot {
+            generation: lists.generation,
+            device_count: lists.devices.len() as u32,
+            midi_port_count: lists.midi_ports.len() as u32,
+            alias_count: lists.aliases.len() as u32,
+            reserved: 0,
+        };
+        // SAFETY: per the caller.
+        unsafe { out.write(snapshot) };
+        TONEWOOD_OK
+    })
+}
+
+/// # Safety
+/// `bridge` must be null or live and `out` null or writable.
+unsafe fn item<T: Copy>(
+    bridge: *const TonewoodBridge,
+    generation: u64,
+    index: u32,
+    out: *mut T,
+    list: impl FnOnce(&publish::Lists) -> &[T],
+) -> i32 {
+    guard(TONEWOOD_ERR_INTERNAL, || {
+        // SAFETY: per the caller.
+        let Some(bridge) = (unsafe { bridge.as_ref() }) else {
+            return TONEWOOD_ERR_NULL;
+        };
+        if out.is_null() {
+            return TONEWOOD_ERR_NULL;
+        }
+        let lists = bridge.shared.lists.get();
+        if lists.generation != generation {
+            return TONEWOOD_ERR_STALE;
+        }
+        match list(&lists).get(index as usize) {
+            Some(&value) => {
+                // SAFETY: per the caller.
+                unsafe { out.write(value) };
+                TONEWOOD_OK
+            }
+            None => TONEWOOD_ERR_RANGE,
+        }
+    })
+}
+
+/// Device `index` of the lists at `generation`.
+///
+/// # Safety
+/// `bridge` must be null or live and `out` null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_device_at(
+    bridge: *const TonewoodBridge,
+    generation: u64,
+    index: u32,
+    out: *mut TonewoodDevice,
+) -> i32 {
+    // SAFETY: per the caller.
+    unsafe { item(bridge, generation, index, out, |l| &l.devices) }
+}
+
+/// MIDI port `index` of the lists at `generation`.
+///
+/// # Safety
+/// `bridge` must be null or live and `out` null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_midi_port_at(
+    bridge: *const TonewoodBridge,
+    generation: u64,
+    index: u32,
+    out: *mut TonewoodMidiPort,
+) -> i32 {
+    // SAFETY: per the caller.
+    unsafe { item(bridge, generation, index, out, |l| &l.midi_ports) }
+}
+
+/// Alias `index` of the lists at `generation`.
+///
+/// # Safety
+/// `bridge` must be null or live and `out` null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_alias_at(
+    bridge: *const TonewoodBridge,
+    generation: u64,
+    index: u32,
+    out: *mut TonewoodAlias,
+) -> i32 {
+    // SAFETY: per the caller.
+    unsafe { item(bridge, generation, index, out, |l| &l.aliases) }
 }

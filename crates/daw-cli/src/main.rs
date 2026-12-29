@@ -2,6 +2,7 @@
 //! verification runner (`daw-cli verify`) sharing the exact Rust audio kernel
 //! used by the macOS Tonewood application.
 
+mod bridge_checks;
 mod cabinet_checks;
 mod cabinet_cmd;
 mod compress_checks;
@@ -311,7 +312,10 @@ fn run_verify(json: bool) -> bool {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let tmp_wav = std::env::temp_dir().join(format!("tonewood_verify_{nanos}.wav"));
+    let tmp_wav = std::env::temp_dir().join(format!(
+        "tonewood_verify_{}_{nanos}.wav",
+        std::process::id()
+    ));
     let expected_ref = 48_000_u64 * 42 + 17;
     let mut spec = WavSpec::new(SampleRate::Hz48000, 2, WavBitDepth::Float32);
     spec.time_reference = expected_ref;
@@ -375,6 +379,7 @@ fn run_verify(json: bool) -> bool {
     // newer format
     // 25-29. P2.5 tempo map round trip, curves, odd bars, block size, cues off
     // the mains
+    // P2.1 peak meters and the app bridge on the simulated device
     // 30-35. P4.1 playing a song: null, placement, crossfade, block size and
     // workers, locate, a thousand clips
     // 36-39. P4.3 EQ: sweep, null, dynamics curve, automation
@@ -388,6 +393,7 @@ fn run_verify(json: bool) -> bool {
         .chain(monitor_checks::run_monitor_checks())
         .chain(project_checks::run_project_checks())
         .chain(tempo_checks::run_tempo_checks())
+        .chain(bridge_checks::run_bridge_checks())
         .chain(playback_checks::run_playback_checks())
         .chain(eq_checks::run_eq_checks())
         .chain(spectrum_checks::run_spectrum_checks())
