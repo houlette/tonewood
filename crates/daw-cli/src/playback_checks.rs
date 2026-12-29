@@ -37,18 +37,18 @@ fn record(bundle: &Path, name: &str, audio: &[Vec<f32>]) -> Result<Op, String> {
     })
 }
 
-fn new_song(dir: &Path) -> Result<(Project, PathBuf), String> {
+pub(crate) fn new_song(dir: &Path) -> Result<(Project, PathBuf), String> {
     let bundle = dir.join("Play.songproj");
     let project = Project::create(&bundle, "Play").map_err(text)?;
     Ok((project, bundle))
 }
 
-fn take(p: &mut Project, name: &str, audio: &[Vec<f32>]) -> Result<Id, String> {
+pub(crate) fn take(p: &mut Project, name: &str, audio: &[Vec<f32>]) -> Result<Id, String> {
     let op = record(p.path(), name, audio)?;
     Ok(p.apply("Take", &[op]).map_err(text)?.created[0])
 }
 
-fn add_clip(part: Id, take: Id, at: Position, frames: u64) -> Op {
+pub(crate) fn add_clip(part: Id, take: Id, at: Position, frames: u64) -> Op {
     Op::AddClip {
         part,
         lane: None,
@@ -59,7 +59,7 @@ fn add_clip(part: Id, take: Id, at: Position, frames: u64) -> Op {
     }
 }
 
-fn section(p: &mut Project, name: &str, length_ticks: i64) -> Result<Id, String> {
+pub(crate) fn section(p: &mut Project, name: &str, length_ticks: i64) -> Result<Id, String> {
     let arrangement = p.song().arrangements[0].id;
     let index = p.song().arrangements[0].order.len();
     let add = Op::AddSection {
@@ -73,13 +73,17 @@ fn section(p: &mut Project, name: &str, length_ticks: i64) -> Result<Id, String>
 }
 
 /// Saves, closes and reads the song back.
-fn saved(p: Project) -> Result<Song, String> {
+pub(crate) fn saved(p: Project) -> Result<Song, String> {
     let path = p.path().to_path_buf();
     p.close(WAIT).map_err(text)?;
     Ok(Project::open(&path).map_err(text)?.song().clone())
 }
 
-fn open(bundle: &Path, song: &Song, workers: usize) -> Result<(Player, PlayerAudio), String> {
+pub(crate) fn open(
+    bundle: &Path,
+    song: &Song,
+    workers: usize,
+) -> Result<(Player, PlayerAudio), String> {
     let config = PlayerConfig {
         worker_threads: workers,
         ..PlayerConfig::default()
@@ -87,7 +91,7 @@ fn open(bundle: &Path, song: &Song, workers: usize) -> Result<(Player, PlayerAud
     Player::open(bundle, song, config).map_err(text)
 }
 
-fn render(
+pub(crate) fn render(
     player: &mut Player,
     audio: &mut PlayerAudio,
     block: usize,
@@ -104,7 +108,7 @@ fn render(
     Ok(out)
 }
 
-fn noise(seed: u32, frames: usize) -> Vec<f32> {
+pub(crate) fn noise(seed: u32, frames: usize) -> Vec<f32> {
     let mut x = seed.wrapping_mul(2_654_435_761) | 1;
     (0..frames)
         .map(|_| {

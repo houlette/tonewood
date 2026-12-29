@@ -5,7 +5,9 @@ mod common;
 use common::*;
 use tonewood_dsp::{SampleRate, WavBitDepth};
 use tonewood_playback::{PlaybackError, Player, PlayerConfig};
-use tonewood_project::model::{Adjustment, Curve, CurvePoint, Extra, FadeOut, TempoPoint};
+use tonewood_project::model::{
+    Adjustment, Curve, CurvePoint, Extra, FadeOut, MixSnapshot, SnapshotValue, TempoPoint,
+};
 use tonewood_project::{Position, Target, PPQ};
 
 fn stereo(seed: u64, frames: usize) -> Vec<Vec<f32>> {
@@ -392,7 +394,7 @@ fn what_is_not_evaluated_is_said_in_plain_words() {
         id,
         arrangement,
         section,
-        target: Target::new(Some(part), "level"),
+        target: Target::new(Some(part), "shimmer"),
         value: -600,
         extra: Extra::new(),
     });
@@ -412,13 +414,48 @@ fn what_is_not_evaluated_is_said_in_plain_words() {
     rig.song.arrangements[0].fade_out = Some(FadeOut {
         start_ticks_before_end: 960,
         end_ticks_before_end: 0,
-        shape: "linear".into(),
+        shape: "spiral".into(),
         extra: Extra::new(),
     });
     let (player, _audio) = rig.open(config());
     let notes = player.notes().join("; ");
     assert!(!notes.contains("distance"), "{notes}");
-    for word in ["cathedral", "Wood Barn", "adjustment", "curve", "fade-out"] {
+    for word in [
+        "cathedral",
+        "Wood Barn",
+        "\"shimmer\" of \"Vocals\"",
+        "adjustment",
+        "\"level\" of the master",
+        "curve",
+        "fade-out",
+        "spiral",
+    ] {
         assert!(notes.contains(word), "{word}: {notes}");
     }
+
+    // What it does evaluate is not mentioned, nor what is not in use: another
+    // arrangement's, or a snapshot no section has.
+    rig.song.header.studio_room = None;
+    rig.song.arrangements[0].fade_out = None;
+    rig.song.adjustments[0].target.control = "level".into();
+    rig.song.curves[0].target.owner = Some(part);
+    let id = rig.id();
+    rig.song.mix_snapshots.push(MixSnapshot {
+        id,
+        name: "Spare".into(),
+        values: vec![SnapshotValue {
+            target: Target::new(Some(part), "shimmer"),
+            value: 1,
+            extra: Extra::new(),
+        }],
+        extra: Extra::new(),
+    });
+    let (player, _audio) = rig.open(config());
+    assert_eq!(player.notes().len(), 1, "{:?}", player.notes());
+
+    // A curve drawn with something newer is played without it, and says so.
+    let points = &mut rig.song.curves[0].points;
+    points[0].extra.insert("bend".into(), 500.into());
+    let (player, _audio) = rig.open(config());
+    assert!(player.notes()[0].contains("settings this version does not know"));
 }
