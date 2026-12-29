@@ -2,11 +2,15 @@
 //! verification runner (`daw-cli verify`) sharing the exact Rust audio kernel
 //! used by the macOS Tonewood application.
 
+mod bridge_checks;
+mod cabinet_checks;
+mod cabinet_cmd;
 mod compress_checks;
 mod compress_cmd;
 mod eq_checks;
 mod eq_cmd;
 mod graph_checks;
+mod hardware;
 mod headphones;
 mod loudness_checks;
 mod monitor_checks;
@@ -310,7 +314,10 @@ fn run_verify(json: bool) -> bool {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let tmp_wav = std::env::temp_dir().join(format!("tonewood_verify_{nanos}.wav"));
+    let tmp_wav = std::env::temp_dir().join(format!(
+        "tonewood_verify_{}_{nanos}.wav",
+        std::process::id()
+    ));
     let expected_ref = 48_000_u64 * 42 + 17;
     let mut spec = WavSpec::new(SampleRate::Hz48000, 2, WavBitDepth::Float32);
     spec.time_reference = expected_ref;
@@ -374,12 +381,14 @@ fn run_verify(json: bool) -> bool {
     // newer format
     // 25-29. P2.5 tempo map round trip, curves, odd bars, block size, cues off
     // the mains
+    // P2.1 peak meters and the app bridge on the simulated device
     // 30-35. P4.1 playing a song: null, placement, crossfade, block size and
     // workers, locate, a thousand clips
     // 36-39. P4.3 EQ: sweep, null, dynamics curve, automation
     // 40-43. P4.3 spectrum: level, EQ traces, masking, live tap
     // 44-47. P4.3 compressor: curves, null, timing, automation
-    // 48-51. P4.3 transient shaper: curves, null, hits, automation
+    // 48-52. P4.3 cabinet: null, timing, sample rates, files, automation
+    // 53-56. P4.3 transient shaper: curves, null, hits, automation
     // Last: P6.2 loudness and true-peak calibration, true-peak limiter
     for c in graph_checks::run_graph_checks()
         .into_iter()
@@ -387,10 +396,12 @@ fn run_verify(json: bool) -> bool {
         .chain(monitor_checks::run_monitor_checks())
         .chain(project_checks::run_project_checks())
         .chain(tempo_checks::run_tempo_checks())
+        .chain(bridge_checks::run_bridge_checks())
         .chain(playback_checks::run_playback_checks())
         .chain(eq_checks::run_eq_checks())
         .chain(spectrum_checks::run_spectrum_checks())
         .chain(compress_checks::run_compress_checks())
+        .chain(cabinet_checks::run_cabinet_checks())
         .chain(transient_checks::run_transient_checks())
         .chain(loudness_checks::run_loudness_checks())
     {
@@ -573,6 +584,8 @@ fn print_usage() {
                             [:<THRESHOLD>/<RATIO>/<RANGE dB>] to make it dynamic\n\
            daw-cli spectrum --input <PATH> [--band <BAND> ...] [--against <PATH> ...]\n\
                       [--csv <PATH>]\n\
+           daw-cli cabinet --input <PATH> --ir <PATH> --output <PATH> [--blend 1.0]\n\
+                      [--output-gain 0.0 | --match] [--bit-depth 32f|24]\n\
            daw-cli project new <NAME.songproj> [--title <TITLE>]\n\
            daw-cli project info|check <NAME.songproj>\n\
            daw-cli project click <NAME.songproj> --out <PATH> [--sample-rate 48000] [--cues]\n\
@@ -580,6 +593,7 @@ fn print_usage() {
                                   [--bit-depth 32f|24] [--allow-missing]\n\
                                   [--gain-db 0.0] [--limit <CEILING dBTP>]"
     );
+    eprintln!("\n{}", hardware::USAGE);
 }
 
 fn run_graph_bench_cmd(args: Vec<String>) -> Result<(), String> {
@@ -885,6 +899,10 @@ fn run_stream_bench_cmd(args: Vec<String>) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+    // Streaming holds a file open per voice; see `open_files`.
+    if let Err(e) = tonewood_kernel::open_files::raise_open_file_limit() {
+        eprintln!("warning: could not raise the open file limit: {e}");
+    }
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
         print_usage();
@@ -984,6 +1002,13 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        "cabinet" => match cabinet_cmd::run_cabinet_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
         "compress" => match compress_cmd::run_compress_cmd(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
@@ -1024,10 +1049,17 @@ fn main() -> ExitCode {
             print_usage();
             ExitCode::SUCCESS
         }
-        other => {
-            eprintln!("error: unknown subcommand '{other}'");
-            print_usage();
-            ExitCode::FAILURE
-        }
+        other => match hardware::run(other, &args) {
+            Some(Ok(())) => ExitCode::SUCCESS,
+            Some(Err(err)) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+            None => {
+                eprintln!("error: unknown subcommand '{other}'");
+                print_usage();
+                ExitCode::FAILURE
+            }
+        },
     }
 }

@@ -130,6 +130,20 @@ impl IoAliases {
         self.outputs.get(&(device_uid.to_string(), channel))
     }
 
+    /// Every named input, by device and channel.
+    pub fn inputs(&self) -> impl Iterator<Item = (&str, u32, &InputAlias)> {
+        self.inputs
+            .iter()
+            .map(|((uid, ch), a)| (uid.as_str(), *ch, a))
+    }
+
+    /// Every named output, by device and channel.
+    pub fn outputs(&self) -> impl Iterator<Item = (&str, u32, &OutputAlias)> {
+        self.outputs
+            .iter()
+            .map(|((uid, ch), a)| (uid.as_str(), *ch, a))
+    }
+
     pub fn input_kind(&self, device_uid: &str, channel: u32) -> InputKind {
         self.input(device_uid, channel)
             .map_or(InputKind::Unknown, |a| a.kind)

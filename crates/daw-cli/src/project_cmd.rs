@@ -52,6 +52,10 @@ fn print_info(found: &Inspection) {
         h.time_signature.unit,
         found.document.format_version
     );
+    match song.studio_room() {
+        Ok(room) => println!("  Studio Room: {}", room.title()),
+        Err(name) => println!("  Studio Room: {name:?}, which this version does not have"),
+    }
     for a in &song.arrangements {
         let active = if a.id == h.active_arrangement {
             " (active)"
@@ -94,11 +98,34 @@ fn print_info(found: &Inspection) {
             .filter_map(|x| x.as_deref())
             .collect();
         let clips = song.clips.iter().filter(|c| c.part == part.id).count();
+        let distance = match part.distance {
+            0 => String::new(),
+            d => format!("  distance {}%", f64::from(d) / 10.0),
+        };
         println!(
-            "  {:<18} {clips} clip(s)  {}",
+            "  {:<18} {clips} clip(s){distance}  {}",
             part.name,
             badges.join(" · ")
         );
+        for m in &part.make_room {
+            let Some(owner) = song.part_of(m.key) else {
+                continue;
+            };
+            let lane = owner.lanes.iter().find(|l| l.id == m.key);
+            let lane = lane.map_or(String::new(), |l| format!(", {}", l.name));
+            let band = match m.known_band() {
+                Ok(band) => {
+                    let [low, high] = band.range_hz();
+                    format!("{low}-{high} Hz")
+                }
+                Err(name) => format!("{name:?}, which this version does not have"),
+            };
+            println!(
+                "    makes room for {}{lane}: {}% ({band})",
+                owner.name,
+                f64::from(m.amount) / 10.0
+            );
+        }
     }
     println!(
         "  {} take(s), {} undo and {} redo step(s)",
