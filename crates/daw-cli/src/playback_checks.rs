@@ -8,7 +8,7 @@ use tonewood_dsp::{
     compute_null_report, read_bwf_wav, write_bwf_wav, SampleRate, WavBitDepth, WavSpec,
     DEFAULT_NULL_GATE_DBFS,
 };
-use tonewood_playback::{Player, PlayerAudio, PlayerConfig};
+use tonewood_playback::{Player, PlayerAudio, PlayerConfig, FADE_MS};
 use tonewood_project::model::{Extra, TempoPoint};
 use tonewood_project::{Id, Op, Position, Project, Song, PPQ};
 
@@ -288,9 +288,15 @@ fn check_locate(dir: &Path) -> Outcome {
     let (song, bundle) = mixed(dir)?;
     let (mut player, mut audio) = open(&bundle, &song, 0)?;
     let whole = render(&mut player, &mut audio, 4096)?;
+    let fade = (48.0 * FADE_MS) as usize;
     audio.play();
+    play(&mut player, &mut audio, fade);
     for at in [40_000_usize, 0, 9_999, 10_000, 55_000, 123, 123] {
         audio.locate(at as i64);
+        // The end of the last place, then the fade into this one.
+        play(&mut player, &mut audio, fade);
+        play(&mut player, &mut audio, fade);
+        let at = at + fade;
         player.fill();
         let mut out = [[0.0_f32; 700], [0.0_f32; 700]];
         let [left, right] = &mut out;
@@ -302,6 +308,56 @@ fn check_locate(dir: &Path) -> Outcome {
     }
     ensure(audio.underrun_frames() == 0, "underran after a locate")?;
     Ok("7 locates, back and forth, match playing through".into())
+}
+
+/// Plays on for `frames` and returns the left side.
+fn play(player: &mut Player, audio: &mut PlayerAudio, frames: usize) -> Vec<f32> {
+    let (mut left, mut right) = (vec![0.0; frames], vec![0.0; frames]);
+    player.fill();
+    audio.process(&mut [&mut left, &mut right], frames);
+    left
+}
+
+fn check_transport_fades(dir: &Path) -> Outcome {
+    let (mut p, bundle) = new_song(dir)?;
+    let t = take(&mut p, "Steady", &[vec![1.0; 200_000]])?;
+    let part = p.song().parts[0].id;
+    p.apply("Clip", &[add_clip(part, t, Position::in_song(0), 200_000)])
+        .map_err(text)?;
+    let song = saved(p)?;
+    let allowed = 1.5 / (48.0 * FADE_MS) as f32;
+    let mut largest = 0.0_f32;
+    for block in [1, 128, 1000] {
+        let (mut player, mut audio) = open(&bundle, &song, 0)?;
+        let mut out = Vec::new();
+        for turn in 0..6 {
+            match turn {
+                0 | 2 => audio.play(),
+                1 | 5 => audio.stop(),
+                _ => audio.locate(turn * 20_000),
+            }
+            let held = audio.position();
+            for _ in 0..3000 / block {
+                out.extend(play(&mut player, &mut audio, block));
+            }
+            if !audio.is_playing() {
+                ensure(audio.position() == held, "the playhead moved after a stop")?;
+                ensure(out.last() == Some(&0.0), "still sounding after a stop")?;
+            } else {
+                ensure(out.last() == Some(&1.0), "not at full level")?;
+            }
+        }
+        let steps = out.windows(2).map(|w| (w[1] - w[0]).abs());
+        largest = steps.fold(largest.max(out[0].abs()), f32::max);
+        ensure(audio.underrun_frames() == 0, "underran")?;
+    }
+    ensure(
+        largest <= allowed * 1.001,
+        &format!("a step of {largest}, more than {allowed}"),
+    )?;
+    Ok(format!(
+        "largest step {largest:.5} of full scale over play, stop and locate"
+    ))
 }
 
 /// Runs `project render` in a process allowed `limit` open files.
@@ -363,6 +419,7 @@ pub fn run_playback_checks() -> Vec<GraphCheck> {
         run("playback_crossfade_power", check_crossfade),
         run("playback_block_and_workers", check_blocks),
         run("playback_locate", check_locate),
+        run("playback_transport_fades", check_transport_fades),
         run("playback_1000_clips", check_many_clips),
     ]
 }
