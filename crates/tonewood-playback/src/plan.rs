@@ -10,11 +10,13 @@ use std::sync::Arc;
 use rtsan_standalone::nonblocking;
 use tonewood_dsp::{OnePoleSmoother, SampleRate};
 use tonewood_kernel::{
-    AtomicF32, CompiledGraph, GraphConfig, GraphError, GraphSpec, NodeKind, Port,
+    AtomicF32, CompiledGraph, GraphConfig, GraphError, GraphSpec, NodeKind, Port, SharedProcessor,
     DEFAULT_SMOOTHING_MS,
 };
 
+use crate::carve::SharedCarve;
 use crate::ring::Ring;
+use crate::room::SharedRoom;
 
 /// One smoothed gain.
 pub(crate) struct Control {
@@ -73,15 +75,37 @@ pub(crate) struct PlanSource {
     pub part: usize,
 }
 
-/// A Band Part's fader, left and right: level, pan, mute and solo together.
-pub(crate) type Strip = [Arc<Control>; 2];
+/// A Band Part's fader, with level, pan, mute, solo and distance together:
+/// left and right of its direct sound, then of what it sends to the room.
+pub(crate) type Strip = [Arc<Control>; STRIP];
+pub(crate) const STRIP: usize = 4;
+
+/// Where the sound that room is made for comes from: before that part's own
+/// carves and fader, so parts may make room for each other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tap {
+    /// Index into the sources of the plan.
+    Source(usize),
+    /// Index into the parts of the plan.
+    Part(usize),
+    /// It has nothing to play.
+    Silent,
+}
+
+pub(crate) struct PlanCarve {
+    pub carve: Arc<SharedCarve>,
+    /// Index into the parts of the plan: the one that is carved.
+    pub part: usize,
+    pub tap: Tap,
+}
 
 pub(crate) struct Plan {
     pub sources: Vec<PlanSource>,
     pub strips: Vec<Strip>,
+    pub carves: Vec<Arc<SharedCarve>>,
     pub graph: CompiledGraph,
-    /// Planar graph inputs: two channels per source, then two per part
-    /// carrying its fader's ramp.
+    /// Planar graph inputs: two channels per source, then [`STRIP`] per part
+    /// carrying its fader's ramps.
     pub staging: Vec<f32>,
     /// Room for a slice per input, refilled each block without allocating.
     pub inputs: Vec<&'static [f32]>,
@@ -92,38 +116,68 @@ impl Plan {
     pub fn new(
         sources: Vec<PlanSource>,
         strips: Vec<Strip>,
+        carves: Vec<PlanCarve>,
+        room: &Arc<SharedRoom>,
         max_frames: usize,
     ) -> Result<Self, GraphError> {
         let mut spec = GraphSpec::new();
         let master = spec.add_node(NodeKind::MasterOutput);
+        // SAFETY: once in this graph, and a player's plans are only ever
+        // processed by its one audio half, one at a time.
+        let studio = unsafe { spec.add_shared(Arc::clone(room) as Arc<dyn SharedProcessor>) };
+        spec.connect(studio, master);
         let buses: Vec<_> = (0..strips.len())
-            .map(|i| {
-                let bus = spec.add_node(NodeKind::GroupBus);
-                let ramp = spec.add_node(NodeKind::Input {
-                    first_channel: 2 * (sources.len() + i),
+            .map(|_| spec.add_node(NodeKind::GroupBus))
+            .collect();
+        let inputs: Vec<_> = sources
+            .iter()
+            .enumerate()
+            .map(|(i, source)| {
+                let input = spec.add_node(NodeKind::Input {
+                    first_channel: 2 * i,
                 });
-                // The fader multiplies the part's sum by its ramp.
-                let fader = spec.add_node(NodeKind::SidechainVca);
-                spec.connect(bus, fader)
-                    .connect_with(ramp, fader, Port::Sidechain, 1.0)
-                    .connect(fader, master);
-                bus
+                spec.connect(input, buses[source.part]);
+                input
             })
             .collect();
-        for (i, source) in sources.iter().enumerate() {
-            let input = spec.add_node(NodeKind::Input {
-                first_channel: 2 * i,
-            });
-            spec.connect(input, buses[source.part]);
+        // Each part's sound after its carves, one after another.
+        let mut carved = buses.clone();
+        for c in &carves {
+            // SAFETY: as for the room; each carve is in the list once.
+            let node = unsafe { spec.add_shared(Arc::clone(&c.carve) as Arc<dyn SharedProcessor>) };
+            spec.connect(carved[c.part], node);
+            match c.tap {
+                Tap::Source(i) => {
+                    spec.connect_with(inputs[i], node, Port::Sidechain, 1.0);
+                }
+                Tap::Part(i) => {
+                    spec.connect_with(buses[i], node, Port::Sidechain, 1.0);
+                }
+                Tap::Silent => {}
+            }
+            carved[c.part] = node;
+        }
+        for (i, sound) in carved.into_iter().enumerate() {
+            for (pair, to) in [master, studio].into_iter().enumerate() {
+                let ramp = spec.add_node(NodeKind::Input {
+                    first_channel: 2 * sources.len() + STRIP * i + 2 * pair,
+                });
+                // Multiplies the part's sum by the ramp.
+                let fader = spec.add_node(NodeKind::SidechainVca);
+                spec.connect(sound, fader)
+                    .connect_with(ramp, fader, Port::Sidechain, 1.0)
+                    .connect(fader, to);
+            }
         }
         let graph = spec.compile(GraphConfig {
             num_channels: 2,
             max_frames,
         })?;
-        let channels = 2 * (sources.len() + strips.len());
+        let channels = 2 * sources.len() + STRIP * strips.len();
         Ok(Self {
             sources,
             strips,
+            carves: carves.into_iter().map(|c| c.carve).collect(),
             graph,
             staging: vec![0.0; channels * max_frames],
             inputs: Vec::with_capacity(channels),

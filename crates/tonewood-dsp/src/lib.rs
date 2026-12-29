@@ -5,6 +5,7 @@
 pub mod buffer;
 pub mod cabinet;
 pub mod channel_reverb;
+pub mod carve;
 pub mod click;
 pub mod compressor;
 pub mod cue;
@@ -20,6 +21,7 @@ pub mod section_cue;
 pub mod signal;
 pub mod smoothing;
 pub mod spectrum;
+pub mod studio_room;
 pub mod tempo_map;
 mod true_peak;
 pub mod verify;
@@ -34,6 +36,7 @@ pub use channel_reverb::{
     ChannelReverb, ReverbKind, ReverbSettings, REVERB_BLEND, REVERB_DAMPING_HZ, REVERB_DECAY_SECS,
     REVERB_LOW_CUT_HZ, REVERB_PREDELAY_MS,
 };
+pub use carve::{Carve, ClearBand};
 pub use click::{
     mix_click, ClickConfig, ClickGenerator, ClickRouting, TapTempo, MAX_BPM, MIN_BPM,
     TEMPO_HISTORY_CAPACITY,
@@ -58,6 +61,7 @@ pub use smoothing::OnePoleSmoother;
 pub use spectrum::{
     spectrum_hz, Averaging, Spectrum, SpectrumAnalyzer, SPECTRUM_HZ, SPECTRUM_POINTS,
 };
+pub use studio_room::{StudioRoom, StudioRooms};
 pub use tempo_map::{
     Beat, MeterChange, TempoChange, TempoMap, TempoMapError, MAX_BEND, MAX_MAP_TICK,
     TICKS_PER_QUARTER,

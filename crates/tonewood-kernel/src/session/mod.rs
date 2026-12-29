@@ -25,6 +25,7 @@
 mod callback;
 mod fault;
 mod hal;
+mod meters;
 mod probe;
 
 use std::fmt;
@@ -34,12 +35,14 @@ use std::sync::Arc;
 
 use rtsan_standalone::nonblocking;
 use tonewood_dsp::{
-    ClickConfig, ClickGenerator, ClickRouting, SampleRate, WavError, WavLayout, WavSpec,
+    ClickConfig, ClickGenerator, ClickRouting, MapClick, SampleRate, TempoMap, WavError, WavLayout,
+    WavSpec,
 };
 
 pub use callback::CallbackCell;
 pub use fault::{device_change, DeviceState, Fault, FaultCell, Watchdog};
 pub use hal::{HalBuffer, SessionCallback};
+pub use meters::PeakMeters;
 pub use probe::{detect_ping, ping_signal, Detection, PING_LEN};
 
 use crate::capture::{capture_channel, CaptureConfig, CaptureStatus, CaptureTap, CaptureWriter};
@@ -54,8 +57,10 @@ use crate::monitor::{
     MAX_PROBE_LEVEL,
 };
 use crate::queue::{spsc_channel, SpscConsumer, SpscProducer};
+use crate::rcu::{swap_channel, SwapPublisher, SwapReceiver, DEFAULT_SWAP_CAPACITY};
 use crate::sample_ring::{sample_ring, SampleRingConsumer, SampleRingProducer};
 use crate::scheduler::WorkgroupHandle;
+use crate::seqlock::SeqCell;
 use crate::streaming::StreamVoice;
 use fault::SleepDetector;
 use probe::Tone;
@@ -83,6 +88,9 @@ pub struct SessionConfig {
     pub workgroup: Option<WorkgroupHandle>,
     /// Longest ping window.
     pub ping_frames: usize,
+    /// Raw input and final output peaks. Shared so that a reader can outlive
+    /// the session.
+    pub meters: Arc<PeakMeters>,
 }
 
 impl SessionConfig {
@@ -97,6 +105,7 @@ impl SessionConfig {
             worker_threads: 0,
             workgroup: None,
             ping_frames: sample_rate.as_hz() as usize / 2,
+            meters: Arc::default(),
         }
     }
 }
@@ -107,6 +116,8 @@ pub enum SessionError {
     TooManyVoices,
     Graph(GraphError),
     Monitor(MonitorError),
+    /// The tempo map was made for another sample rate.
+    WrongRate,
     /// The audio thread has not taken earlier commands; nothing changed.
     Busy,
 }
@@ -118,6 +129,7 @@ impl fmt::Display for SessionError {
             SessionError::TooManyVoices => f.write_str("too many voices"),
             SessionError::Graph(e) => write!(f, "{e}"),
             SessionError::Monitor(e) => write!(f, "{e}"),
+            SessionError::WrongRate => f.write_str("the tempo map has another sample rate"),
             SessionError::Busy => f.write_str("the audio command queue is full"),
         }
     }
@@ -202,8 +214,19 @@ enum Command {
     StopProbe,
 }
 
+/// The transport position and the host time it was valid at, read as one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TransportClock {
+    /// Transport frame of the first sample of a block.
+    pub frame: u64,
+    /// [`BlockTime::host_ns`] of that block.
+    pub host_ns: u64,
+    pub playing: bool,
+}
+
 #[derive(Debug, Default)]
 struct Shared {
+    clock: SeqCell<3>,
     position: AtomicU64,
     playing: AtomicBool,
     recording: AtomicBool,
@@ -247,6 +270,10 @@ pub struct SessionAudio {
     graph: GraphEngine,
     playback: [Box<[f32]>; 2],
     click: ClickGenerator,
+    map_click: MapClick,
+    /// What the click follows, if there is one, instead of its own tempo.
+    tempo_map: Box<Option<TempoMap>>,
+    tempo_maps: SwapReceiver<Option<TempoMap>>,
     click_buffer: Box<[f32]>,
     midi: Option<MidiMerger>,
     midi_out: SpscProducer<BlockMidiEvent>,
@@ -257,6 +284,7 @@ pub struct SessionAudio {
     ping_ring: SampleRingProducer,
     ping_frames: usize,
     sleep: SleepDetector,
+    meters: Arc<PeakMeters>,
     playing: bool,
     position: u64,
     /// Sample clock of the device since the session started.
@@ -302,10 +330,12 @@ pub struct SessionStatus {
 
 /// Non-real-time side of a session.
 pub struct SessionController {
+    rate: SampleRate,
     monitor: MonitorController,
     graph: GraphController,
     writer: CaptureWriter,
     commands: SpscProducer<Command>,
+    tempo_maps: SwapPublisher<Option<TempoMap>>,
     sent: u64,
     shared: Arc<Shared>,
     faults: Arc<FaultCell>,
@@ -390,16 +420,19 @@ pub fn build_session(
         max_block_frames: chunk,
     });
     let (command_tx, command_rx) = spsc_channel(COMMANDS);
+    let (map_tx, map_rx) = swap_channel(DEFAULT_SWAP_CAPACITY);
     let (midi_tx, midi_rx) = spsc_channel(MIDI_QUEUE);
     let (ping_tx, ping_rx) = sample_ring(config.ping_frames.max(PING_LEN));
     let shared = Arc::new(Shared::default());
     let faults = Arc::new(FaultCell::default());
 
     let controller = SessionController {
+        rate,
         monitor: monitor_ctl,
         graph: graph_ctl,
         writer,
         commands: command_tx,
+        tempo_maps: map_tx,
         sent: 0,
         shared: Arc::clone(&shared),
         faults: Arc::clone(&faults),
@@ -412,6 +445,10 @@ pub fn build_session(
         take: Take::Disarmed,
     };
     let voice_buffer = vec![0.0_f32; voices.len() * 2 * chunk].into_boxed_slice();
+    let click = ClickConfig {
+        sample_rate: rate,
+        ..ClickConfig::default()
+    };
     let audio = SessionAudio {
         rate,
         chunk,
@@ -424,10 +461,10 @@ pub fn build_session(
         voice_buffer,
         graph,
         playback: [buffer(), buffer()],
-        click: ClickGenerator::new(ClickConfig {
-            sample_rate: rate,
-            ..ClickConfig::default()
-        }),
+        click: ClickGenerator::new(click),
+        map_click: MapClick::new(click),
+        tempo_map: Box::new(None),
+        tempo_maps: map_rx,
         click_buffer: buffer(),
         midi,
         midi_out: midi_tx,
@@ -438,6 +475,7 @@ pub fn build_session(
         ping_ring: ping_tx,
         ping_frames: config.ping_frames.max(PING_LEN),
         sleep: SleepDetector::default(),
+        meters: config.meters,
         playing: false,
         position: 0,
         device_frames: 0,
@@ -481,6 +519,10 @@ impl SessionAudio {
         }
         self.apply_commands();
         self.watch_inputs(inputs, frames);
+        self.meters.inputs(inputs, frames);
+        self.shared
+            .clock
+            .write([self.position, time.host_ns, u64::from(self.playing)]);
 
         let mut start = 0;
         while start < frames {
@@ -493,6 +535,7 @@ impl SessionAudio {
                 rest.fill(0.0);
             }
         }
+        self.meters.outputs(outputs, frames);
         self.faults.ran();
         self.publish();
     }
@@ -512,6 +555,7 @@ impl SessionAudio {
 
     #[nonblocking]
     fn apply_commands(&mut self) {
+        self.tempo_maps.take_latest(&mut self.tempo_map);
         let mut done = 0;
         while let Some(command) = self.commands.try_pop() {
             match command {
@@ -666,10 +710,10 @@ impl SessionAudio {
 
         // 3. Click.
         if let Some(click) = self.click_buffer.get_mut(..n) {
-            if self.playing {
-                self.click.process(self.position, click);
-            } else {
-                click.fill(0.0);
+            match self.tempo_map.as_ref() {
+                _ if !self.playing => click.fill(0.0),
+                Some(map) => self.map_click.render(map, self.position as i64, click),
+                None => self.click.process(self.position, click),
             }
         }
 
@@ -800,8 +844,18 @@ impl SessionController {
         self.send(Command::Locate(frame)).map(drop)
     }
 
+    /// The click's tempo while it follows no map.
     pub fn set_bpm(&mut self, bpm: f64) -> Result<(), SessionError> {
         self.send(Command::Bpm(bpm)).map(drop)
+    }
+
+    /// Makes the click follow `map` from the next block on, or with `None` its
+    /// own steady tempo again. The map's sample rate must be the session's.
+    pub fn set_tempo_map(&mut self, map: Option<TempoMap>) -> Result<(), SessionError> {
+        if map.as_ref().is_some_and(|m| m.sample_rate() != self.rate) {
+            return Err(SessionError::WrongRate);
+        }
+        self.tempo_maps.publish(map).map_err(|_| SessionError::Busy)
     }
 
     /// Settings in force (or queued for the next block).
@@ -812,6 +866,14 @@ impl SessionController {
     pub fn set_monitored(&mut self, channel: usize, on: bool) -> Result<(), SessionError> {
         self.monitor
             .set_monitored(channel, on)
+            .map_err(SessionError::Monitor)
+    }
+
+    /// Takes every input out of the software mix in one update, so a full
+    /// queue delays all of them or none.
+    pub fn stop_monitoring(&mut self) -> Result<(), SessionError> {
+        self.monitor
+            .update(|s| s.inputs.iter_mut().for_each(|i| i.monitored = false))
             .map_err(SessionError::Monitor)
     }
 
@@ -853,6 +915,42 @@ impl SessionController {
             midi_dropped: self.shared.midi_dropped.load(Ordering::Relaxed),
             workgroup_threads: self.shared.workgroup_threads.load(Ordering::Relaxed) as usize,
         }
+    }
+
+    /// The last block's transport clock; `None` if the audio thread was
+    /// writing it for the whole time.
+    pub fn transport_clock(&self) -> Option<TransportClock> {
+        let [frame, host_ns, playing] = self.shared.clock.read()?;
+        Some(TransportClock {
+            frame,
+            host_ns,
+            playing: playing != 0,
+        })
+    }
+
+    /// Whether a take is armed, punched in, or punched out and not disarmed,
+    /// or the inputs are armed for the latch test.
+    pub fn armed(&self) -> bool {
+        self.take != Take::Disarmed
+            || self
+                .monitor
+                .settings()
+                .is_some_and(|s| s.inputs.iter().any(|i| i.armed))
+    }
+
+    /// Whether punch-in was sent and punch-out was not.
+    pub fn punched_in(&self) -> bool {
+        matches!(self.take, Take::In { .. })
+    }
+
+    /// Whether the take file is armed and was never punched in.
+    pub fn awaiting_punch_in(&self) -> bool {
+        matches!(self.take, Take::Armed { .. })
+    }
+
+    /// Frames lost to a full capture ring since the session started.
+    pub fn capture_dropped_frames(&self) -> u64 {
+        self.writer.dropped_frames()
     }
 
     /// Shared with device listeners, which raise faults on it.

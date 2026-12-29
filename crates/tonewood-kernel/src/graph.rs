@@ -19,6 +19,7 @@
 //! and [`NodeKind::MasterOutput`] sum their inputs at 64-bit double precision.
 
 use std::fmt;
+use std::sync::Arc;
 
 use rtsan_standalone::nonblocking;
 use tonewood_dsp::{DelayLine, MasterBusAccumulator64, PlanarAudioBuffer};
@@ -66,6 +67,30 @@ pub enum NodeKind {
     /// 64-bit double-precision master bus feeding the device output.
     /// Exactly one per graph.
     MasterOutput,
+    /// A [`SharedProcessor`], by its place in the spec. Made by
+    /// [`GraphSpec::add_shared`].
+    Shared { index: usize },
+}
+
+/// A processor whose state is not part of any one graph, so that it carries on
+/// when a graph is replaced by an edited one: a reverb goes on ringing.
+///
+/// It works on the sum of its main inputs, and may listen to the sum of its
+/// sidechain inputs (silence without any). It must meet the audio thread's rules:
+/// no allocation, locks or system calls. It adds no latency for PDC.
+pub trait SharedProcessor: fmt::Debug + Send + Sync {
+    /// Fills the first `frames` frames of every channel of `output`.
+    ///
+    /// # Safety
+    /// Never called again before it has returned, from any thread, and calls
+    /// on different threads are synchronized with each other.
+    unsafe fn process(
+        &self,
+        input: &PlanarAudioBuffer,
+        sidechain: &PlanarAudioBuffer,
+        output: &mut PlanarAudioBuffer,
+        frames: usize,
+    );
 }
 
 impl NodeKind {
@@ -80,7 +105,7 @@ impl NodeKind {
 
     #[inline]
     fn accepts_sidechain(&self) -> bool {
-        matches!(self, NodeKind::SidechainVca)
+        matches!(self, NodeKind::SidechainVca | NodeKind::Shared { .. })
     }
 
     #[inline]
@@ -110,6 +135,8 @@ pub enum GraphError {
     SidechainNotSupported(NodeId),
     InputNodeHasIncomingEdges(NodeId),
     InvalidChannelCount,
+    /// Names no processor of the spec, or one another node already runs.
+    InvalidSharedNode(NodeId),
     TooManyNodes(usize),
 }
 
@@ -133,6 +160,9 @@ impl fmt::Display for GraphError {
                 write!(f, "input node {} cannot have incoming edges", id.0)
             }
             GraphError::InvalidChannelCount => write!(f, "graph channel count must be >= 1"),
+            GraphError::InvalidSharedNode(id) => {
+                write!(f, "node {} has no shared processor of its own", id.0)
+            }
             GraphError::TooManyNodes(n) => {
                 write!(
                     f,
@@ -157,6 +187,7 @@ pub struct GraphConfig {
 pub struct GraphSpec {
     nodes: Vec<NodeKind>,
     edges: Vec<Edge>,
+    shared: Vec<Arc<dyn SharedProcessor>>,
 }
 
 impl GraphSpec {
@@ -169,6 +200,19 @@ impl GraphSpec {
         let id = NodeId(self.nodes.len() as u32);
         self.nodes.push(kind);
         id
+    }
+
+    /// Adds a node that runs `processor`.
+    ///
+    /// # Safety
+    /// `processor` must be in this spec once only, and no two graphs holding
+    /// it, whether from this spec or another, may be processed at the same
+    /// time. Swapping one for the other on the audio thread is fine.
+    pub unsafe fn add_shared(&mut self, processor: Arc<dyn SharedProcessor>) -> NodeId {
+        self.shared.push(processor);
+        self.add_node(NodeKind::Shared {
+            index: self.shared.len() - 1,
+        })
     }
 
     /// Connects `from -> to` on the main port at unity gain.
@@ -227,6 +271,17 @@ impl GraphSpec {
             }
         }
         let master = master.ok_or(GraphError::MissingMasterOutput)?;
+        // `add_node` takes any kind, so a shared node need not have come from
+        // `add_shared`, whose caller vouches for each processor running once.
+        let mut used = vec![false; self.shared.len()];
+        for (i, kind) in self.nodes.iter().enumerate() {
+            if let NodeKind::Shared { index } = *kind {
+                match used.get_mut(index) {
+                    Some(used) if !*used => *used = true,
+                    _ => return Err(GraphError::InvalidSharedNode(NodeId(i as u32))),
+                }
+            }
+        }
 
         let mut incoming: Vec<Vec<usize>> = vec![Vec::new(); n];
         let mut outgoing: Vec<Vec<usize>> = vec![Vec::new(); n];
@@ -342,10 +397,16 @@ impl GraphSpec {
                 NodeKind::SidechainVca => Processor::SidechainVca,
                 NodeKind::GroupBus => Processor::GroupBus,
                 NodeKind::MasterOutput => Processor::MasterOutput,
+                NodeKind::Shared { index } => Processor::Shared {
+                    processor: Arc::clone(&self.shared[index]),
+                },
             };
             let needs_f32_in = matches!(
                 kind,
-                NodeKind::Gain { .. } | NodeKind::Latency { .. } | NodeKind::SidechainVca
+                NodeKind::Gain { .. }
+                    | NodeKind::Latency { .. }
+                    | NodeKind::SidechainVca
+                    | NodeKind::Shared { .. }
             );
             nodes.push(NodeRuntime {
                 id: NodeId(spec_idx as u32),
@@ -428,6 +489,7 @@ pub(crate) enum Processor {
     SidechainVca,
     GroupBus,
     MasterOutput,
+    Shared { processor: Arc<dyn SharedProcessor> },
 }
 
 /// Fully pre-allocated runtime node.
@@ -529,7 +591,8 @@ impl CompiledGraph {
         }
     }
 
-    /// Clears every delay line (PDC and latency processors).
+    /// Clears every delay line (PDC and latency processors). Shared
+    /// processors are left alone.
     pub fn reset(&mut self) {
         for node in &mut self.nodes {
             for e in &mut node.inputs {
@@ -607,7 +670,10 @@ pub(crate) unsafe fn process_node(nodes: *mut NodeRuntime, idx: usize, io: &Bloc
                 sum64.write_to_f32(ch, out.channel_mut(ch, frames));
             }
         }
-        Processor::Gain { .. } | Processor::Latency { .. } | Processor::SidechainVca => {
+        Processor::Gain { .. }
+        | Processor::Latency { .. }
+        | Processor::SidechainVca
+        | Processor::Shared { .. } => {
             main_in.clear(frames);
             side_in.clear(frames);
             for edge in inputs.iter_mut() {
@@ -658,6 +724,11 @@ pub(crate) unsafe fn process_node(nodes: *mut NodeRuntime, idx: usize, io: &Bloc
                         }
                     }
                 }
+                Processor::Shared { processor } => {
+                    // SAFETY: `compile` made sure that one node runs it, and
+                    // the caller of `add_shared` that no other graph does now.
+                    unsafe { processor.process(main_in, side_in, out, frames) };
+                }
                 _ => {}
             }
         }
@@ -705,6 +776,76 @@ mod tests {
         assert_eq!(
             g.compile(cfg()).err(),
             Some(GraphError::SidechainNotSupported(b))
+        );
+    }
+
+    #[derive(Debug, Default)]
+    struct Counter(std::sync::atomic::AtomicU32);
+
+    impl SharedProcessor for Counter {
+        unsafe fn process(
+            &self,
+            input: &PlanarAudioBuffer,
+            sidechain: &PlanarAudioBuffer,
+            output: &mut PlanarAudioBuffer,
+            frames: usize,
+        ) {
+            let n = self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) as f32;
+            for ch in 0..output.num_channels() {
+                let input = input.channel(ch, frames);
+                let side = sidechain.channel(ch, frames);
+                let output = output.channel_mut(ch, frames).iter_mut();
+                for ((o, &x), &key) in output.zip(input).zip(side) {
+                    *o = x + n + 10.0 * key;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_shared_processor_sums_its_inputs_and_outlives_a_graph() {
+        let counter: Arc<dyn SharedProcessor> = Arc::new(Counter::default());
+        let graph = || {
+            let mut g = GraphSpec::new();
+            let input = g.add_node(NodeKind::Input { first_channel: 0 });
+            let slow = g.add_node(NodeKind::Latency { samples: 0 });
+            // SAFETY: the graphs run one after another.
+            let shared = unsafe { g.add_shared(Arc::clone(&counter)) };
+            let master = g.add_node(NodeKind::MasterOutput);
+            g.connect(input, slow)
+                .connect(input, shared)
+                .connect(slow, shared)
+                .connect_with(input, shared, Port::Sidechain, 1.0)
+                .connect(shared, master);
+            g.compile(cfg()).unwrap()
+        };
+        let mut scheduler = crate::ParallelScheduler::new(crate::SchedulerConfig {
+            worker_threads: 0,
+            ..Default::default()
+        });
+        for block in 0..3 {
+            // A new graph every block.
+            let mut out = [[0.0_f32; 8]; 2];
+            let [l, r] = &mut out;
+            graph().process_with(&mut scheduler, &[&[0.5; 8], &[1.0; 8]], &mut [l, r], 8);
+            assert_eq!(out, [[6.0 + block as f32; 8], [12.0 + block as f32; 8]]);
+        }
+    }
+
+    #[test]
+    fn a_shared_processor_cannot_be_run_by_two_nodes() {
+        let mut g = GraphSpec::new();
+        g.add_node(NodeKind::MasterOutput);
+        let stray = g.add_node(NodeKind::Shared { index: 0 });
+        assert_eq!(
+            g.compile(cfg()).err(),
+            Some(GraphError::InvalidSharedNode(stray))
+        );
+        // SAFETY: never processed.
+        let second = unsafe { g.add_shared(Arc::new(Counter::default())) };
+        assert_eq!(
+            g.compile(cfg()).err(),
+            Some(GraphError::InvalidSharedNode(second))
         );
     }
 

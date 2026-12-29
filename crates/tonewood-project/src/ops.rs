@@ -1,11 +1,16 @@
 //! The typed edit operations. Each one is applied to a copy of the song, which
 //! is then validated, so a failing operation changes nothing.
 
+use serde::{de::Error, Deserialize, Deserializer};
+use tonewood_dsp::{ClearBand, StudioRoom};
+
 use crate::model::*;
 
 /// One edit. New objects receive ids from the song; see
-/// [`Applied::created`](crate::Applied).
-#[derive(Debug, Clone, PartialEq)]
+/// [`Applied::created`](crate::Applied). The app sends them as JSON, such as
+/// `{"set_tempo":{"milli_bpm":92000}}`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Op {
     SetTitle(String),
     SetKey {
@@ -19,6 +24,7 @@ pub enum Op {
         beats: u32,
         unit: u32,
     },
+    SetStudioRoom(#[serde(deserialize_with = "room")] StudioRoom),
 
     /// Creates a section at `index` of an arrangement's order.
     AddSection {
@@ -132,6 +138,15 @@ pub enum Op {
     SetDistance {
         part: Id,
         distance: i32,
+    },
+    /// Has a part step back for `key`, another part or a lane of one, or with
+    /// `None` no longer.
+    SetMakeRoom {
+        part: Id,
+        key: Id,
+        #[serde(deserialize_with = "band")]
+        band: ClearBand,
+        amount: Option<i32>,
     },
     AddLane {
         part: Id,
@@ -309,6 +324,18 @@ fn index_in(order: &[Id], section: Id) -> Result<usize, String> {
         .ok_or_else(|| format!("section {section} is not in this arrangement"))
 }
 
+/// By [`StudioRoom::name`], as in song files.
+fn room<'de, D: Deserializer<'de>>(from: D) -> Result<StudioRoom, D::Error> {
+    let name = String::deserialize(from)?;
+    StudioRoom::from_name(&name).ok_or_else(|| D::Error::custom(format!("no room {name:?}")))
+}
+
+/// By [`ClearBand::name`], as in song files.
+fn band<'de, D: Deserializer<'de>>(from: D) -> Result<ClearBand, D::Error> {
+    let name = String::deserialize(from)?;
+    ClearBand::from_name(&name).ok_or_else(|| D::Error::custom(format!("no band {name:?}")))
+}
+
 fn check_index(index: usize, len: usize) -> Result<(), String> {
     if index <= len {
         Ok(())
@@ -333,6 +360,9 @@ fn drop_targets(song: &mut Song, gone: &[Id]) {
     song.curves.retain(|c| !hit(&c.target));
     for s in &mut song.mix_snapshots {
         s.values.retain(|v| !hit(&v.target));
+    }
+    for p in &mut song.parts {
+        p.make_room.retain(|m| !gone.contains(&m.key));
     }
 }
 
@@ -414,6 +444,7 @@ pub(crate) fn perform(
     let signature = |ts: Option<(u32, u32)>| ts.map(|(b, u)| TimeSignature::new(b, u));
     match op.clone() {
         Op::SetTitle(title) => song.header.title = title,
+        Op::SetStudioRoom(room) => song.header.studio_room = Some(room.name().to_string()),
         Op::SetKey { tonic, mode } => {
             song.header.key.tonic = tonic;
             song.header.key.mode = mode;
@@ -604,6 +635,37 @@ pub(crate) fn perform(
         Op::SetLevel { part: p, centi_db } => part(song, p)?.level_centi_db = centi_db,
         Op::SetPan { part: p, pan } => part(song, p)?.pan = pan,
         Op::SetDistance { part: p, distance } => part(song, p)?.distance = distance,
+        Op::SetMakeRoom {
+            part: p,
+            key,
+            band,
+            amount,
+        } => {
+            let owner = song.part_of(key).map(|x| x.id);
+            let list = &mut part(song, p)?.make_room;
+            let at = list
+                .iter()
+                .position(|m| m.key == key && m.band == band.name());
+            match (at, amount) {
+                (Some(i), None) => {
+                    list.remove(i);
+                }
+                (None, None) => {}
+                (_, Some(_)) if owner.is_none() => {
+                    return Err(format!("no band part or lane {key}"));
+                }
+                (_, Some(_)) if owner == Some(p) => {
+                    return Err("a band part cannot make room for itself".to_string());
+                }
+                (Some(i), Some(amount)) => list[i].amount = amount,
+                (None, Some(amount)) => list.push(MakeRoom {
+                    key,
+                    band: band.name().to_string(),
+                    amount,
+                    extra: Extra::new(),
+                }),
+            }
+        }
         Op::AddLane { part: p, name } => {
             let id = ids.mint();
             part(song, p)?.lanes.push(Lane {
