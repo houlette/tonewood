@@ -7,14 +7,19 @@ pub mod carve;
 pub mod click;
 pub mod cue;
 pub mod delay;
+pub mod eq;
+pub mod limiter;
+pub mod loudness;
 pub mod map_click;
 pub mod reverb;
 pub mod sample_rate;
 pub mod section_cue;
 pub mod signal;
 pub mod smoothing;
+pub mod spectrum;
 pub mod studio_room;
 pub mod tempo_map;
+mod true_peak;
 pub mod verify;
 pub mod wav;
 pub mod wav_stream;
@@ -27,12 +32,20 @@ pub use click::{
 };
 pub use cue::tilt_gains;
 pub use delay::DelayLine;
+pub use eq::{
+    Band, BandKind, Dynamics, Note, ParametricEq, Placement, EQ_GAIN_DB, EQ_HZ, EQ_Q, MAX_EQ_BANDS,
+};
+pub use limiter::{TruePeakLimiter, MAX_CEILING_DBTP, MIN_CEILING_DBTP};
+pub use loudness::{LoudnessMeter, LoudnessReport};
 pub use map_click::MapClick;
 pub use reverb::ComfortReverb;
 pub use sample_rate::{InvalidSampleRateError, SampleRate};
 pub use section_cue::{SectionCues, SpokenCues};
 pub use signal::{write_dirac_impulse, FolkChordSynthesizer, SineGenerator};
 pub use smoothing::OnePoleSmoother;
+pub use spectrum::{
+    spectrum_hz, Averaging, Spectrum, SpectrumAnalyzer, SPECTRUM_HZ, SPECTRUM_POINTS,
+};
 pub use studio_room::{StudioRoom, StudioRooms};
 pub use tempo_map::{
     Beat, MeterChange, TempoChange, TempoMap, TempoMapError, MAX_BEND, MAX_MAP_TICK,
