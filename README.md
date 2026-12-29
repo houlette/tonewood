@@ -74,6 +74,7 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # de-esser curve, null, level and automation,
 # drum gate curve, null, timing and automation,
 # transient shaper curves, null, hits and automation,
+# reverb decay, null, silence and automation,
 # convolution reverb null, timing, files and automation,
 # loudness and true-peak limiter)
 cargo run -p daw-cli -- verify
@@ -342,6 +343,22 @@ cargo run -p daw-cli -- transient --input snare.wav --output test-renders/snare-
 ```
 
 Turned up, the front of a hit gets a higher peak: there is no limiter in it. Turned up, the tail also brings up whatever bleed is under it. Following every rise at once gives a swelling tone faint overtones: with a 300 Hz tone swelling by 18 dB five times a second, what they add above 8 kHz peaks 53 to 63 dB below it, the most at the highest settings. It has only met synthetic drums so far, and nobody has judged it by ear. **No song uses it yet**, as with the EQ and the compressor.
+
+### The channel reverb (P4.3, headless)
+
+`ChannelReverb` in `tonewood-dsp` puts one part in a room, a plate, a hall or the springs of a guitar amp. The direct sound is never delayed or filtered, and off or at a blend of 0 the audio stays bit for bit as it was.
+
+- **Decay** is the time in which low and middle notes fall by 60 dB. At the **damping** frequency it takes half as long, and less above. Predelay, a low cut and the blend are the other controls.
+- **Level:** at a blend of 1, every kind is about as loud as the direct sound, whatever the decay.
+- **Changing it while playing:** values glide, and another kind takes over while the one before rings out. Switching it off fades it out within a few milliseconds and forgets the tail.
+
+```bash
+# A vocal on a plate; the file gets longer, for the end to ring out
+cargo run -p daw-cli -- reverb --input vocal.wav --output test-renders/vocal-plate.wav \
+  --kind plate --decay 1.6 --predelay 20 --blend 0.2
+```
+
+It is not modeled on particular rooms, plates or springs, and nobody has judged it by ear. A hall set to much less than a second is not accurate, as its echoes are too far apart. The result is always stereo, also from a mono recording. A real space is the convolution reverb's job, below. **No song uses it yet**, as with the EQ and the compressor.
 
 ### The convolution reverb (P4.3, headless)
 

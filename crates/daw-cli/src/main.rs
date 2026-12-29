@@ -26,6 +26,8 @@ mod playback_checks;
 mod project_checks;
 mod project_cmd;
 mod project_render;
+mod reverb_checks;
+mod reverb_cmd;
 mod saturate_checks;
 mod saturate_cmd;
 mod spectrum_checks;
@@ -403,7 +405,8 @@ fn run_verify(json: bool) -> bool {
     // 61-64. P4.3 de-esser: curve, null, what it touches, automation
     // 65-68. P4.3 drum gate: curve, null, timing, automation
     // 69-72. P4.3 transient shaper: curves, null, hits, automation
-    // 73-76. P4.3 convolution reverb: null, timing, files, automation
+    // 73-76. P4.3 channel reverb: decay, null, silence, automation
+    // 77-80. P4.3 convolution reverb: null, timing, files, automation
     // Last: P6.2 loudness and true-peak calibration, true-peak limiter
     for c in graph_checks::run_graph_checks()
         .into_iter()
@@ -422,6 +425,7 @@ fn run_verify(json: bool) -> bool {
         .chain(de_ess_checks::run_de_ess_checks())
         .chain(drum_gate_checks::run_drum_gate_checks())
         .chain(transient_checks::run_transient_checks())
+        .chain(reverb_checks::run_reverb_checks())
         .chain(convolve_checks::run_convolve_checks())
         .chain(loudness_checks::run_loudness_checks())
     {
@@ -606,6 +610,9 @@ fn print_usage() {
                       [--csv <PATH>]\n\
            daw-cli cabinet --input <PATH> --ir <PATH> --output <PATH> [--blend 1.0]\n\
                       [--output-gain 0.0 | --match] [--bit-depth 32f|24]\n\
+           daw-cli reverb --input <PATH> --output <PATH> [--kind room|plate|hall|spring]\n\
+                      [--decay <SECS>] [--predelay <MS>] [--damping <HZ>] [--low-cut <HZ>]\n\
+                      [--blend 0.25] [--bit-depth 32f|24]\n\
            daw-cli convolve --input <PATH> --ir <PATH> --output <PATH> [--predelay <MS>]\n\
                       [--low-cut 100] [--blend 0.25] [--bit-depth 32f|24]\n\
            daw-cli project new <NAME.songproj> [--title <TITLE>]\n\
@@ -1067,6 +1074,13 @@ fn main() -> ExitCode {
             }
         },
         "transient" => match transient_cmd::run_transient_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        "reverb" => match reverb_cmd::run_reverb_cmd(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");
