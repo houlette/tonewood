@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tonewood_dsp::StudioRoom;
+use tonewood_dsp::{ClearBand, StudioRoom};
 
 /// Ticks per quarter note.
 pub const PPQ: i64 = tonewood_dsp::TICKS_PER_QUARTER;
@@ -40,6 +40,9 @@ pub const DEFAULT_PARTS: [&str; 6] = [
 ];
 pub const MIN_PARTS: usize = 6;
 pub const MAX_PARTS: usize = 8;
+
+/// The most a part steps back to make room, in thousandths.
+pub const MAX_MAKE_ROOM: i32 = 600;
 
 fn is_false(b: &bool) -> bool {
     !b
@@ -169,10 +172,38 @@ pub struct Part {
     pub pan: i32,
     /// From 0, close and dry, to 1000, at the back of the studio room.
     pub distance: i32,
+    /// What this part steps back for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub make_room: Vec<MakeRoom>,
     #[serde(default)]
     pub lanes: Vec<Lane>,
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+/// "+ Make Room For...": while another sound is heard in a band, the part is
+/// turned down in that band.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MakeRoom {
+    /// The part, or the lane of one, that room is made for. A version without
+    /// this field may have removed it, so it need not exist; the entry then
+    /// does nothing.
+    #[serde(rename = "for")]
+    pub key: Id,
+    /// By [`ClearBand::name`]. A newer Tonewood may have bands this one does
+    /// not know; see [`Self::known_band`].
+    pub band: String,
+    /// How much of the band goes, `0..=600` thousandths of its amplitude.
+    pub amount: i32,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl MakeRoom {
+    /// The band, or the name of one this version does not know.
+    pub fn known_band(&self) -> Result<ClearBand, &str> {
+        ClearBand::from_name(&self.band).ok_or(&self.band)
+    }
 }
 
 /// A sub-lane or source inside a part.
@@ -502,6 +533,7 @@ impl Part {
             level_centi_db: 0,
             pan: 0,
             distance: 0,
+            make_room: Vec::new(),
             lanes: Vec::new(),
             extra: Extra::new(),
         }
@@ -519,6 +551,12 @@ impl Song {
 
     pub fn part(&self, id: Id) -> Option<&Part> {
         self.parts.iter().find(|p| p.id == id)
+    }
+
+    /// The part that is `id` or has it as a lane.
+    pub fn part_of(&self, id: Id) -> Option<&Part> {
+        let holds = |p: &&Part| p.id == id || p.lanes.iter().any(|l| l.id == id);
+        self.parts.iter().find(holds)
     }
 
     pub fn section(&self, id: Id) -> Option<&Section> {

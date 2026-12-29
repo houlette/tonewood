@@ -101,7 +101,7 @@ impl PlayerAudio {
         self.playing = false;
         self.level = 0;
         self.tail = None;
-        self.clear_room();
+        self.clear_memory();
         if self.moved {
             self.jump();
         }
@@ -173,7 +173,7 @@ impl PlayerAudio {
                 self.level -= n;
                 self.tail = (self.level > 0).then_some(from + n as i64);
                 if self.tail.is_none() {
-                    self.clear_room();
+                    self.clear_memory();
                 }
                 if self.tail.is_none() && self.moved {
                     self.jump();
@@ -215,16 +215,22 @@ impl PlayerAudio {
         }
     }
 
+    /// Empties whatever remembers sound: the studio room and the carves.
     #[nonblocking]
-    fn clear_room(&mut self) {
+    fn clear_memory(&mut self) {
         // SAFETY: this is the audio thread, and no block is being processed.
-        unsafe { self.room.clear() };
+        unsafe {
+            self.room.clear();
+            for carve in &self.plan.carves {
+                carve.clear();
+            }
+        }
     }
 
     /// Settles every control where it is set; for when nothing is sounding.
     #[nonblocking]
     fn snap(&mut self) {
-        self.clear_room();
+        self.clear_memory();
         let plan = &*self.plan;
         let blends = plan.sources.iter().filter_map(|s| s.blend.as_ref());
         for control in blends.chain(plan.strips.iter().flatten()) {

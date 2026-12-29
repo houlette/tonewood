@@ -4,6 +4,7 @@
 
 pub mod buffer;
 pub mod cabinet;
+pub mod carve;
 pub mod click;
 pub mod compressor;
 pub mod cue;
@@ -30,6 +31,7 @@ pub use buffer::{MasterBusAccumulator64, PlanarAudioBuffer};
 pub use cabinet::{
     Cabinet, CabinetError, CabinetIr, CabinetSettings, CAB_BLEND, CAB_OUTPUT_DB, MAX_CAB_IR_SECS,
 };
+pub use carve::{Carve, ClearBand};
 pub use click::{
     mix_click, ClickConfig, ClickGenerator, ClickRouting, TapTempo, MAX_BPM, MIN_BPM,
     TEMPO_HISTORY_CAPACITY,

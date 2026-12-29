@@ -390,3 +390,22 @@ fn rooms_go_by_the_names_in_song_files() {
         .expect_err("no such room");
     assert_eq!(code, TONEWOOD_SONG_BAD_ARGUMENT);
 }
+
+#[test]
+fn a_part_makes_room_by_the_names_in_song_files() {
+    let dir = temp("song_make_room");
+    let song = Song::create(&dir.join("River.songproj"), "River").expect("created");
+    let edit = |band| {
+        let make = format!(r#"{{"part":2,"key":1,"band":"{band}","amount":50}}"#);
+        song.edit("Make room", &format!(r#"[{{"set_make_room":{make}}}]"#))
+    };
+    edit("vocal").expect("room for the vocals");
+    assert_eq!(
+        song.json()["song"]["parts"][1]["make_room"][0]["band"],
+        "vocal"
+    );
+    assert_eq!(
+        edit("tuba").expect_err("no such band").0,
+        TONEWOOD_SONG_BAD_ARGUMENT
+    );
+}

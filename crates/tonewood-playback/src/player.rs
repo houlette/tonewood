@@ -8,17 +8,19 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use tonewood_dsp::{SampleRate, StudioRoom};
+use tonewood_dsp::{ClearBand, SampleRate, StudioRoom};
 use tonewood_kernel::{
     swap_channel, ParallelScheduler, SchedulerConfig, SwapPublisher, WorkgroupHandle,
     DEFAULT_SWAP_CAPACITY,
 };
+use tonewood_project::model::Part;
 use tonewood_project::{Id, Song};
 
 use crate::audio::{PlayerAudio, Underruns};
+use crate::carve::SharedCarve;
 use crate::disk::{Disk, DiskShared, Producer};
 use crate::mix::{blend_gain, distance_gains, level_gain, pan_gains, FADE_MS};
-use crate::plan::{Control, Plan, PlanSource, Strip, STRIP};
+use crate::plan::{Control, Plan, PlanCarve, PlanSource, Strip, Tap, STRIP};
 use crate::ring::{Cursor, Ring};
 use crate::room::SharedRoom;
 use crate::schedule::{schedule, PlaybackError, Problem, Schedule, SongSchedule, SourceKey};
@@ -85,6 +87,10 @@ pub struct Player {
     order: Vec<SourceKey>,
     blends: HashMap<Id, Arc<Control>>,
     strips: HashMap<Id, Strip>,
+    /// Every carve of a part in the latest plan, and what it listens to. One
+    /// that the song no longer asks for stays, at amount 0, so that it can let
+    /// go without a click; it then costs a copy.
+    carves: BTreeMap<CarveKey, (Tap, Arc<SharedCarve>)>,
     room: Arc<SharedRoom>,
     start: i64,
     end: i64,
@@ -94,12 +100,24 @@ pub struct Player {
     notes: Vec<String>,
 }
 
+/// One "+ Make Room For..." of a part.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct CarveKey {
+    /// The part that steps back.
+    part: Id,
+    band: ClearBand,
+    /// The part or lane it steps back for.
+    key: Id,
+}
+
 /// What a song's mix settings ask for.
 struct Mix {
     /// Per lane.
     blends: HashMap<Id, f32>,
     /// Per part, as in [`Strip`].
     strips: HashMap<Id, [f32; STRIP]>,
+    /// The amount of each carve, 0 while what it is for is not heard.
+    carves: BTreeMap<CarveKey, f32>,
     room: StudioRoom,
     /// Parts that are heard in the room, muted or not.
     distant: BTreeSet<Id>,
@@ -108,13 +126,27 @@ struct Mix {
 impl Mix {
     fn of(song: &Song) -> Self {
         let any_solo = song.parts.iter().any(|p| p.solo);
-        let strips = song.parts.iter().map(|part| {
-            let audible = !part.mute && (part.solo || !any_solo);
-            let level = if audible {
+        let level = |part: &Part| {
+            if !part.mute && (part.solo || !any_solo) {
                 level_gain(part.level_centi_db)
             } else {
                 0.0
-            };
+            }
+        };
+        let carves = song.parts.iter().flat_map(|part| {
+            part.make_room.iter().filter_map(move |m| {
+                let key = CarveKey {
+                    part: part.id,
+                    band: m.known_band().ok()?,
+                    key: m.key,
+                };
+                let heard = song.part_of(m.key).is_some_and(|p| level(p) > 0.0);
+                let amount = if heard { m.amount as f32 / 1000.0 } else { 0.0 };
+                Some((key, amount))
+            })
+        });
+        let strips = song.parts.iter().map(|part| {
+            let level = level(part);
             let [left, right] = pan_gains(part.pan).map(|g| level * g);
             let [direct, send] = distance_gains(part.distance);
             let gains = [left * direct, right * direct, left * send, right * send];
@@ -124,6 +156,7 @@ impl Mix {
         Self {
             blends: lanes.map(|l| (l.id, blend_gain(l.blend))).collect(),
             strips: strips.collect(),
+            carves: carves.collect(),
             room: song.studio_room().unwrap_or_default(),
             distant: song
                 .parts
@@ -183,6 +216,7 @@ impl Player {
             order: Vec::new(),
             blends: HashMap::new(),
             strips: HashMap::new(),
+            carves: BTreeMap::new(),
             room: Arc::clone(&room),
             start: 0,
             end: 0,
@@ -216,9 +250,10 @@ impl Player {
         Ok((player, audio))
     }
 
-    /// Takes in level, pan, distance, blend, mute, solo and the studio room
-    /// alone, which the audio thread ramps to. Cheap enough to call while a
-    /// control is dragged.
+    /// Takes in level, pan, distance, blend, mute, solo, the studio room and
+    /// the amounts of room made, which the audio thread ramps to. Cheap enough
+    /// to call while a control is dragged. Making room for something new takes
+    /// [`Self::update`].
     pub fn update_mix(&mut self, song: &Song) {
         self.set_mix(&Mix::of(song));
     }
@@ -231,6 +266,9 @@ impl Player {
         });
         let tail = mix.room.tail_frames(self.rate) as i64;
         self.room_end = distant.max().map_or(i64::MIN, |end| end + tail);
+        for (key, (_, carve)) in &self.carves {
+            carve.set(mix.carves.get(key).copied().unwrap_or(0.0));
+        }
         for (id, control) in &self.blends {
             if let Some(&gain) = mix.blends.get(id) {
                 control.set(gain);
@@ -279,9 +317,11 @@ impl Player {
         let mut parts: Vec<Strip> = Vec::new();
         let mut planned = Vec::with_capacity(order.len());
         let mut part = None;
+        let mut part_index = BTreeMap::new();
         for key in &order {
             if part != Some(key.part) {
                 part = Some(key.part);
+                part_index.insert(key.part, parts.len());
                 let strip = self.strips.get(&key.part).cloned().unwrap_or_else(|| {
                     mix.strips[&key.part].map(|g| Arc::new(Control::new(g, self.rate)))
                 });
@@ -303,8 +343,42 @@ impl Player {
                 part: parts.len() - 1,
             });
         }
+        let mut carves = BTreeMap::new();
+        let mut carved = Vec::new();
+        for key in self.carves.keys().chain(mix.carves.keys()) {
+            if !part_index.contains_key(&key.part) || carves.contains_key(key) {
+                continue;
+            }
+            let source = order.iter().position(|s| s.lane == Some(key.key));
+            let tap = match (source, part_index.get(&key.key)) {
+                (Some(source), _) => Tap::Source(source),
+                (None, Some(&part)) => Tap::Part(part),
+                (None, None) => Tap::Silent,
+            };
+            let carve = match self.carves.get(key) {
+                Some((old, carve)) => {
+                    changed |= *old != tap;
+                    Arc::clone(carve)
+                }
+                None => {
+                    changed = true;
+                    // On a part that may be sounding it starts from nothing.
+                    let sounding = self.strips.contains_key(&key.part);
+                    let amount = if sounding { 0.0 } else { mix.carves[key] };
+                    Arc::new(SharedCarve::new(key.band, amount, self.rate))
+                }
+            };
+            carves.insert(*key, (tap, carve));
+        }
+        for (key, (tap, carve)) in &carves {
+            carved.push(PlanCarve {
+                carve: Arc::clone(carve),
+                part: part_index[&key.part],
+                tap: *tap,
+            });
+        }
         let plan = if changed {
-            let plan = Plan::new(planned, parts, &self.room, self.config.max_frames);
+            let plan = Plan::new(planned, parts, carved, &self.room, self.config.max_frames);
             Some(plan.map_err(PlaybackError::Graph)?)
         } else {
             None
@@ -324,6 +398,7 @@ impl Player {
         self.order = order;
         self.blends = blends;
         self.strips = strips;
+        self.carves = carves;
         self.start = spec.start;
         self.end = spec.end;
         self.problems = spec.problems;

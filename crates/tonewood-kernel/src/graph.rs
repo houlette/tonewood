@@ -75,7 +75,8 @@ pub enum NodeKind {
 /// A processor whose state is not part of any one graph, so that it carries on
 /// when a graph is replaced by an edited one: a reverb goes on ringing.
 ///
-/// It works on the sum of its inputs and must meet the audio thread's rules:
+/// It works on the sum of its main inputs, and may listen to the sum of its
+/// sidechain inputs (silence without any). It must meet the audio thread's rules:
 /// no allocation, locks or system calls. It adds no latency for PDC.
 pub trait SharedProcessor: fmt::Debug + Send + Sync {
     /// Fills the first `frames` frames of every channel of `output`.
@@ -86,6 +87,7 @@ pub trait SharedProcessor: fmt::Debug + Send + Sync {
     unsafe fn process(
         &self,
         input: &PlanarAudioBuffer,
+        sidechain: &PlanarAudioBuffer,
         output: &mut PlanarAudioBuffer,
         frames: usize,
     );
@@ -103,7 +105,7 @@ impl NodeKind {
 
     #[inline]
     fn accepts_sidechain(&self) -> bool {
-        matches!(self, NodeKind::SidechainVca)
+        matches!(self, NodeKind::SidechainVca | NodeKind::Shared { .. })
     }
 
     #[inline]
@@ -725,7 +727,7 @@ pub(crate) unsafe fn process_node(nodes: *mut NodeRuntime, idx: usize, io: &Bloc
                 Processor::Shared { processor } => {
                     // SAFETY: `compile` made sure that one node runs it, and
                     // the caller of `add_shared` that no other graph does now.
-                    unsafe { processor.process(main_in, out, frames) };
+                    unsafe { processor.process(main_in, side_in, out, frames) };
                 }
                 _ => {}
             }
@@ -784,14 +786,17 @@ mod tests {
         unsafe fn process(
             &self,
             input: &PlanarAudioBuffer,
+            sidechain: &PlanarAudioBuffer,
             output: &mut PlanarAudioBuffer,
             frames: usize,
         ) {
             let n = self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) as f32;
             for ch in 0..output.num_channels() {
                 let input = input.channel(ch, frames);
-                for (o, &x) in output.channel_mut(ch, frames).iter_mut().zip(input) {
-                    *o = x + n;
+                let side = sidechain.channel(ch, frames);
+                let output = output.channel_mut(ch, frames).iter_mut();
+                for ((o, &x), &key) in output.zip(input).zip(side) {
+                    *o = x + n + 10.0 * key;
                 }
             }
         }
@@ -810,6 +815,7 @@ mod tests {
             g.connect(input, slow)
                 .connect(input, shared)
                 .connect(slow, shared)
+                .connect_with(input, shared, Port::Sidechain, 1.0)
                 .connect(shared, master);
             g.compile(cfg()).unwrap()
         };
@@ -822,7 +828,7 @@ mod tests {
             let mut out = [[0.0_f32; 8]; 2];
             let [l, r] = &mut out;
             graph().process_with(&mut scheduler, &[&[0.5; 8], &[1.0; 8]], &mut [l, r], 8);
-            assert_eq!(out, [[1.0 + block as f32; 8], [2.0 + block as f32; 8]]);
+            assert_eq!(out, [[6.0 + block as f32; 8], [12.0 + block as f32; 8]]);
         }
     }
 

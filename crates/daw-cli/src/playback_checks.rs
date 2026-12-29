@@ -5,8 +5,8 @@ use std::process::Command;
 use std::time::Duration;
 
 use tonewood_dsp::{
-    compute_null_report, read_bwf_wav, write_bwf_wav, SampleRate, StudioRoom, WavBitDepth, WavSpec,
-    DEFAULT_NULL_GATE_DBFS,
+    compute_null_report, read_bwf_wav, write_bwf_wav, ClearBand, SampleRate, StudioRoom,
+    WavBitDepth, WavSpec, DEFAULT_NULL_GATE_DBFS,
 };
 use tonewood_playback::{distance_gains, Player, PlayerAudio, PlayerConfig, FADE_MS};
 use tonewood_project::model::{Extra, TempoPoint};
@@ -455,6 +455,124 @@ fn check_room_bands(dir: &Path) -> Outcome {
     ))
 }
 
+/// A song with `sound` in the first part and `key` on a lane of the last, as
+/// rendered without and with the first making `amount` of room for the lane.
+/// `sound` plays on the left only and `key` on the right only.
+fn making_room(
+    dir: &Path,
+    band: ClearBand,
+    amount: i32,
+    sound: Vec<f32>,
+    key: Vec<f32>,
+) -> Result<[[Vec<f32>; 2]; 2], String> {
+    let name = format!("{}-{amount}-{}", band.name(), sound.len());
+    let bundle = dir.join(format!("{name}.songproj"));
+    let mut p = Project::create(&bundle, &name).map_err(text)?;
+    let frames = sound.len() as u64;
+    let silent = vec![0.0; sound.len()];
+    let sound = take(&mut p, "Sound", &[sound, silent.clone()])?;
+    let key = take(&mut p, "Key", &[silent, key])?;
+    let (first, last) = (p.song().parts[0].id, p.song().parts[5].id);
+    let add = Op::AddLane {
+        part: last,
+        name: "Key".into(),
+    };
+    let lane = p.apply("Lane", &[add]).map_err(text)?.created[0];
+    let mut clip = add_clip(last, key, Position::in_song(0), frames);
+    if let Op::AddClip { lane: on, .. } = &mut clip {
+        *on = Some(lane);
+    }
+    let clips = [add_clip(first, sound, Position::in_song(0), frames), clip];
+    p.apply("Clips", &clips).map_err(text)?;
+    let plain = p.song().clone();
+    let room = Op::SetMakeRoom {
+        part: first,
+        key: lane,
+        band,
+        amount: Some(amount),
+    };
+    p.apply("Make room", &[room]).map_err(text)?;
+    let song = saved(p)?;
+    let play = |song: &Song, workers, block| {
+        let (mut player, mut half) = open(&bundle, song, workers)?;
+        render(&mut player, &mut half, block)
+    };
+    let made = play(&song, 0, 512)?;
+    ensure(
+        made == play(&song, 3, 77)?,
+        "block size or workers changed the render",
+    )?;
+    Ok([play(&plain, 0, 512)?, made])
+}
+
+fn centre_tone(band: ClearBand, level: f64, frames: usize) -> Vec<f32> {
+    let [low, high] = band.range_hz();
+    let step = std::f64::consts::TAU * (low * high).sqrt() / 48_000.0;
+    (0..frames)
+        .map(|i| (level * (step * i as f64).sin()) as f32)
+        .collect()
+}
+
+/// The cut in dB while the key sounds, and whether it is gone afterwards.
+fn check_make_room_cut(dir: &Path) -> Outcome {
+    let mut found = Vec::new();
+    for band in ClearBand::ALL {
+        for amount in [200, 600] {
+            let sound = centre_tone(band, 0.25, 4 * 48_000);
+            let mut key = centre_tone(band, 0.5, 48_000);
+            key.resize(sound.len(), 0.0);
+            let [plain, made] = making_room(dir, band, amount, sound, key)?;
+            let power = |x: &[f32]| x.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>();
+            let during = 24_000..48_000;
+            let cut = 10.0 * (power(&made[0][during.clone()]) / power(&plain[0][during])).log10();
+            let want = 20.0 * (1.0 - f64::from(amount) / 1000.0).log10();
+            ensure(
+                (cut - want).abs() < 0.1,
+                &format!("{band:?} at {amount}: {cut:.2} dB, not {want:.2}"),
+            )?;
+            ensure(
+                made[0][3 * 48_000 + 24_000..] == plain[0][3 * 48_000 + 24_000..],
+                &format!("{band:?} at {amount}: never let go"),
+            )?;
+            ensure(made[1] == plain[1], "the key itself changed")?;
+            found.push(format!("{} {amount}: {cut:.2} dB", band.name()));
+        }
+    }
+    Ok(format!("{}, and none once the key stops", found.join(", ")))
+}
+
+fn check_make_room_null(dir: &Path) -> Outcome {
+    for band in ClearBand::ALL {
+        let sound = noise(7, 48_000);
+        let loud = centre_tone(band, 0.5, 48_000);
+        let [plain, off] = making_room(dir, band, 0, sound.clone(), loud)?;
+        ensure(off == plain, &format!("{band:?}: amount 0 is heard"))?;
+        let [plain, idle] = making_room(dir, band, 600, sound, vec![0.0; 48_000])?;
+        ensure(idle == plain, &format!("{band:?}: cut with a silent key"))?;
+    }
+    Ok("at amount 0, or with a silent key, the mix is the same bit for bit".into())
+}
+
+fn check_make_room_alignment(dir: &Path) -> Outcome {
+    for band in ClearBand::ALL {
+        let mut hit = vec![0.0; 24_000];
+        hit[20_000] = 1.0;
+        let key = centre_tone(band, 0.5, 24_000);
+        let [_, made] = making_room(dir, band, 600, hit, key)?;
+        let first = made[0].iter().position(|&x| x != 0.0);
+        let largest = (0..made[0].len()).max_by(|&a, &b| {
+            let [a, b] = [a, b].map(|i| made[0][i].abs());
+            a.total_cmp(&b)
+        });
+        ensure(
+            first == Some(20_000) && largest == first,
+            &format!("{band:?}: impulse at {first:?}, largest at {largest:?}"),
+        )?;
+        ensure(made[0][20_000] < 1.0, "the cut was not working")?;
+    }
+    Ok("a carved impulse stays on its own frame (0 samples of drift)".into())
+}
+
 /// Runs `project render` in a process allowed `limit` open files.
 fn render_limited(bundle: &Path, out: &Path, limit: u32) -> Result<(), String> {
     let output = Command::new("sh")
@@ -519,5 +637,8 @@ pub fn run_playback_checks() -> Vec<GraphCheck> {
         run("room_close_parts_null", check_distance_null),
         run("room_direct_alignment", check_distance_alignment),
         run("room_mud_and_sibilance", check_room_bands),
+        run("make_room_cut", check_make_room_cut),
+        run("make_room_null", check_make_room_null),
+        run("make_room_alignment", check_make_room_alignment),
     ]
 }
