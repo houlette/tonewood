@@ -20,6 +20,8 @@ use tonewood_dsp::{ClearBand, StudioRoom};
 #[cfg(doc)]
 use crate::effects::EffectKind;
 use crate::effects::Settings;
+#[cfg(doc)]
+use crate::instruments::InstrumentKind;
 
 /// Ticks per quarter note.
 pub const PPQ: i64 = tonewood_dsp::TICKS_PER_QUARTER;
@@ -99,6 +101,8 @@ pub struct Song {
     pub takes: Vec<Take>,
     #[serde(default)]
     pub clips: Vec<Clip>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub note_clips: Vec<NoteClip>,
     #[serde(default)]
     pub lines: Vec<Line>,
     #[serde(default)]
@@ -179,6 +183,9 @@ pub struct Part {
     /// What this part steps back for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub make_room: Vec<MakeRoom>,
+    /// What plays its notes that are in no lane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instrument: Option<Instrument>,
     /// What the sum of its lanes goes through, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<Effect>,
@@ -222,6 +229,9 @@ pub struct Lane {
     /// `blend / 500`: 500 is unity, 0 silent and 1000 is +6 dB. A two-source
     /// slider such as DI/amp sets `a` and `1000 - a`.
     pub blend: i32,
+    /// What plays its notes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instrument: Option<Instrument>,
     /// What it goes through, in order, before its blend.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<Effect>,
@@ -248,6 +258,19 @@ pub struct Effect {
     /// The settings of each band, for an effect that has bands.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bands: Vec<Settings>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// What plays the notes of a lane or part. See [`crate::instruments`] for the
+/// settings of each kind.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Instrument {
+    /// By [`InstrumentKind::name`]. A newer Tonewood may have kinds this one
+    /// does not know; see [`Self::known_kind`].
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Settings::is_empty")]
+    pub settings: Settings,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -406,6 +429,84 @@ pub struct Clip {
     pub extra: Extra,
 }
 
+/// Notes placed on the timeline, for the instrument of its lane or, without a
+/// lane, of its part. They follow the tempo.
+///
+/// A version without this list may have removed the part, lane or section it
+/// names, so none of them need exist; the clip then plays nothing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NoteClip {
+    pub id: Id,
+    pub part: Id,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lane: Option<Id>,
+    pub at: Position,
+    /// Nothing starts at or after this, and what still sounds is let go.
+    pub length_ticks: i64,
+    /// In any order.
+    #[serde(default)]
+    pub notes: Vec<Note>,
+    /// In the order of their ticks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub controls: Vec<ControlChange>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// A key held down.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Note {
+    /// From the start of its clip.
+    pub tick: i64,
+    pub length_ticks: i64,
+    /// As in MIDI: 60 is middle C.
+    pub key: u8,
+    /// How hard, 1 to 127.
+    pub velocity: u8,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl Note {
+    pub fn new(tick: i64, length_ticks: i64, key: u8, velocity: u8) -> Self {
+        Self {
+            tick,
+            length_ticks,
+            key,
+            velocity,
+            extra: Extra::new(),
+        }
+    }
+}
+
+/// The sustain pedal, the modulation wheel.
+pub const SUSTAIN_PEDAL: u8 = 64;
+pub const MODULATION_WHEEL: u8 = 1;
+
+/// A pedal, wheel or knob moving, as a MIDI controller.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ControlChange {
+    /// From the start of its clip.
+    pub tick: i64,
+    /// Its MIDI number, such as [`SUSTAIN_PEDAL`].
+    pub controller: u8,
+    /// 0 to 127. A pedal is down from 64 up.
+    pub value: u8,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl ControlChange {
+    pub fn new(tick: i64, controller: u8, value: u8) -> Self {
+        Self {
+            tick,
+            controller,
+            value,
+            extra: Extra::new(),
+        }
+    }
+}
+
 /// A chord symbol or a lyric.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Line {
@@ -550,6 +651,7 @@ impl Document {
                 }],
                 takes: Vec::new(),
                 clips: Vec::new(),
+                note_clips: Vec::new(),
                 lines: Vec::new(),
                 mix_snapshots: Vec::new(),
                 snapshot_assignments: Vec::new(),
@@ -573,6 +675,7 @@ impl Part {
             pan: 0,
             distance: 0,
             make_room: Vec::new(),
+            instrument: None,
             effects: Vec::new(),
             lanes: Vec::new(),
             extra: Extra::new(),
@@ -611,6 +714,25 @@ impl Song {
     pub fn effect(&self, id: Id) -> Option<&Effect> {
         let mut all = self.effect_chains().flat_map(|(_, chain)| chain);
         all.find(|e| e.id == id)
+    }
+
+    /// Every instrument with the part or lane it is on, in song order.
+    pub fn instruments(&self) -> impl Iterator<Item = (Id, &Instrument)> {
+        self.parts.iter().flat_map(|p| {
+            let lanes = p.lanes.iter().map(|l| (l.id, &l.instrument));
+            let all = std::iter::once((p.id, &p.instrument)).chain(lanes);
+            all.filter_map(|(owner, i)| Some((owner, i.as_ref()?)))
+        })
+    }
+
+    /// The instrument of the part or lane `owner` itself.
+    pub fn instrument(&self, owner: Id) -> Option<&Instrument> {
+        let mut all = self.instruments();
+        all.find(|(id, _)| *id == owner).map(|(_, i)| i)
+    }
+
+    pub fn note_clip(&self, id: Id) -> Option<&NoteClip> {
+        self.note_clips.iter().find(|c| c.id == id)
     }
 
     pub fn section(&self, id: Id) -> Option<&Section> {
