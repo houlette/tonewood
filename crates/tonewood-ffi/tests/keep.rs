@@ -38,6 +38,8 @@ fn what_was_played_along_with_the_song_lands_there() {
     for playing in [true, false] {
         if !playing {
             b.ok(b.stop());
+            // Taken at once, but playing ends a block or so later.
+            b.wait_status("stopped", |s| s.playing == 0);
         }
         let file = song.take_path("Played");
         let kept = b.ok(b.keep(&file));
