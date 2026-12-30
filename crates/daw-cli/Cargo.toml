@@ -19,3 +19,4 @@ tonewood-kernel = { workspace = true }
 tonewood-macos = { workspace = true }
 tonewood-project = { workspace = true }
 tonewood-playback = { workspace = true }
+tonewood-sampler = { workspace = true }

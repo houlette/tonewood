@@ -383,3 +383,44 @@ fn daw_cli_project_new_info_check() {
     let (ok, text) = run(&["project", "check", song_arg]);
     assert!(!ok && text.contains("error:"), "{text}");
 }
+
+#[test]
+fn daw_cli_sampler_plays_a_folder_and_lists_what_is_wrong() {
+    let bin = env!("CARGO_BIN_EXE_daw-cli");
+    let folder = tmp_path("sampler").with_extension("");
+    std::fs::create_dir_all(&folder).unwrap();
+    let run = |args: &[&str]| {
+        let output = Command::new(bin).current_dir(&folder).args(args).output();
+        let output = output.expect("failed to execute daw-cli");
+        let text = [output.stdout, output.stderr].concat();
+        let text = String::from_utf8_lossy(&text).into_owned();
+        (output.status.success(), text)
+    };
+    let tone = ["render", "--scene", "sine", "--output", "kit/hit.wav"];
+    assert!(run(&tone).0);
+    let play = ["--notes", "36@0.1", "--output", "out.wav"];
+    let (ok, text) = run(&[&["sampler", "--instrument", "kit"], &play[..]].concat());
+    assert!(ok && text.contains("1 regions, 1 samples"), "{text}");
+    let out = read_bwf_wav(folder.join("out.wav")).unwrap();
+    let hit = read_bwf_wav(folder.join("kit/hit.wav")).unwrap();
+    let frames = hit.channels[0].len();
+    // At velocity 100.
+    let gain = (100.0_f32 / 127.0).powi(2);
+    for i in 0..frames {
+        let off = out.channels[0][4_800 + i] - gain * hit.channels[0][i];
+        assert!(off.abs() < 1.0e-6, "frame {i}");
+    }
+
+    let sfz = "<region> sample=hit.wav cutoff=99 <region> sample=../out.wav";
+    std::fs::write(folder.join("kit/kit.sfz"), sfz).unwrap();
+    let (ok, text) = run(&["sampler", "--instrument", "kit/kit.sfz"]);
+    assert!(
+        ok && text.contains("cutoff") && text.contains("outside"),
+        "{text}"
+    );
+    let (ok, text) = run(&["sampler", "--instrument", "kit/kit.sfz", "--root", "."]);
+    assert!(ok && !text.contains("outside"), "{text}");
+    let (ok, text) = run(&["sampler", "--instrument", "nowhere"]);
+    assert!(!ok && text.contains("error"), "{text}");
+    let _ = std::fs::remove_dir_all(&folder);
+}

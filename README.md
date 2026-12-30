@@ -84,6 +84,7 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # organ pitch, silence, block size and cost,
 # gain levels, null and automation,
 # effects in songs: null, timing, sound, block size and edits,
+# sampler null, pitch, choice of regions, block size and broken files,
 # loudness and true-peak limiter)
 cargo run -p daw-cli -- verify
 
@@ -470,6 +471,30 @@ cargo run -p daw-cli -- gain --input snare-bottom.wav \
 
 It flips polarity only: it does not shift a microphone in time or turn its phase by part of a cycle. There is no limiter in it. **No song uses it yet**, as with the EQ and the compressor.
 
+### The streaming multi-sampler (P3.5, headless)
+
+`tonewood-sampler` plays SFZ instruments, and plain folders of WAV files, from disk. The first 8192 frames of every sample stay in memory (fewer if all of them together would take more than 512 MB), and a disk thread reads the rest while it plays, with at most 64 files open. `Sampler`, the audio thread's half, takes MIDI and never allocates, locks or touches a file.
+
+- **SFZ:** `<control>`, `<global>`, `<master>`, `<group>` and `<region>`, `#include`, `#define` and `default_path`; key, velocity, controller and random ranges, round robins, key switches; `trigger` (attack, release, release_key, first, legato) and `on_loccN`; choke groups; loops, `offset` and `end`; the amplitude envelope; tuning, volume, pan, velocity curves, crossfades, and controllers for volume, amplitude, pan and tuning; the sustain pedal, `rt_decay` and `delay`. Anything else, filters, LFOs and effects among them, is left out and listed when the instrument loads.
+- **Folders:** names such as `Piano_C#4_v3_rr2.wav` give the key, layer and round robin; names that call middle C something other than C4 are put right by how the samples sound. Without names, the tuner finds the pitch. Drums become pads from key 36 on.
+- **Pitch:** a 48-point windowed sinc, longer for faster samples so that nothing folds back. A 1 kHz tone at 44.1 kHz stays within -85 dB of a perfect sine from an octave down to an octave up. At its own pitch and rate a sample comes out bit for bit. The top is four octaves up.
+- **Voices:** 64 by default. One more fades out the quietest in 6 ms, first of all those whose key is up.
+- **Files are not trusted:** nothing outside the instrument's folder is opened, by name or by link (`--root` allows more), and every size is checked first. A missing or broken sample is listed and the rest still plays. If the disk is late there is silence, which is counted, and the voice stays in time.
+
+```bash
+# What an instrument has, and what of it is not supported
+cargo run --release -p daw-cli -- sampler --instrument "Kits/Studio/kit.sfz"
+
+# A chord held by the pedal, and a harder note after it
+cargo run --release -p daw-cli -- sampler --instrument "Pianos/Upright" --output test-renders/piano.wav \
+  --notes C3@0+0.5,E3@0+0.5,G3@0+0.5,C5@1+1:120 --pedal 0.2-3 --duration-secs 6
+
+# Memory and CPU of a large made-up instrument, with a disk thread in real time
+cargo run --release -p daw-cli -- sampler-bench --samples 704 --voices 64
+```
+
+**Not done:** playing it from a song or a keyboard, drum pads and any UI; SoundFont (SF2, SF3), AIFF, FLAC and Ogg samples; samples with more than two channels; choking a cymbal by aftertouch. **No instruments come with it.** It has only played samples made in its own tests, never a real library, and nobody has listened to it.
+
 ### Loudness, true peak and the limiter (P6.2, headless)
 
 `LoudnessMeter` in `tonewood-dsp` measures integrated, short-term and momentary loudness to ITU-R BS.1770-4, and true peak, at every supported rate and without touching the heap while it runs. `project render` prints them for each render, before any clipping to 24 bits. It is checked against the synthetic test signals of EBU Tech 3341, not the recorded ones, and only measures stereo. Nothing displays it live yet.
@@ -568,7 +593,7 @@ cargo run --release -p daw-cli -- synth --output test-renders/pad.wav --preset p
 
 | File | Purpose |
 | --- | --- |
-| [`Cargo.toml`](Cargo.toml) | Root Rust workspace (`tonewood-dsp`, `tonewood-kernel`, `tonewood-ffi`, `tonewood-macos`, `tonewood-project`, `tonewood-playback`, `daw-cli`) |
+| [`Cargo.toml`](Cargo.toml) | Root Rust workspace (`tonewood-dsp`, `tonewood-kernel`, `tonewood-ffi`, `tonewood-macos`, `tonewood-project`, `tonewood-playback`, `tonewood-sampler`, `daw-cli`) |
 | [`docs/SPECIFICATION.md`](docs/SPECIFICATION.md) | Complete Product & Engineering Requirements Specification |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | Performance budgets, hardware rig, and 8-Phase Milestone matrix |
 | [`daw_prototype.html`](daw_prototype.html) | Self-contained interactive 4-Lens & 6-Band-Part UI reference blueprint (open directly in any browser) |

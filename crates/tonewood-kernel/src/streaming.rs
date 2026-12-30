@@ -29,17 +29,18 @@
 //!   voice then plays silence and does not try again until the next restart or
 //!   locate.
 
-use std::fs::{File, Metadata};
+use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use rtsan_standalone::nonblocking;
 use tonewood_dsp::{decode_interleaved, read_bwf_layout, WavError, WavLayout};
 
+use crate::open_files::{out_of_descriptors, FileIdentity};
 use crate::sample_ring::{sample_ring, SampleRingConsumer, SampleRingProducer};
 
 /// Spec bounds for the resident transient head per clip/voice.
@@ -196,43 +197,12 @@ pub struct StreamVoice {
     scratch: Box<[f32]>,
 }
 
-/// Tells a file from another under the same name, or from itself rewritten.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Identity {
-    length: u64,
-    modified: Option<SystemTime>,
-    /// Device and inode.
-    node: Option<(u64, u64)>,
-}
-
-impl Identity {
-    fn of(m: &Metadata) -> Self {
-        #[cfg(unix)]
-        let node = {
-            use std::os::unix::fs::MetadataExt;
-            Some((m.dev(), m.ino()))
-        };
-        #[cfg(not(unix))]
-        let node = None;
-        Self {
-            length: m.len(),
-            modified: m.modified().ok(),
-            node,
-        }
-    }
-}
-
-/// `EMFILE` or `ENFILE`, which have these numbers on macOS and Linux.
-fn out_of_descriptors(e: &io::Error) -> bool {
-    cfg!(unix) && matches!(e.raw_os_error(), Some(23 | 24))
-}
-
 /// Disk-thread side of a streamed clip.
 pub struct DiskVoice {
     shared: Arc<VoiceShared>,
     ring: SampleRingProducer,
     path: PathBuf,
-    identity: Identity,
+    identity: FileIdentity,
     /// Open only while the tail is being read.
     file: Option<File>,
     /// When the file was last used, on the [`DiskStreamer`]'s count.
@@ -264,7 +234,7 @@ pub fn open_stream(
     let head_frames = (config.head_frames(ch) as u64).min(layout.frames) as usize;
 
     let mut file = File::open(path)?;
-    let identity = Identity::of(&file.metadata()?);
+    let identity = FileIdentity::of(&file.metadata()?);
     let mut head_bytes = vec![0_u8; head_frames * frame_bytes];
     file.seek(SeekFrom::Start(layout.data_offset))?;
     file.read_exact(&mut head_bytes)?;
@@ -579,7 +549,7 @@ impl DiskVoice {
     fn open(&mut self) -> io::Result<()> {
         if self.file.is_none() {
             let file = File::open(&self.path)?;
-            if Identity::of(&file.metadata()?) != self.identity {
+            if FileIdentity::of(&file.metadata()?) != self.identity {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "the file has changed since it was loaded",
