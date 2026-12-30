@@ -79,6 +79,9 @@ final class ShellPictures: XCTestCase {
         model.palette = nil
         try save(HeadphonesView(model: model) {}, "6-headphones", size: nil)
         try save(SetupView(model: model), "7-setup", size: nil)
+        try save(
+            KeyboardControls(model: model).font(.system(size: 13)).padding(24).frame(width: 760), "22-keyboard-controls",
+            size: nil)
         try save(SongSettings(model: model), "9-song-settings", size: nil)
         model.go(to: .write)
         try save(RootView(model: model), "10-smallest-window", size: CGSize(width: 1100, height: 640))

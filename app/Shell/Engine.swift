@@ -31,6 +31,9 @@ public final class Engine {
     /// the end; before the answer to the `punchOut` that ended it.
     public var onTake: ((TakeReport) -> Void)?
 
+    /// Told by `poll` that a control of a MIDI keyboard moved, to 0 up to 127.
+    public var onControl: ((ControlID, Int) -> Void)?
+
     /// Fails if the engine cannot start, or was built from other sources than
     /// its header.
     public init?(simulated: Bool = false, loopback: Bool = false) {
@@ -83,6 +86,10 @@ public final class Engine {
                 onTake?(TakeReport(start: event.value1))
             case UInt32(TONEWOOD_EVENT_TAKE_ERROR):
                 onTake?(TakeReport(problem: string(event.text)))
+            case UInt32(TONEWOOD_EVENT_CONTROL):
+                let id = ControlID(
+                    keyboard: string(event.text), channel: Int(event.value0 / 256) + 1, number: Int(event.value0 % 256))
+                onControl?(id, Int(event.value1))
             case UInt32(TONEWOOD_EVENT_DEVICES_CHANGED):
                 listsChanged = true
             default:
@@ -133,6 +140,11 @@ public final class Engine {
             if items.count == Int(total) { return items }
         }
         return []
+    }
+
+    /// As if the simulated device's keyboard sent MIDI.
+    @discardableResult func simulateMIDI(_ bytes: [UInt8]) -> Bool {
+        tonewood_simulate_midi(bridge, bytes, UInt32(bytes.count)) == TONEWOOD_OK
     }
 
     // MARK: Requests

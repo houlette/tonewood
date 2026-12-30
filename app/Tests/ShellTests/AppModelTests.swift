@@ -1040,6 +1040,68 @@ final class AppModelTests: XCTestCase {
         model.playOrStop()
     }
 
+    func testAKeyboardsButtonsWorkAndItsKnobsAreTaught() async throws {
+        let engine = try XCTUnwrap(Engine(simulated: true, loopback: true))
+        let settings = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let model = AppModel(engine: engine, settings: settings, labelFile: labelFile)
+        try await openSimulated(model)
+        model.newSong(at: try songURL("Keyboard"))
+        try await wait(model, "a song") { model.song != nil }
+        let move = { (channel: UInt8, number: UInt8, value: UInt8) in
+            XCTAssertTrue(engine.simulateMIDI([0xB0 + channel - 1, number, value]))
+        }
+        let press = { (number: UInt8) in
+            move(16, number, 127)
+            move(16, number, 0)
+        }
+        // An Oxygen 25's buttons, without being taught.
+        press(117)
+        try await wait(model, "playing") { model.playing && model.position.beat > 1 }
+        press(117)
+        press(116)
+        try await wait(model, "stopped") { !model.playing }
+        XCTAssertNotEqual(model.position, SongPosition(bar: 1, beat: 1))
+        press(116)
+        try await wait(model, "at the start") { model.position == SongPosition(bar: 1, beat: 1) }
+        press(118)
+        try await wait(model, "recording") { model.recording == .on && model.position.beat > 1 }
+        press(114)
+        try await wait(model, "again") { model.recording == .countIn(4) && model.song?.takes.count == 1 }
+        press(116)
+        try await wait(model, "called off") { model.recording == .off }
+
+        // A knob, which does not jump.
+        let level = { model.part.level }
+        move(1, 71, 10)
+        model.learn(.level)
+        try await wait(model, "taught") { model.learning == nil }
+        XCTAssertEqual(model.controls.target(of: ControlID(keyboard: "Oxygen 25 (simulated)", channel: 1, number: 71)), .level)
+        XCTAssertEqual(level(), 0)
+        move(1, 71, 12)
+        try await wait(model, "told") { model.message?.contains("Turn the knob up") ?? false }
+        XCTAssertEqual(level(), 0)
+        for value in stride(from: UInt8(20), through: 120, by: 10) { move(1, 71, value) }
+        try await wait(model, "turned up") { level() > 4 && level() < 5 }
+        move(1, 71, 0)
+        try await wait(model, "all the way down") { level() == BandPart.levels.lowerBound }
+        model.undo()
+        XCTAssertEqual(level(), 0, "one step")
+        // It has to take hold again.
+        move(1, 71, 3)
+        try await wait(model, "told again") { model.message?.contains("Turn the knob up") ?? false }
+        XCTAssertEqual(level(), 0)
+
+        // While setting up they only say what they are.
+        model.settingUp = true
+        press(117)
+        try await wait(model, "named") { model.message == "That one is: play." }
+        XCTAssertFalse(model.playing)
+        // It is remembered, until it is forgotten.
+        XCTAssertEqual(AppModel(engine: nil, settings: settings, labelFile: labelFile).controls, model.controls)
+        model.forgetControl(.level)
+        XCTAssertEqual(AppModel(engine: nil, settings: settings, labelFile: labelFile).controls, ControlMap())
+    }
+
     func testStoppingBeforeTheChosenBarsChangesNothing() async throws {
         let model = try await studio("Early")
         model.choose(bars: 4, to: 5)

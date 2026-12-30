@@ -93,6 +93,12 @@
 // `text` say why none of it plays, or why an edit is not heard.
 #define TONEWOOD_EVENT_SONG 8
 
+// A button, knob or slider of a MIDI keyboard was moved to `value1`, 0 to 127:
+// controller number `value0 % 256` on channel `value0 / 256`, counted from 0.
+// `text` is what the system calls the keyboard. Of a knob that moves fast only
+// the latest value may be told; a press and its release always are.
+#define TONEWOOD_EVENT_CONTROL 9
+
 // `TonewoodEvent.code`.
 #define TONEWOOD_CODE_OK 0
 
@@ -732,6 +738,15 @@ int32_t tonewood_midi_port_at(const struct TonewoodBridge *bridge,
                               uint64_t generation,
                               uint32_t index,
                               struct TonewoodMidiPort *out);
+
+// As if the open simulated device's keyboard sent `count` bytes of MIDI 1.0
+// (at most 1024). Returns `TONEWOOD_ERR_RANGE` if no such device is open.
+//
+// # Safety
+// `bridge` must be null or live, and `bytes` null or readable for `count`.
+int32_t tonewood_simulate_midi(const struct TonewoodBridge *bridge,
+                               const uint8_t *bytes,
+                               uint32_t count);
 
 // Alias `index` of the lists at `generation`.
 //

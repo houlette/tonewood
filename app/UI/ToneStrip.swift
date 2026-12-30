@@ -75,6 +75,14 @@ struct ToneStrip: View {
         }
         .frame(maxWidth: .infinity)
         .help(control.help)
+        .contextMenu {
+            if let target = ControlTarget(goal: control.id) {
+                Button("Turn a Knob to Control This") { model.learn(target) }
+                if model.controls.isLearned(target) {
+                    Button("Forget Its Knob") { model.forgetControl(target) }
+                }
+            }
+        }
         // Another part's is another slider, not this one moved.
         .id("\(model.part.id) \(control.id)")
     }

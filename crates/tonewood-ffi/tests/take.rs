@@ -414,3 +414,23 @@ fn a_loop_comes_round_without_a_gap_and_leaves_a_take_a_pass() {
     assert_eq!(b.give_looped(&s.song, s.parts[1], 5, 5), 0);
     assert_eq!(b.give_looped(&s.song, 999, 0, 5), 0);
 }
+
+#[test]
+fn a_keyboards_buttons_and_knobs_are_told() {
+    let s = studio("keyboard", 48_000);
+    let b = &s.bridge;
+    let send = |bytes: &[u8]| {
+        // SAFETY: a live bridge and slice.
+        unsafe { tonewood_simulate_midi(b.ptr, bytes.as_ptr(), bytes.len() as u32) }
+    };
+    // Play, pressed and let go, with a note between, which is none.
+    let sent = [0xbf, 117, 127, 0x90, 60, 100, 0xbf, 117, 0];
+    assert_eq!(send(&sent), TONEWOOD_OK);
+    for value in [127, 0] {
+        let event = b.wait_event(TONEWOOD_EVENT_CONTROL);
+        assert_eq!((event.value0, event.value1), (15 * 256 + 117, value));
+        assert_eq!(text(&event.text), TONEWOOD_SIMULATED_KEYBOARD);
+    }
+    b.ok(b.close());
+    assert_eq!(send(&sent), TONEWOOD_ERR_RANGE);
+}
