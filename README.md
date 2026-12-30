@@ -438,7 +438,7 @@ cargo run -p daw-cli -- modulate --kind tremolo --input guitar.wav \
   --output test-renders/guitar-tremolo.wav --note 1/8 --bpm 96 --depth 0.6
 ```
 
-The command takes the start of the file as a beat, has one tempo for the whole file and does not read a song's tempo map. The slowest note is a dotted half; anything slower has to be set in Hz. The chorus's second voice loses some of the highest treble. Nobody has judged the defaults by ear. **No song uses it yet**, as with the EQ and the compressor.
+The command takes the start of the file as a beat, has one tempo for the whole file and does not read a song's tempo map. The slowest note is a dotted half; anything slower has to be set in Hz. The chorus's second voice loses some of the highest treble. Nobody has judged the defaults by ear. **No song can use it yet.**
 
 ### The strobe tuner (P4.3, headless)
 
