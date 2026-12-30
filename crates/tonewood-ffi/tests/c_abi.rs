@@ -90,7 +90,7 @@ fn c_sees_the_same_layout() {
             output_channels, overloads, latch_reason, latency_frames, count_in, playing, recording, armed, latch_engaged,
             fully_muted, hardware_direct_mic_risk, simulated, punch_in_pending,
             aliases_pending, waiting, reserved, input_peak, output_peak),
-        layout!(TonewoodEvent: request_id, value0, value1, kind, code, text),
+        layout!(TonewoodEvent: request_id, value0, value1, value2, kind, code, text),
         layout!(TonewoodSnapshot: generation, device_count, midi_port_count, alias_count,
             reserved),
         layout!(TonewoodDevice: uid, name, input_channels, output_channels, sample_rates,

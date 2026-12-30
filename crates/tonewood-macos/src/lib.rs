@@ -128,6 +128,8 @@ pub struct HardwareConfig {
     pub buffer_frames: u32,
     /// Device input channels a take records.
     pub capture_inputs: Vec<usize>,
+    /// See [`tonewood_kernel::session::SessionConfig::retrospective_seconds`].
+    pub retrospective_seconds: u32,
     /// Channel kinds and output roles.
     pub aliases: IoAliases,
     pub worker_threads: usize,
@@ -143,6 +145,7 @@ impl HardwareConfig {
             sample_rate: SampleRate::Hz48000,
             buffer_frames: 64,
             capture_inputs: Vec::new(),
+            retrospective_seconds: 0,
             aliases: IoAliases::new(),
             worker_threads: 0,
             voices: Vec::new(),

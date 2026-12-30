@@ -38,7 +38,7 @@ pub use history::DEFAULT_HISTORY_LIMIT;
 pub use instruments::InstrumentKind;
 pub use model::{Document, Id, Position, Song, Target, FORMAT_VERSION, PPQ};
 pub use ops::Op;
-pub use project::{inspect, Applied, Inspection, Options, Project};
+pub use project::{inspect, Applied, Heard, Inspection, Options, Project};
 pub use saver::SaveStatus;
 pub use store::OpenReport;
 pub use timeline::Timeline;

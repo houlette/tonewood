@@ -173,6 +173,8 @@ private struct ShellCommands: Commands {
         CommandMenu("Transport") {
             Button(model.playing ? "Stop" : "Play") { model.playOrStop() }
             Button(model.recording == .off ? "Record" : "Stop Recording") { model.recordOrStop() }
+            Button("Keep What I Just Played") { model.keepWhatIPlayed() }
+                .disabled(model.song == nil || model.keeping || model.recording != .off)
             Button("Go to the Start") { model.goToStart() }
             Button("Go to the Next Section") { model.goToNextSection() }
                 .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
