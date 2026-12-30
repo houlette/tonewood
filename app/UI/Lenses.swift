@@ -316,6 +316,7 @@ private struct Ruler: View {
                             .lineLimit(1)
                             .padding(.leading, 6)
                             .frame(width: timeline.barWidth, height: space.size.height, alignment: .leading)
+                            .overlay(alignment: .leading) { Theme.border.opacity(0.6).frame(width: 1) }
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
