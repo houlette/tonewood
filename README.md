@@ -59,7 +59,7 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 
 # Run automated headless DSP verification suite (< -130 dBFS null gates,
 # Dirac-impulse PDC 0-sample drift, sidechain PDC, 1000-track 64f summing,
-# serial-vs-parallel bit identity, SSD streaming null / underrun / restart,
+# serial-vs-parallel bit identity, SSD streaming null / underrun / restart / open files,
 # BWF capture TimeReference, click accuracy, Tap Tempo, 128-stream RAM budget,
 # safety latch, headphone limiter, cue tilt, unprinted reverb, hardware-direct
 # mode, MIDI timing,
@@ -78,6 +78,7 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # convolution reverb null, timing, files and automation,
 # delay timing, null, ducking and automation,
 # tremolo beat and depth, phaser notches, modulation null and automation,
+# tuner notes, strobe and silence,
 # mix changes over a song and its fade-out,
 # loudness and true-peak limiter)
 cargo run -p daw-cli -- verify
@@ -114,6 +115,7 @@ Run `./scripts/verify-p2-1.sh` to execute formatting, Clippy (`-D warnings`), te
 
 - **Direct-from-disk SSD streaming** (`tonewood-kernel/src/streaming.rs`): each clip keeps only a decoded transient head in RAM (96 KB default, 64–128 KB, raised to two maximum-size audio blocks where channel count or block size needs more); a background `DiskStreamer` thread tops up a per-voice lock-free `f32` ring (`sample_ring.rs`). 128 stereo streams use ≈ 40 MiB resident, far inside the 1.5 GB budget.
 - **Underruns** output silence, are counted in `StreamTelemetry`, and the missed samples are discarded when they arrive so the voice never drifts off the timeline. **Restart from top** uses a lock-free request → ack → drained handshake covered by the resident head (glitch-free).
+- **Open files:** a `DiskStreamer` holds at most 160 files open, however many clips it streams, so it fits under the macOS limit of 256. Files open and close on the disk thread, a ring ahead of the sound; a clip that fits in its resident head needs none after loading. A file that is missing or changed when it is opened again counts as an I/O error in `StreamTelemetry`, and its clip is silent until the next restart or locate.
 - **BWF capture** (`capture.rs`, `tonewood-dsp/src/wav_stream.rs`): the audio-thread `CaptureTap` interleaves armed inputs into a lock-free ring; a `CaptureWriter` thread streams 24-bit PCM or 32-bit float Broadcast WAV to a pre-created file and stamps the punch-in frame as the `bext` `TimeReference`. A take must be armed before punch-in. Overflow never blocks: dropped frames are counted and written as exactly that much silence, keeping the timeline. While recording, the header is patched about every second (data synced about every five) so an interrupted take stays readable; a write error finalizes what reached the disk.
 - **Metronome** (`tonewood-dsp/src/click.rs`): beat `k` lands at `ceil(origin + k · samples_per_beat)` (no accumulation ⇒ zero drift over hours at non-integer tempos), `set_bpm` changes tempo live on the next beat (even if a loop jump comes first) and is remembered so a rewind replays the same grid, `set_song_bpm` sets the whole grid from origin 0, bar accents, cue-only routing by default (mains stay silent). `TapTempo` averages up to 8 taps and resets after a gap of more than one beat at 20 BPM (3 s) plus 150 ms.
 
@@ -417,6 +419,19 @@ cargo run -p daw-cli -- modulate --kind tremolo --input guitar.wav \
 ```
 
 The command takes the start of the file as a beat, has one tempo for the whole file and does not read a song's tempo map. The slowest note is a dotted half; anything slower has to be set in Hz. The chorus's second voice loses some of the highest treble. Nobody has judged the defaults by ear. **No song uses it yet**, as with the EQ and the compressor.
+
+### The strobe tuner (P4.3, headless)
+
+`Tuner` in `tonewood-dsp` listens to one string or voice and gives the nearest note from B0 to G6, how many cents off it is, and where a strobe stands: still in tune, turning forwards if the string is sharp and backwards if it is flat. It updates 40 times a second and shows a new note about 125 ms after it starts. A4 can be set from 400 to 480 Hz.
+
+On steady test tones it is within 0.1 cents, or 0.2 on the lowest bass notes if their fundamental is very weak, and within 1 cent with noise 30 dB below the note. The fundamental may be weak up to C#5; a higher note without a clear one can show as nothing or as its octave. It tunes the fundamental, not the partials, which are a little sharp on a real string. Silence and noise show no note. It is for one string at a time: two notes that ring together, such as a fifth or a third, can read as one lower note. It allocates nothing after it is made.
+
+```bash
+# Each note in a recording, and how far off it is
+cargo run -p daw-cli -- tune --input open-strings.wav --a4 440
+```
+
+It has only heard synthetic tones, never a real instrument. It knows equal temperament and no particular tunings: for Open G, look for D G D G B D. **Nothing shows it or feeds it live audio yet**; an analysis is too much work for one small block on the audio thread, so that needs a tap like the spectrum's.
 
 ### Loudness, true peak and the limiter (P6.2, headless)
 
