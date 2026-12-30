@@ -1280,6 +1280,16 @@ public final class AppModel {
         if frame >= Double(punch.stop) { stopRecording() }
     }
 
+    /// What to do in the bars around those that are recorded for.
+    public var punchTitle: String? {
+        guard recording == .on else { return nil }
+        return switch punching {
+        case .before: "Play along"
+        case .after: "Play on"
+        case .inside, nil: nil
+        }
+    }
+
     /// Whether what is played now is what is being recorded for.
     public var isLive: Bool { recording == .on && (punching == nil || punching == .inside) }
 

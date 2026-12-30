@@ -110,6 +110,8 @@ public struct RecordingBlock: Equatable, Identifiable {
                     speed: Double(take.sampleRate) / SongFile.layoutRate, gain: 1)
             ])
         block.name(takes: [take.id: take], waveforms: waveforms)
+        // It stands beside the lane.
+        block.title = ""
         return block
     }
 
