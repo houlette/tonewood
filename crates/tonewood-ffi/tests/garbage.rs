@@ -23,6 +23,7 @@ fn null_pointers() {
             tonewood_set_bpm(none, 120.0),
             tonewood_arm(none, null()),
             tonewood_punch_in(none),
+            tonewood_start_take(none, 0),
             tonewood_punch_out(none),
             tonewood_disarm(none),
             tonewood_set_monitored(none, 0, 1),
@@ -36,7 +37,7 @@ fn null_pointers() {
             tonewood_load_aliases(none, null()),
             tonewood_save_aliases(none, null()),
         ];
-        assert_eq!(ids, [0; 20]);
+        assert_eq!(ids, [0; 21]);
         assert_eq!(tonewood_status(none, null_mut()), TONEWOOD_ERR_NULL);
         assert_eq!(tonewood_poll_event(none, null_mut()), TONEWOOD_ERR_NULL);
         assert_eq!(tonewood_snapshot(none, null_mut()), TONEWOOD_ERR_NULL);

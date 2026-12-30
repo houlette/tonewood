@@ -38,6 +38,8 @@ pub(crate) enum Command {
     Song(Option<SongRef>),
     Arm(PathBuf),
     PunchIn,
+    /// Starts the armed take with the transport, after this many beats.
+    StartTake(u32),
     PunchOut,
     Disarm,
     Monitored {

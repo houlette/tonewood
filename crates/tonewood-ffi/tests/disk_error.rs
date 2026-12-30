@@ -38,7 +38,10 @@ fn a_full_disk_fails_the_punch_out() {
     bridge.label(TONEWOOD_INPUT_LINE);
     bridge.open(&[0]);
     let mut block = 0;
-    bridge.ok(bridge.arm(&dir.join("take.wav")));
+    let song = Song::create(&dir.join("Full.songproj"), "Full").expect("create");
+    let part = song.json()["song"]["parts"][0]["id"].as_u64().expect("id");
+    let file = song.take_path("take");
+    bridge.ok(bridge.arm(&file));
     assert_eq!(
         bridge.stepped(bridge.punch_in(), &mut block).code,
         TONEWOOD_CODE_OK
@@ -52,6 +55,10 @@ fn a_full_disk_fails_the_punch_out() {
     let error = bridge.wait_event(TONEWOOD_EVENT_TAKE_ERROR);
     assert!(text(&error.text).contains("take.wav"));
     bridge.ok(bridge.disarm());
+    // What reached the disk can go into the song.
+    song.add_take(&file, part, 0).expect("added");
+    let take = &song.json()["song"]["takes"][0];
+    assert!(take["frames"].as_u64().expect("frames") > 1_000);
     bridge.ok(bridge.close());
     let _ = std::fs::remove_dir_all(dir);
 }
