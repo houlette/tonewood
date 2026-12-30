@@ -29,6 +29,8 @@ mod master_cmd;
 mod modulate_checks;
 mod modulate_cmd;
 mod monitor_checks;
+mod organ_checks;
+mod organ_cmd;
 mod playback_checks;
 mod project_checks;
 mod project_cmd;
@@ -446,6 +448,7 @@ fn run_verify(json: bool) -> bool {
         .chain(automation_checks::run_automation_checks())
         .chain(loudness_checks::run_loudness_checks())
         .chain(master_checks::run_master_checks())
+        .chain(organ_checks::run_organ_checks())
     {
         results.push(GateResult {
             name: c.name.to_string(),
@@ -648,6 +651,14 @@ fn print_usage() {
                        [--band <N>:<THRESHOLD>:<RATIO>[:<GAIN>[:<ATTACK>:<RELEASE>]] ...]]\n\
                       [--glue <THRESHOLD> [--glue-ratio 2] [--glue-makeup 0]]\n\
                       [--bit-depth 32f|24]\n\
+           daw-cli organ --output <PATH> --notes C3,E3,G3[@<start>[+<secs>]] [--lower-notes <LIST>]\n\
+                      [--pedals C1] [--drawbars 888000000] [--lower-drawbars <9 digits>]\n\
+                      [--pedal-drawbars 80] [--percussion 2nd|3rd[,soft][,slow]]\n\
+                      [--vibrato off|v1|v2|v3|c1|c2|c3] [--click 0.7] [--drive 0]\n\
+                      [--rotary slow|fast|brake [--rotary-change fast@2.0]]\n\
+                      [--duration-secs 4] [--sample-rate 48000] [--bit-depth 32f|24]\n\
+           daw-cli rotary --input <PATH> --output <PATH> [--speed slow|fast|brake]\n\
+                      [--change fast@2.0] [--bit-depth 32f|24]\n\
            daw-cli project new <NAME.songproj> [--title <TITLE>]\n\
            daw-cli project info|check <NAME.songproj>\n\
            daw-cli project click <NAME.songproj> --out <PATH> [--sample-rate 48000] [--cues]\n\
@@ -1107,6 +1118,20 @@ fn main() -> ExitCode {
             }
         },
         "transient" => match transient_cmd::run_transient_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        "organ" => match organ_cmd::run_organ_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        "rotary" => match organ_cmd::run_rotary_cmd(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");

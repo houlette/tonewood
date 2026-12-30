@@ -28,9 +28,11 @@ pub mod master_chain;
 pub mod modulation;
 pub mod mono_maker;
 pub mod multiband;
+pub mod organ;
 mod oversample;
 mod resample;
 pub mod reverb;
+pub mod rotary;
 pub mod sample_rate;
 pub mod saturation;
 pub mod section_cue;
@@ -97,7 +99,15 @@ pub use mono_maker::{MonoMaker, MonoMaking, MONO_HZ};
 pub use multiband::{
     Multiband, MultibandBand, MultibandSettings, MAX_MULTIBAND_BANDS, MULTIBAND_HZ,
 };
+pub use organ::{
+    tonewheel_hz, Manual, Organ, OrganEvent, OrganSettings, Percussion, TimedOrganEvent, Vibrato,
+    CONTACT_SPREAD_SECS, MANUAL_KEYS, PEDAL_KEYS, PERCUSSION_FAST_SECS, PERCUSSION_SLOW_SECS,
+    SCANNER_HZ, TONEWHEELS,
+};
 pub use reverb::ComfortReverb;
+pub use rotary::{
+    RotarySpeaker, RotarySpeed, DRUM_HZ, DRUM_SECS, HORN_HZ, HORN_SECS, ROTARY_CROSSOVER_HZ,
+};
 pub use sample_rate::{InvalidSampleRateError, SampleRate};
 pub use saturation::{Saturation, Saturator, Warmth, SAT_BLEND, SAT_DRIVE_DB, SAT_OUTPUT_DB};
 pub use section_cue::{SectionCues, SpokenCues};
