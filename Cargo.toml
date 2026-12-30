@@ -7,6 +7,7 @@ members = [
     "crates/tonewood-macos",
     "crates/tonewood-project",
     "crates/tonewood-playback",
+    "crates/tonewood-sampler",
     "crates/daw-cli",
 ]
 
@@ -32,6 +33,7 @@ tonewood-macos = { path = "crates/tonewood-macos" }
 tonewood-ffi = { path = "crates/tonewood-ffi" }
 tonewood-project = { path = "crates/tonewood-project" }
 tonewood-playback = { path = "crates/tonewood-playback" }
+tonewood-sampler = { path = "crates/tonewood-sampler" }
 objc2-core-audio = { version = "0.3.2", default-features = false, features = ["std", "AudioHardware", "objc2-core-audio-types"] }
 objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
 objc2-core-midi = { version = "0.3.2", default-features = false, features = ["std", "MIDIServices", "MIDIMessages", "objc2", "objc2-core-foundation", "block2"] }

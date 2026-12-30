@@ -32,6 +32,8 @@ mod project_cmd;
 mod project_render;
 mod reverb_checks;
 mod reverb_cmd;
+mod sampler_checks;
+mod sampler_cmd;
 mod saturate_checks;
 mod saturate_cmd;
 mod spectrum_checks;
@@ -416,6 +418,7 @@ fn run_verify(json: bool) -> bool {
     // 81-84. P4.3 channel delay: timing, null, ducking, automation
     // 85-89. P4.3 chorus, phaser, tremolo: beat, depth, notches, null, automation
     // 90-92. P4.3 tuner: notes, strobe, silence and block size
+    // 93-97. P3.4 sampler: null, pitch, which regions play, block size, bad files
     // Last: P6.2 loudness and true-peak calibration, true-peak limiter
     for c in graph_checks::run_graph_checks()
         .into_iter()
@@ -439,6 +442,7 @@ fn run_verify(json: bool) -> bool {
         .chain(delay_checks::run_delay_checks())
         .chain(modulate_checks::run_modulate_checks())
         .chain(tune_checks::run_tune_checks())
+        .chain(sampler_checks::run_sampler_checks())
         .chain(loudness_checks::run_loudness_checks())
     {
         results.push(GateResult {
@@ -636,6 +640,12 @@ fn print_usage() {
                       [--feedback 0.3 (phaser)] [--shape 0 (tremolo)] [--blend <0-1>]\n\
                       [--bit-depth 32f|24]\n\
            daw-cli tune --input <PATH> [--a4 440]\n\
+           daw-cli sampler --instrument <SFZ OR FOLDER> [--root <FOLDER>] [--map auto|keys|pads]\n\
+                      [--output <PATH> --notes <KEY>[@<START>[+<LENGTH>]][:<VELOCITY>],...]\n\
+                      [--pedal <DOWN>-<UP>,...] [--voices 64] [--duration-secs 4.0]\n\
+                      [--sample-rate 48000] [--bit-depth 32f|24]\n\
+           daw-cli sampler-bench [--samples 704] [--voices 64] [--buffer-size 128]\n\
+                      [--duration-secs 5.0]\n\
            daw-cli project new <NAME.songproj> [--title <TITLE>]\n\
            daw-cli project info|check <NAME.songproj>\n\
            daw-cli project click <NAME.songproj> --out <PATH> [--sample-rate 48000] [--cues]\n\
@@ -1123,6 +1133,20 @@ fn main() -> ExitCode {
             }
         },
         "reverb" => match reverb_cmd::run_reverb_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        "sampler" => match sampler_cmd::run_sampler_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        "sampler-bench" => match sampler_cmd::run_sampler_bench_cmd(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");
