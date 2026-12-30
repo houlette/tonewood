@@ -80,6 +80,7 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # tremolo beat and depth, phaser notches, modulation null and automation,
 # tuner notes, strobe and silence,
 # mix changes over a song and its fade-out,
+# organ pitch, silence, block size and cost,
 # export dither, rate conversion, block size and stems,
 # loudness and true-peak limiter)
 cargo run -p daw-cli -- verify
@@ -436,7 +437,7 @@ It has only heard synthetic tones, never a real instrument. It knows equal tempe
 
 ### Loudness, true peak and the limiter (P6.2, headless)
 
-`LoudnessMeter` in `tonewood-dsp` measures integrated, short-term and momentary loudness to ITU-R BS.1770-4, and true peak, at every supported rate and without touching the heap while it runs. `project render` and `export` print them for the samples as written to the file. It is checked against the synthetic test signals of EBU Tech 3341, not the recorded ones, and only measures stereo. Nothing displays it live yet; the rest of the master chain, the phase meter and the reference deck of `[P6.2]` are still to come.
+`LoudnessMeter` in `tonewood-dsp` measures integrated, short-term and momentary loudness to ITU-R BS.1770-4, and true peak, at every supported rate and without touching the heap while it runs. `project render` and `export` print them for the samples as written to the file. It is checked against the synthetic test signals of EBU Tech 3341, not the recorded ones, and only measures stereo. Nothing displays it live yet.
 
 `TruePeakLimiter` keeps a stereo mix under a true-peak ceiling. It looks ahead by 5 to 9 ms, depending on the sample rate, turns both sides down alike, and passes anything under the ceiling bit for bit. `project render` applies it when asked, and takes its delay out again:
 
@@ -446,6 +447,49 @@ cargo run -p daw-cli -- project render "River.songproj" --out test-renders/river
 ```
 
 It is not part of live playback or the song file yet, and nobody has judged it by ear.
+
+### The master chain (P6.2, headless)
+
+`MasterChain` in `tonewood-dsp` runs, in this order, the channel EQ (mid/side per band), a low-end mono-maker, multiband dynamics, the Bus Glue compressor, a stereo imager and the true-peak limiter. All but the limiter are off until asked for, and only the limiter adds latency (5 to 9 ms).
+
+```bash
+cargo run -p daw-cli -- master --input mix.wav --output test-renders/master.wav \
+  --mono-below 120 --width 1.2 --multiband 4 --band 1:-24:3 --glue -18
+```
+
+It prints integrated loudness, true peak and phase correlation before and after. The ceiling is -1 dBTP unless a lower one is given; `--no-limiter` leaves it out. The command also measures its result, and would turn the whole file down, and say so, if a peak had got past the limiter.
+
+- **Mono-maker:** a 12 dB per octave high-pass on the side signal, so the lows are turned down on a slope, not cut off: 3 dB at the set frequency, 24 dB two octaves under. It is minimum phase, not linear phase: the side's timing shifts against the middle's, by 90 degrees at the frequency and 8 at ten times it. A mono file passes bit for bit.
+- **Multiband:** three or four bands, Linkwitz-Riley crossovers at 24 dB per octave with all-pass compensation, each band a VCA compressor with linked sides. With nothing turned down the level is flat (within 0.001 dB), but the phase is not the input's. Off, it is bit for bit; switching it on or off may dip briefly near a crossover, as the two signals are not in step there.
+- **Imager:** width 0 (mono) to 2, 1 being bit for bit. The mono sum does not change.
+- **Correlation:** `CorrelationMeter`, +1 to -1 with a 300 ms time constant, 0 while either side is silent. The command prints the figure for the whole file and the lowest moment.
+
+Still open in `[P6.2]`: the linear-phase EQ, the loudness-matched reference A/B deck, saving the chain in the song file, running it in live playback or `project render` (which only has the limiter), and any UI. Nobody has listened to it.
+
+### Tonewheel organ and rotary speaker (P3.4, headless)
+
+`Organ` in `tonewood-dsp` models a tonewheel organ. 91 sine wheels, at the pitches the instrument's gears give, turn all the time, and keys only close contacts to them, so every key down costs about what one does.
+
+- **Manuals and pedals:** two manuals of 61 keys with nine drawbars each, and 25 pedals with two (16' and 8'). Drawbars go from 0, silent, to 8 in 3 dB steps. Pitches past either end of a manual fold back by an octave.
+- **Key click:** the contacts under a key close and open up to 4 ms apart, the same way every time. `click` sets how sharp their edges are.
+- **Percussion:** 2nd or 3rd harmonic on the upper manual, normal or 6 dB softer, falling 60 dB in 1 or 4 seconds. It strikes again only once every upper key is up, and silences the 1' drawbar.
+- **Vibrato and chorus:** V1 to V3 and C1 to C3, at 6.87 turns of the scanner a second.
+- **Drive:** the tube curve of the saturation. The output is 31 frames late, with drive or without. At full drive, what comes back as wrong notes from the top wheel is more than 120 dB below it. The edges of the key click are not band-limited.
+
+`RotarySpeaker` splits at 800 Hz into a turning horn and drum, heard by two microphones 90 degrees apart, with Doppler, level and tone changing as they turn. Slow, fast and brake; the drum takes about five times as long as the horn to change speed. Switched off, the audio stays bit for bit as it was.
+
+```bash
+# A chord with percussion, the speaker going from slow to fast after 2 seconds
+cargo run --release -p daw-cli -- organ --output test-renders/organ.wav --notes C3,E3,G3 \
+  --drawbars 888000000 --percussion 2nd --vibrato c3 --rotary slow --rotary-change fast@2
+
+# A recording through the rotary speaker
+cargo run --release -p daw-cli -- rotary --input guitar.wav --output test-renders/guitar-rotary.wav --speed fast
+```
+
+**Not done:** reading MIDI files, playing from a keyboard or in a song, saving in the song file, and any UI. Nothing maps the sustain pedal, mod wheel or controller knobs to the rotor speed yet.
+
+**Simpler than the instrument:** pure, equally loud wheels with no leakage or crosstalk; one wheel for each pedal drawbar; vibrato for the whole organ rather than per manual; percussion leaves the drawbars' volume alone; no cabinet or amplifier in the speaker. Speeds, inertia, decay times, vibrato depths and levels are chosen, not measured from an organ or a speaker, and nobody has listened to any of it.
 
 ---
 
