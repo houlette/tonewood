@@ -207,6 +207,14 @@ final class AppModelTests: XCTestCase {
                 XCTAssertEqual(model.message, "No bars are chosen.")
             case .section, .choose:
                 XCTFail("this song has none")
+            case .mute(let id, let on):
+                XCTAssertEqual(model.parts.first { $0.id == id }?.muted, on, command.title)
+            case .solo(let id, let on):
+                XCTAssertEqual(model.parts.first { $0.id == id }?.solo, on, command.title)
+            case .louder(let id):
+                XCTAssertEqual(model.parts.first { $0.id == id }?.level, 1, command.title)
+            case .quieter(let id):
+                XCTAssertEqual(model.parts.first { $0.id == id }?.level, 0, command.title)
             case .go(let lens):
                 XCTAssertEqual(model.lens, lens)
             default:
@@ -463,6 +471,96 @@ final class AppModelTests: XCTestCase {
         XCTAssertNil(model.message)
     }
 
+    func testPartsAreMutedSoloedAndBalanced() async throws {
+        let url = try await recordedSong("Mixed", rates: [48_000])
+        let model = try makeModel()
+        try await openSimulated(model)
+        model.setMuted(true, model.parts[0])
+        XCTAssertEqual(model.message, "Open a song first.")
+        model.openSong(at: url)
+        try await wait(model, "opened") { model.song != nil }
+        var vocals: BandPart { model.parts[0] }
+        let bass = model.parts[4]
+        let timeline = Timeline(width: 1200, height: 600)
+        try await wait(model, "its outline") { model.outlinesRead == 1 }
+        let columns = { (strength: Float) in
+            model.background(of: timeline).filter { $0.frame.z == 1 && $0.color.w == strength }.count
+        }
+
+        model.setMuted(true, vocals)
+        XCTAssertEqual(vocals.soloOrMute, "Muted")
+        XCTAssertEqual(model.undoLabel, "Vocals muted")
+        XCTAssertEqual([columns(0.9), columns(0.27)], [0, 100], "not drawn as silent")
+        model.setSolo(true, bass)
+        model.setMuted(false, vocals)
+        XCTAssertEqual(model.undoLabel, "Vocals unmuted")
+        XCTAssertEqual(vocals.soloOrMute, "Silent: another part is solo")
+        XCTAssertEqual(columns(0.9), 0)
+        // Silent, and heard again without stopping.
+        model.playOrStop()
+        try await wait(model, "beat 2") { model.position.beat == 2 }
+        XCTAssertEqual(model.level.lit, 0)
+        model.run(.solo(bass.id, false))
+        XCTAssertEqual(model.message, "Bass is not solo any more")
+        try await wait(model, "heard") { model.level.verdict == .good }
+        XCTAssertTrue(model.playing)
+
+        // A drag with a rest in it is one step, faster than the engine takes it.
+        model.holdLevel(true)
+        for level in stride(from: 0.0, through: -12, by: -0.05) { model.moveLevel(of: vocals, to: level) }
+        model.tick(now: Engine.hostTime + 5_000_000_000)
+        model.moveLevel(of: vocals, to: -14.2)
+        model.holdLevel(false)
+        XCTAssertEqual(vocals.level, -14)
+        XCTAssertFalse(model.message?.hasPrefix("The click") ?? false, "too many edits at once")
+        model.holdLevel(true)
+        model.moveLevel(of: vocals, to: -99)
+        model.holdLevel(false)
+        XCTAssertEqual(vocals.level, -24)
+        model.undo()
+        XCTAssertEqual(vocals.level, -14)
+        model.undo()
+        XCTAssertEqual(vocals.level, 0)
+        XCTAssertEqual(model.undoLabel, "Bass solo off")
+        for _ in 0..<50 { model.tick() }
+        XCTAssertNil(model.notice)
+    }
+
+    func testLevelsAreSetFromTheKeyboard() async throws {
+        let model = try makeModel()
+        model.newSong(at: try songURL("Keys"))
+        try await wait(model, "made") { model.song != nil }
+        var drums: BandPart { model.parts[5] }
+        // Less than a step still moves it by one, both ways.
+        model.moveLevel(of: drums, to: 0.01)
+        XCTAssertEqual(drums.level, 0.5)
+        model.moveLevel(of: drums, to: 0.49)
+        XCTAssertEqual(drums.level, 0)
+        for _ in 0..<3 { model.run(.quieter(drums.id)) }
+        XCTAssertEqual(model.message, "Drums at −3.0 dB")
+        // Left alone for a second, it is set.
+        var now = Engine.hostTime
+        for _ in 0..<3 {
+            model.tick(now: now)
+            now += 600_000_000
+        }
+        for _ in 0..<20 { model.run(.louder(drums.id)) }
+        XCTAssertEqual(drums.level, 6)
+        XCTAssertEqual(model.message, "Drums at +6.0 dB")
+        model.undo()
+        XCTAssertEqual(drums.level, -3)
+        model.undo()
+        XCTAssertEqual(drums.level, 0)
+        XCTAssertNil(model.undoLabel)
+
+        // Songs can hold levels the slider does not reach.
+        model.edit(.level(drums, centiDb: -4000))
+        model.run(.quieter(drums.id))
+        XCTAssertEqual(drums.level, -40)
+        model.run(.louder(drums.id))
+        XCTAssertEqual(drums.level, -24)
+    }
+
     // MARK: Recording
 
     /// A new song at a quick tempo, with the first output, which the first input
@@ -502,6 +600,9 @@ final class AppModelTests: XCTestCase {
         model.setTempo("90")
         XCTAssertEqual(model.message, "Stop recording first.")
         XCTAssertEqual(model.song?.tempo, "240")
+        model.run(.mute(model.parts[0].id, true))
+        XCTAssertEqual(model.message, "Stop recording first.")
+        XCTAssertFalse(model.parts[0].muted)
         model.undo()
         model.setUp()
         XCTAssertFalse(model.settingUp)

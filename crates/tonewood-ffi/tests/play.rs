@@ -148,6 +148,67 @@ fn edits_are_heard_without_stopping() {
 }
 
 #[test]
+fn a_level_is_heard_while_it_is_dragged() {
+    let dir = temp("play_drag");
+    let audio = recording(480_000);
+    let song = Song::open(&recorded_song(&dir, "River", &audio, SampleRate::Hz48000));
+    let song = song.expect("open");
+    let bridge = speakers();
+    bridge.ok(give(&bridge, song.0));
+    bridge.wait_event(TONEWOOD_EVENT_SONG);
+    bridge.ok(bridge.play());
+    bridge.wait_status("past the fade", |s| s.transport_frame > SETTLED);
+    let edit = |ops: &str| {
+        song.drag("level 1", "Vocals level changed", ops)
+            .expect("drag");
+        bridge.ok(give(&bridge, song.0));
+        let told = bridge.wait_event(TONEWOOD_EVENT_SONG);
+        assert_eq!(told.code, TONEWOOD_CODE_OK);
+    };
+    let (at, heard) = record(&bridge, &dir.join("take.wav"), || {
+        play_on(&bridge, 1_000);
+        for step in 1..=20 {
+            edit(&format!(
+                r#"[{{"set_level":{{"part":1,"centi_db":{}}}}}]"#,
+                -100 * step
+            ));
+        }
+        play_on(&bridge, 6_000);
+        // Nothing sounds while another part is solo, and all of it after.
+        edit(r#"[{"set_solo":{"part":2,"solo":true}}]"#);
+        play_on(&bridge, 6_000);
+        song.end_drag();
+        song.undo(0).expect("undo");
+        bridge.ok(give(&bridge, song.0));
+        bridge.wait_event(TONEWOOD_EVENT_SONG);
+        play_on(&bridge, 6_000);
+    });
+    // How loud each stretch is, against the recording.
+    let played = &audio[at..][..heard.len()];
+    let power = |x: &[f32]| x.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>();
+    let gains: Vec<f64> = heard
+        .chunks_exact(500)
+        .zip(played.chunks_exact(500))
+        .map(|(h, a)| (power(h) / power(a)).sqrt())
+        .collect();
+    let quiet = 10_f64.powf(-20.0 / 20.0);
+    let near = |gain: f64| gains.iter().filter(|g| (**g - gain).abs() < 1e-3).count();
+    assert!(near(1.0) >= 8, "{gains:?}");
+    assert!(near(quiet) >= 6, "{gains:?}");
+    assert!(near(0.0) >= 6, "{gains:?}");
+    // It only goes down until it is silent: no gap on the way.
+    let silent = gains.iter().position(|g| *g < 1e-3).expect("silent");
+    assert!(gains[..silent].windows(2).all(|g| g[1] < g[0] + 1e-3));
+    assert!((gains[gains.len() - 1] - 1.0).abs() < 1e-3);
+    assert_eq!(
+        song.json()["undo"],
+        "Clip added",
+        "one step for the whole drag"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn another_song_takes_over_where_the_transport_is() {
     let dir = temp("play_other");
     let first = recording(480_000);

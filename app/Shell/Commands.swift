@@ -3,6 +3,7 @@ public struct Command: Equatable, Identifiable {
     public enum Action: Equatable {
         case newSong, openSong, songSettings, undo, redo
         case go(Lens), playOrStop, record, retake, keepPlayed, toStart, reverb, setUp, foldTone, edit(BandPart.ID)
+        case mute(BandPart.ID, Bool), solo(BandPart.ID, Bool), louder(BandPart.ID), quieter(BandPart.ID)
         case section(SongSection.ID), choose(SongSection.ID), forgetBars, nextSection, previousSection, showPlayhead
     }
 
@@ -23,6 +24,16 @@ public struct Command: Equatable, Identifiable {
         let edits = parts.map {
             Command(title: "Edit \($0.name)", words: "open select", action: .edit($0.id), isCommon: false)
         }
+        let mixes = parts.flatMap { part in
+            [
+                ("Mute \(part.name)", "silence off", Action.mute(part.id, true)),
+                ("Unmute \(part.name)", "hear on", .mute(part.id, false)),
+                ("Solo \(part.name)", "only alone hear just", .solo(part.id, true)),
+                ("Stop soloing \(part.name)", "unsolo", .solo(part.id, false)),
+                ("Turn up \(part.name)", "louder level volume raise", .louder(part.id)),
+                ("Turn down \(part.name)", "quieter level volume lower", .quieter(part.id)),
+            ].map { Command(title: $0, words: $1, action: $2, isCommon: false) }
+        }
         let jumps = sections.map { section in
             let shared = sections.contains { $0.name == section.name && $0.id != section.id }
             return Command(
@@ -35,7 +46,7 @@ public struct Command: Equatable, Identifiable {
                 title: "Record only \(section.name)" + (shared ? " at bar \(section.firstBar)" : ""),
                 words: "punch in out choose bars replace fix", action: .choose(section.id), isCommon: false)
         }
-        return fixed + jumps + punches + edits
+        return fixed + jumps + punches + edits + mixes
     }
 
     private static let fixed: [Command] = [

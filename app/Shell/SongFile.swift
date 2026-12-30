@@ -25,6 +25,15 @@ public struct Song: Decodable, Equatable {
         public var name: String
     }
 
+    public struct Part: Decodable, Equatable {
+        public var id: UInt64
+        public var name: String
+        /// Left out while false, as is `solo`.
+        public var mute: Bool?
+        public var solo: Bool?
+        public var levelCentiDb = 0
+    }
+
     public struct Clip: Decodable, Equatable {
         public var id: UInt64
         public var part: UInt64
@@ -52,7 +61,7 @@ public struct Song: Decodable, Equatable {
     public var key: Key
     public var tempoMilliBpm: Int
     public var timeSignature: TimeSignature
-    public var parts: [Named]
+    public var parts: [Part]
     public var sections: [Named]
     public var clips: [Clip]
     public var takes: [Take]
@@ -83,6 +92,14 @@ public enum SongEdit: Equatable {
     case key(tonic: String, mode: String)
     case tempo(milliBpm: Int)
     case timeSignature(Song.TimeSignature)
+    case mute(BandPart, Bool)
+    case solo(BandPart, Bool)
+    case level(BandPart, centiDb: Int)
+
+    /// Edits in a row that move the same control are undone together.
+    var gesture: String? {
+        if case .level(let part, _) = self { "level \(part.id)" } else { nil }
+    }
     /// Takes a recording off the timeline. It stays in the song.
     case setAside(clip: UInt64, take: String)
 
@@ -93,6 +110,9 @@ public enum SongEdit: Equatable {
         case .key: "Key changed"
         case .tempo: "Tempo changed"
         case .timeSignature: "Time signature changed"
+        case .mute(let part, let on): "\(part.shortName) \(on ? "muted" : "unmuted")"
+        case .solo(let part, let on): "\(part.shortName) solo \(on ? "on" : "off")"
+        case .level(let part, _): "\(part.shortName) level changed"
         case .setAside(_, let take): "Set aside \(take)"
         }
     }
@@ -103,6 +123,9 @@ public enum SongEdit: Equatable {
         case .key(let tonic, let mode): ["set_key": ["tonic": tonic, "mode": mode]]
         case .tempo(let milliBpm): ["set_tempo": ["milli_bpm": milliBpm]]
         case .timeSignature(let to): ["set_time_signature": ["beats": to.beats, "unit": to.unit]]
+        case .mute(let part, let on): ["set_mute": ["part": part.id, "mute": on]]
+        case .solo(let part, let on): ["set_solo": ["part": part.id, "solo": on]]
+        case .level(let part, let centiDb): ["set_level": ["part": part.id, "centi_db": centiDb]]
         case .setAside(let clip, _): ["remove_clip": ["clip": clip]]
         }
     }
@@ -214,8 +237,17 @@ public final class SongFile: @unchecked Sendable {
             return Problem(code: TONEWOOD_SONG_BAD_ARGUMENT, text: "")
         }
         let operations = String(decoding: data, as: UTF8.self)
-        return Self.problem { tonewood_song_edit(handle, edit.label, operations, $0) }
+        return Self.problem {
+            if let gesture = edit.gesture {
+                tonewood_song_drag(handle, gesture, edit.label, operations, $0)
+            } else {
+                tonewood_song_edit(handle, edit.label, operations, $0)
+            }
+        }
     }
+
+    /// What moves a control from now on is undone apart from what did before.
+    func endDrag() { tonewood_song_end_drag(handle) }
 
     func undo() -> Problem? { Self.problem { tonewood_song_undo(handle, 0, $0) } }
     func redo() -> Problem? { Self.problem { tonewood_song_undo(handle, 1, $0) } }

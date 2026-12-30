@@ -5,7 +5,7 @@
 > **Status (2026-12-30):** The sound engine is well ahead of the app.
 >
 > - **Engine:** recording, monitoring, streaming, tempo, the song file, song playback, the studio effects, three instruments, a sampler, the master chain and export are built, and tested automatically without audio hardware. Not all of it can be used in a song yet; each section below says what is missing.
-> - **macOS app:** opens, saves and edits songs, plays their recordings and shows them on a timeline, and records takes into them. You can record over chosen bars and choose between takes. It can't move or trim recordings or change a song's mix yet.
+> - **macOS app:** opens, saves and edits songs, plays their recordings and shows them on a timeline, and records takes into them. You can record over chosen bars, choose between takes, and mute, solo and set the level of each part. It can't move or trim recordings yet, or change the rest of a song's mix.
 > - **Not tested:** nothing has run on an audio interface or MIDI device yet (`#4`), and nobody has judged the sound by ear.
 
 ---
@@ -155,7 +155,7 @@ On a Mac with Xcode 16 or later and Rust:
 open target/Tonewood.app --args --simulated
 ```
 
-**What works:** creating, opening and saving `.songproj` songs, changing their title, key, tempo and time signature with undo that survives restarts, the four lenses (`Cmd+1` to `Cmd+4`), the `Cmd+K` command palette, choosing the audio interface and saying what is plugged into it, hearing an input in the headphones with balance and reverb, live input level in Track, and Play, which plays the song's recordings on the speakers and headphones and the click in the headphones, following the song's tempo and time signatures. Sculpt's timeline shows the song's sections and its recordings with their waveforms, twelve bars at a time, following Play. It scrolls sideways, and clicking a section or a bar moves the playhead there; so do `Cmd+K` (“Go to Chorus”) and `Option+Cmd+←` and `→`.
+**What works:** creating, opening and saving `.songproj` songs, changing their title, key, tempo and time signature with undo that survives restarts, the four lenses (`Cmd+1` to `Cmd+4`), the `Cmd+K` command palette, choosing the audio interface and saying what is plugged into it, hearing an input in the headphones with balance and reverb, live input level in Track, and Play, which plays the song's recordings on the speakers and headphones and the click in the headphones, following the song's tempo and time signatures. Sculpt's timeline shows the song's sections and its recordings with their waveforms, twelve bars at a time, following Play. It scrolls sideways, and clicking a section or a bar moves the playhead there; so do `Cmd+K` (“Go to Chorus”) and `Option+Cmd+←` and `→`. Each part has Mute, Solo and its level in its header, heard while they change; from the keyboard they are in the Part menu and in `Cmd+K` (“Mute Drums”).
 
 Recordings play as mixed in the song file, and edits are heard without stopping. They need to share one sample rate: the app opens the interface at that rate, and says so if it can't. One whose file is missing or damaged is amber on the timeline and says why. Those of a part that sound together, such as two mics, are drawn as one.
 
