@@ -74,7 +74,7 @@ pub enum MidiMessage {
 impl MidiMessage {
     /// Builds a channel voice message from a status byte `0x80..=0xEF`.
     #[rtsan_standalone::nonblocking]
-    fn channel_voice(status: u8, d1: u8, d2: u8) -> Option<Self> {
+    pub(crate) fn channel_voice(status: u8, d1: u8, d2: u8) -> Option<Self> {
         let channel = status & 0x0f;
         Some(match status & 0xf0 {
             0x90 if d2 > 0 => MidiMessage::NoteOn {

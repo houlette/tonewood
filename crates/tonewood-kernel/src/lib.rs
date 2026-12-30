@@ -8,6 +8,7 @@
 //! - Level-parallel real-time scheduler with macOS AudioWorkgroup join (`scheduler`)
 //! - Direct-from-disk SSD streaming with underrun telemetry (`streaming`)
 //! - Real-time 24-bit / 32f Broadcast WAV capture (`capture`)
+//! - The last two minutes of the inputs, always kept (`retrospective`)
 //! - Monitor Feedback Safety Latch and headphone cue (`monitor`)
 //! - Handing audio to a spectrum analyzer off the audio thread (`spectrum`)
 //! - Persistent user-named I/O aliases (`aliases`)
@@ -29,6 +30,7 @@ pub mod open_files;
 pub mod params;
 pub mod queue;
 pub mod rcu;
+pub mod retrospective;
 pub mod sample_ring;
 pub mod scheduler;
 pub mod seqlock;
@@ -75,6 +77,10 @@ pub use queue::{
     mpsc_channel, spsc_channel, MpscConsumer, MpscProducer, SpscConsumer, SpscProducer,
 };
 pub use rcu::{swap_channel, SwapPublisher, SwapReceiver, DEFAULT_SWAP_CAPACITY};
+pub use retrospective::{
+    retrospective, CapturedMidi, Retrospective, RetrospectiveConfig, RetrospectiveReader,
+    RetrospectiveTap, Span, RETROSPECTIVE_SECONDS,
+};
 pub use sample_ring::{sample_ring, SampleRingConsumer, SampleRingProducer};
 pub use scheduler::{ParallelScheduler, SchedulerConfig, WorkgroupHandle};
 pub use seqlock::SeqCell;
