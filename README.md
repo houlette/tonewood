@@ -5,7 +5,7 @@
 > **Status (2026-12-30):** The sound engine is well ahead of the app.
 >
 > - **Engine:** recording, monitoring, streaming, tempo, the song file, song playback, the studio effects, three instruments, a sampler, the master chain and export are built, and tested automatically without audio hardware. Not all of it can be used in a song yet; each section below says what is missing.
-> - **macOS app:** opens, saves and edits songs, plays their recordings and shows them on a timeline. It **cannot record yet**, edit recordings, or change a song's mix.
+> - **macOS app:** opens, saves and edits songs, plays their recordings and shows them on a timeline, and records takes into them. It can't edit recordings or change a song's mix yet.
 > - **Not tested:** nothing has run on an audio interface or MIDI device yet (`#4`), and nobody has judged the sound by ear.
 
 ---
@@ -22,10 +22,10 @@ Songs stay organized around expandable **Band Part Containers** rather than doze
 - **Drums** (Named kit groove grid, native Roland TD-27KV CC4/CC16/choke profile, 28-channel USB stem sub-lanes)
 
 ### Four Single-Keystroke Lenses (`Cmd+1` to `Cmd+4`)
-1. **`Cmd+1` Write (Songbook View):** Song sections, bar-locked Chord & Lyric sheet, Capo transposition helper, Ideas Scratchpad, non-linear Section Jam Variations, and Chord-Aware Scratch Bandmate.
-2. **`Cmd+2` Track (8-Foot Performer View):** Across-the-room high-contrast Lyric & Chord Teleprompter, peripheral-vision input headroom halo, take/auto-punch counter, and zero small mixer widgets.
+1. **`Cmd+1` Write (Songbook View):** Song sections, whole-song Chord & Lyric sheet, Capo transposition helper, Ideas Scratchpad, non-linear Section Jam Variations, and Chord-Aware Scratch Bandmate.
+2. **`Cmd+2` Track (8-Foot Performer View):** Across-the-room high-contrast Lyric & Chord Teleprompter, input level bars, unmistakable red "Recording" state with bar and take numbers, and zero small mixer widgets.
 3. **`Cmd+3` Sculpt (Context-Morphing Split View):** Compact 6-Part timeline above; lower precision editor automatically morphs for Vocals (Swipe-to-Comp + offline surgical note-blob pitch repair), Drums (TD-27 kit grid + CC4/CC16), Keys (CC64 piano roll + B3 drawbars), or Guitars/Bass (transient warp + Master Human Pocket).
-4. **`Cmd+4` Stage & Master:** Interactive 2D Spatial Soundstage Canvas (L/R pan + Studio Room depth), Band Part faders, Mix Snapshots, ITU-R BS.1770-4 LUFS/True-Peak metering, and Auto-LUFS-matched Reference A/B Deck.
+4. **`Cmd+4` Stage & Master:** Interactive 2D Spatial Soundstage Canvas (L/R pan + Studio Room depth), Band Part faders, Mixes, ITU-R BS.1770-4 LUFS/True-Peak metering, and Auto-LUFS-matched Reference A/B Deck.
 
 ### Zero-Patchbay Declarative Signal Graph
 No `Bus 1–32`, no `Aux Return` tracks, no pre/post-fader send slots, no sidechain key-bus dropdowns, no floating plugin windows, and no multi-tool cursor palettes. Musical intent compiles directly into a sample-accurate PDC Rust DSP graph:
@@ -70,7 +70,7 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # .songproj round trip, undo across restarts, torn journal, newer format,
 # tempo map round trip, curves, odd bars, block size, cues off the mains,
 # song playback null, clip placement, crossfade power, locate,
-# click-free play/stop/locate, a song through the app bridge, 1000 clips, studio room, making room,
+# click-free play/stop/locate, a song and a take through the app bridge, 1000 clips, studio room, making room,
 # EQ curves, null, dynamics and automation, spectrum levels and masking,
 # compressor curves, null, release and automation, saturation harmonics, null,
 # wrong notes and automation, cabinet null, timing, sample rates, files and
@@ -161,7 +161,9 @@ Recordings play as mixed in the song file, and edits are heard without stopping.
 
 Every change saves itself. The app opens the last song when it starts, and asks before quitting if changes could not be saved.
 
-**What does not:** recording, editing recordings, zooming the timeline, and showing a song's words and chords. The layout follows the UI prototype.
+**Recording:** Record (`R`) counts one bar in and then records on the selected part, from the start of the bar the playhead is in, until Record, Stop or Space. The menu beside it chooses the part and the input, or a pair for stereo. The take is recorded straight into the song's folder and placed where it was played, moved earlier by the latency the interface reports. Undo takes it out of the song and never deletes the file. A take that is cut short by the interface or a full disk is kept up to there. While recording, the song and the interface can't be changed. A second take on the same part plays along with the first; choosing between takes is still to come (`#8`).
+
+**What does not:** editing recordings, zooming the timeline, and showing a song's words and chords. The layout follows the UI prototype.
 
 The app has no logic for audio: `app/Shell` asks the Rust engine through the bridge below and holds what the windows show, `app/UI` draws it, `app/App` starts it. `app/Shell` has no UI in it and is also tested on Linux:
 
@@ -178,6 +180,7 @@ On a Mac, `TONEWOOD_PICTURES=<folder> swift test` also saves a picture of every 
 - **One control thread** owns the device, session and MIDI. The app queues commands (each returns a request id, answered by exactly one result event), polls events, and copies a tear-free status struct every frame: state, latch, playhead with its host time, peak meters. No call waits for the control thread except destroy. The app never processes audio.
 - **Safety** stays with the session: the bridge only retries a punch-in while the speakers are muting. A new input kind or output role on an open device applies at the next open; until then the status says so, software monitoring is switched off (a take in progress carries on), and arm, punch-in and turning monitoring on are refused. Saving labels never replaces a file that was not loaded first.
 - **Songs** (`tonewood_song_*`) are handles beside the bridge: create, open, edit, undo, save, and the song as JSON. For drawing, they also give where sections and clips lie, when bars go by, and a recording's waveform piece by piece. Those that wait for the disk say so, and belong on a thread that may wait. Handed to the bridge, a song plays, with its tempo map driving the click. A thread of its own reads songs and takes in edits, so that no disk holds up Stop or a take. Until a song is ready the transport waits (`waiting` in the status), so the click and the recordings start on the same frame, and `TONEWOOD_EVENT_SONG` tells which recordings cannot be played.
+- **Takes:** `tonewood_start_take` starts the armed take and the transport on the same frame, after a count-in on the song's own click. `tonewood_song_take_path` gives a free file in the song's folder, and `tonewood_song_add_take` places the finished take there, less `latency_frames` from the status. That is what the device reports; it has not been compared with a measured round trip.
 - **Events** that are never polled are eventually dropped and counted. Read meters and events from one place each, since reading consumes them.
 - **Simulated device** (`tonewood-simulated`): listed only when asked for at creation and marked as simulated, for tests, previews and Linux. Its inputs are silent, or loop its outputs back.
 - The header is generated: `TONEWOOD_WRITE_HEADER=1 cargo test -p tonewood-ffi --test c_abi` rewrites it, and the same test fails if it is stale.
@@ -212,7 +215,7 @@ cargo run -p daw-cli -- project click "River.songproj" --out test-renders/headph
 - **MIDI** is cut so that it plays by itself: pedals, controllers, program and bend start as they were, a key already down at the start is left out, and what is still down at the end is let go.
 - **Memory:** 24 MB for each recording input at 48 kHz (125 seconds, five of them spare for copying), and 2 MB for 131,072 MIDI events. If more were played, the oldest are gone and the capture says so.
 
-**Not there yet:** the app does not switch it on, and it has no button. Songs cannot hold MIDI yet, so captured MIDI is only available in memory. The place in the song is not corrected for the interface's latency, the same as for a normal take. It has not run on an audio interface.
+**Not there yet:** the app does not switch it on, and it has no button. Songs cannot hold MIDI yet, so captured MIDI is only available in memory. The place in the song is not corrected for the interface's latency, as the app does for a take. It has not run on an audio interface.
 
 ### Playing a song (P4.1)
 

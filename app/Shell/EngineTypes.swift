@@ -43,6 +43,14 @@ public struct SongReport: Equatable {
     public var text: String
 }
 
+/// What became of a take's file. What reached the disk is always kept.
+public struct TakeReport: Equatable {
+    /// The transport frame it starts at.
+    public var start: UInt64?
+    /// Why it could not be written to its end.
+    public var problem: String?
+}
+
 /// The part of the engine's status the app uses.
 public struct EngineStatus: Equatable {
     public enum State: Equatable {
@@ -57,6 +65,12 @@ public struct EngineStatus: Equatable {
     /// A channel was relabelled, which only counts once the device is reopened.
     public var needsReopen = false
     public var overloads: UInt32 = 0
+    /// Beats left before a take starts, or 0.
+    public var countIn = 0
+    /// How many frames late a take is against what its player heard.
+    public var latency: UInt32 = 0
+    /// Frames missing from takes because the disk could not keep up.
+    public var lostFrames: UInt64 = 0
     /// Changes when the lists of devices or labels do.
     public var listGeneration: UInt64 = 0
     /// Peak of each input since the last status, 1 being full scale.
@@ -76,6 +90,9 @@ public struct EngineStatus: Equatable {
         simulated = raw.simulated != 0
         needsReopen = raw.aliases_pending != 0
         overloads = raw.overloads
+        countIn = Int(raw.count_in)
+        latency = raw.latency_frames
+        lostFrames = raw.capture_dropped_frames
         listGeneration = raw.snapshot_generation
         inputPeaks = withUnsafeBytes(of: raw.input_peak) {
             Array($0.bindMemory(to: Float.self).prefix(Int(raw.input_channels)))

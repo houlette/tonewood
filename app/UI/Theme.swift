@@ -1,8 +1,8 @@
 import SwiftUI
 import TonewoodShell
 
-/// Colours of daw_prototype.html. Red means recording and nothing else, so
-/// there is none here yet. Orange means selected, amber is a warning.
+/// Colours of daw_prototype.html. Red means recording and nothing else. Orange
+/// means selected, amber is a warning.
 enum Theme {
     static let deep = Color(hex: 0x14110F)
     static let base = Color(hex: 0x1C1917)
@@ -15,6 +15,7 @@ enum Theme {
     static let selected = Color(hex: 0xE79F41)
     static let selectedText = Color(hex: 0xF7D08D)
     static let amber = Color(hex: 0xF7BD27)
+    static let recording = Color(hex: 0xC4170C)
     static let lit = Color(hex: 0xE4DACD)
 }
 
@@ -32,16 +33,20 @@ extension BandPart {
 /// The one button look of the app.
 struct ShellButtonStyle: ButtonStyle {
     var selected = false
+    /// Only for what stops a take.
+    var recording = false
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 13))
+            .font(.system(size: 13, weight: recording ? .bold : .regular))
             .padding(.horizontal, 12)
             .frame(minHeight: 30)
-            .foregroundStyle(selected ? Theme.selectedText : Theme.text)
-            .background(selected ? Theme.selected.opacity(0.15) : Theme.elevated, in: shape)
-            .overlay(shape.strokeBorder(selected ? Theme.selected : Theme.border))
+            .foregroundStyle(recording ? Color.white : selected ? Theme.selectedText : Theme.text)
+            .background(
+                recording ? Theme.recording : selected ? Theme.selected.opacity(0.15) : Theme.elevated, in: shape
+            )
+            .overlay(shape.strokeBorder(recording ? Color.white : selected ? Theme.selected : Theme.border))
             .contentShape(shape)
             .opacity(!isEnabled ? 0.45 : configuration.isPressed ? 0.7 : 1)
     }

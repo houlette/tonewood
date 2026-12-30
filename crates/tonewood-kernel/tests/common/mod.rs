@@ -195,13 +195,16 @@ impl Rig {
 
     /// Runs `frames` of silence in 64-frame callbacks and returns the outputs.
     pub fn silence(&mut self, frames: usize) -> Vec<Vec<f32>> {
-        let audio = vec![vec![0.0; 64]; self.inputs];
+        let audio = vec![vec![0.0; frames]; self.inputs];
+        self.run(&audio, frames)
+    }
+
+    /// Runs the first `frames` of `audio` in 64-frame callbacks and returns the
+    /// outputs.
+    pub fn run(&mut self, audio: &[Vec<f32>], frames: usize) -> Vec<Vec<f32>> {
         let mut out = vec![Vec::new(); self.outputs];
-        let mut done = 0;
-        while done < frames {
-            let n = (frames - done).min(64);
-            self.block(&audio, 0, n, &mut out);
-            done += n;
+        for from in (0..frames).step_by(64) {
+            self.block(audio, from, (frames - from).min(64), &mut out);
         }
         out
     }

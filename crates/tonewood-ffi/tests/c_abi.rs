@@ -87,7 +87,7 @@ fn c_sees_the_same_layout() {
         layout!(TonewoodStatus: sequence, transport_frame, transport_host_ns, callbacks,
             capture_dropped_frames, events_dropped, midi_events, midi_dropped, song_missed_frames,
             snapshot_generation, state, fault, sample_rate_hz, buffer_frames, input_channels,
-            output_channels, overloads, latch_reason, playing, recording, armed, latch_engaged,
+            output_channels, overloads, latch_reason, latency_frames, count_in, playing, recording, armed, latch_engaged,
             fully_muted, hardware_direct_mic_risk, simulated, punch_in_pending,
             aliases_pending, waiting, reserved, input_peak, output_peak),
         layout!(TonewoodEvent: request_id, value0, value1, kind, code, text),

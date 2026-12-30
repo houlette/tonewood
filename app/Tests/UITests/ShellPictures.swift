@@ -59,6 +59,16 @@ final class ShellPictures: XCTestCase {
             }
             try save(RootView(model: model), "\(lens.rawValue)-\(lens)")
         }
+        try save(RecordView(model: model), "11-record-choices", size: nil)
+        model.recordOrStop()
+        try await wait { model.recording == .countIn(3) }
+        try save(RootView(model: model), "12-count-in")
+        try await wait { model.recording == .on }
+        try save(RootView(model: model), "13-recording")
+        try save(RootView(model: model), "14-recording-smallest", size: CGSize(width: 1100, height: 640))
+        model.recordOrStop()
+        try await wait { model.recording == .off }
+        try save(RootView(model: model), "15-recorded")
         model.togglePalette()
         try save(RootView(model: model), "5-commands")
         model.palette = nil

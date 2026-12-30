@@ -229,8 +229,36 @@ pub unsafe extern "C" fn tonewood_punch_in(bridge: *const TonewoodBridge) -> u64
     unsafe { command(bridge, || Some(Command::PunchIn)) }
 }
 
+/// Starts the transport and the armed take on the same frame, where the
+/// transport stands. `count_in_beats`, at most `TONEWOOD_COUNT_IN_MAX`, first
+/// counts that many beats of the click that lead up to there, and moves the
+/// start back to the bar line; it needs a song to count by
+/// (`TONEWOOD_CODE_SONG_ERROR`). Refused while the transport runs
+/// (`TONEWOOD_CODE_NOT_APPLIED`).
+///
+/// Answered when the take has started. Waits for the speakers to mute, as
+/// `tonewood_punch_in` does, and for a song that is still being read. Stop,
+/// locate, punch-out, disarm and close call it off, which stops the transport
+/// and leaves the take armed and empty.
+///
+/// # Safety
+/// `bridge` must be null or live.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_start_take(
+    bridge: *const TonewoodBridge,
+    count_in_beats: u32,
+) -> u64 {
+    // SAFETY: per the caller.
+    unsafe {
+        command(bridge, || {
+            (count_in_beats <= TONEWOOD_COUNT_IN_MAX).then_some(Command::StartTake(count_in_beats))
+        })
+    }
+}
+
 /// Ends the take. Answered once its file is finalized, with `value0` frames
-/// starting at frame `value1`.
+/// starting at frame `value1`; no frames if it had not started, which leaves it
+/// armed.
 ///
 /// # Safety
 /// `bridge` must be null or live.

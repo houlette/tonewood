@@ -46,11 +46,13 @@ All DSP processors and graph routing compilers must pass automated numerical ver
 - **6–8 Musical Band Part Containers** (`Vocals`, `Acoustic Guitars`, `Electric Guitars`, `Keys / Organ`, `Bass`, `Drums`) instead of a 36-row track spreadsheet, keeping sub-lanes (`Lead`, `Double`, `Harmonies`, multi-mic `Neck <-> Body`, `DI <-> Amp`, 28-ch TD-27 stems) encapsulated until expanded inline.
 - **Four Single-Keystroke Lenses (`Cmd+1` to `Cmd+4`):**
   1. `Cmd+1` **Write** (Songbook View — Sections, Chord/Lyric sheet, Capo helper, Scratchpad, Section Jam Variations, Chord-Aware Scratch Bandmate)
-  2. `Cmd+2` **Track** (8-Foot Performer View — High-contrast Teleprompter, peripheral Input Headroom Halo, Loop/Take/Auto-Punch counter, zero small mixer widgets)
-  3. `Cmd+3` **Sculpt** (Context-Morphing Split View — Compact 6-Part timeline above; lower editor morphs to Vocal Pitch Blobs/Comping, Named V-Drums Grid + CC4/CC16, CC64 Sustain-Tail Piano Roll + B3 Drawbars, or Transient Warp & Master Human Pocket)
+  2. `Cmd+2` **Track** (8-Foot Performer View — High-contrast Teleprompter, input level bars that turn amber with "Too loud", Bar/Take counter, zero small mixer widgets)
+  3. `Cmd+3` **Sculpt** (Context-Morphing Split View — Compact 6-Part timeline above, scrolling in its own area, with the Tone Strip pinned below and the window never scrolling; lower editor morphs to Vocal Pitch Blobs/Comping, Named V-Drums Grid + CC4/CC16, CC64 Sustain-Tail Piano Roll + B3 Drawbars, or Transient Warp & Master Human Pocket)
   4. `Cmd+4` **Stage & Master** (2D Spatial Soundstage Canvas + Band Part faders + ITU-R BS.1770-4 LUFS/True-Peak + Auto-LUFS Reference A/B Deck)
 
 ### Permanent Anti-Clutter UI & Scope Bans
+- **Red means recording and nothing else.** Warnings are amber with words.
+- **Mute, solo and level live in each Band Part header** (hover, focus or selection; visible while muted or soloed).
 1. **Ban Floating Plugin Windows:** Built-in tone/FX processors must render inline inside the docked bottom **Tone Strip** with clean vector controls (**zero skeuomorphic 3D rotary knobs**). Third-party AUv2/AUv3/CLAP/VST3 plugin GUIs open inside a **single anchored popover frame** that auto-dismisses on click-away.
 2. **Ban Multi-Tool Cursor Palettes:** Zero pointer/scissors/fade/mute toolbars. Use **one smart context-aware cursor** (corners to fade, center line for pre-FX clip gain, edges to trim/split) paired with the **`Cmd+K` Musical Command Palette**.
 3. **Ban User-Visible Patchbays, Numbered Buses & Aux Sends:** Never expose `Bus 1–32`, `Aux Return` tracks, pre/post-fader send slots, or sidechain key-bus dropdowns anywhere in the UI.
@@ -61,9 +63,9 @@ All DSP processors and graph routing compilers must pass automated numerical ver
 
 ## 5. GitHub Issue & Milestone Coordination Protocol
 
-Antigravity sessions coordinate development through GitHub Milestones (`Phase 1` .. `Phase 8`), Issues, and the Project roadmap on `houlette/tonewood`:
+Antigravity sessions coordinate development through GitHub Milestones (`First real take`, then `Phase 1` .. `Phase 8`), Issues, and the Project roadmap on `houlette/tonewood`:
 
-1. **Discover Work:** Query active phase issues via `gh issue list -R houlette/tonewood --milestone "<Milestone Title>" --state open`.
+1. **Discover Work:** Take issues from the `First real take` milestone before those of a Phase (see [`AGENTS.md`](../AGENTS.md)). Query them via `gh issue list -R houlette/tonewood --milestone "<Milestone Title>" --state open`.
 2. **Respect Dependencies:** Implement issues in dependency order within each Phase (`[P1.1]` -> `[P1.2]` -> ...).
 3. **Branching & PRs:** Work on descriptive feature branches (`feat/issue-<N>-<short-slug>`). Never push unverified audio-thread or UI code directly to `main`.
-4. **Verification Evidence:** Every PR body must cite `Closes #<N>` and paste the passing test/verification commands (`RTSan`, `daw-cli`, DSP verification assertions, or `daw_prototype.html` UI contract checks).
+4. **Verification Evidence:** Every PR body must cite `Part of #<N>`, or `Closes #<N>` if it finishes the last of the issue, and paste the passing test/verification commands (`RTSan`, `daw-cli`, DSP verification assertions, or `daw_prototype.html` UI contract checks).
