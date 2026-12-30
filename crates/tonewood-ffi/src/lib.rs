@@ -687,6 +687,38 @@ pub unsafe extern "C" fn tonewood_midi_port_at(
     unsafe { item(bridge, generation, index, out, |l| &l.midi_ports) }
 }
 
+/// As if the open simulated device's keyboard sent `count` bytes of MIDI 1.0
+/// (at most 1024). Returns `TONEWOOD_ERR_RANGE` if no such device is open.
+///
+/// # Safety
+/// `bridge` must be null or live, and `bytes` null or readable for `count`.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_simulate_midi(
+    bridge: *const TonewoodBridge,
+    bytes: *const u8,
+    count: u32,
+) -> i32 {
+    guard(TONEWOOD_ERR_INTERNAL, || {
+        // SAFETY: per the caller.
+        let Some(bridge) = (unsafe { bridge.as_ref() }) else {
+            return TONEWOOD_ERR_NULL;
+        };
+        if bytes.is_null() {
+            return TONEWOOD_ERR_NULL;
+        }
+        if count > 1024 {
+            return TONEWOOD_ERR_RANGE;
+        }
+        // SAFETY: per the caller.
+        let bytes = unsafe { std::slice::from_raw_parts(bytes, count as usize) };
+        if bridge.sim_midi(bytes) {
+            TONEWOOD_OK
+        } else {
+            TONEWOOD_ERR_RANGE
+        }
+    })
+}
+
 /// Alias `index` of the lists at `generation`.
 ///
 /// # Safety

@@ -115,9 +115,12 @@ struct SetupView: View {
             devices
             if model.device != nil, model.isReady || model.reopening {
                 ScrollView {
-                    HStack(alignment: .top, spacing: 24) {
-                        inputs
-                        outputs
+                    VStack(alignment: .leading, spacing: 20) {
+                        HStack(alignment: .top, spacing: 24) {
+                            inputs
+                            outputs
+                        }
+                        KeyboardControls(model: model)
                     }
                 }
                 .disabled(model.reopening)
@@ -133,7 +136,10 @@ struct SetupView: View {
                     Text(message).foregroundStyle(Theme.amber).lineLimit(2)
                 }
                 Spacer()
-                Button("Done") { model.settingUp = false }
+                Button("Done") {
+                    model.stopLearning()
+                    model.settingUp = false
+                }
                     .keyboardShortcut(.defaultAction)
             }
         }

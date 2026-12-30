@@ -71,6 +71,7 @@ fn null_pointers() {
         assert_eq!(tonewood_set_song_looped(b, null(), 0, 48_000, 0, 1), 0);
         // No song, nor anywhere to say so.
         tonewood_song_add_punched(null(), null(), 0, null(), null(), 0, 0, 1, null_mut());
+        assert_eq!(tonewood_simulate_midi(null(), null(), 9), TONEWOOD_ERR_NULL);
         tonewood_song_add_looped(null(), null(), 0, null(), null(), 0, 0, 1, null_mut());
         tonewood_song_choose_take(null(), null(), 0, 0, 1, null_mut());
         assert_eq!(tonewood_status(b, null_mut()), TONEWOOD_ERR_NULL);

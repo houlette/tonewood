@@ -379,4 +379,39 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(level.verdict, .none)
         XCTAssertEqual(level.lit, 0)
     }
+
+    func testControlsAreRememberedAndHaveOneJobEach() {
+        let id = { (number: Int) in ControlID(keyboard: "Key Studio 2", channel: 3, number: number) }
+        var map = ControlMap()
+        XCTAssertNil(map.target(of: ControlID(keyboard: "Other", channel: 16, number: 117)))
+        let play = ControlID(keyboard: "Oxygen 25", channel: 16, number: 117)
+        XCTAssertEqual(map.target(of: play), .play)
+        XCTAssertNil(map.target(of: ControlID(keyboard: "Oxygen 25", channel: 1, number: 117)))
+        XCTAssertEqual(map.source(of: .play), "On an Oxygen 25, its own button")
+        map.learn(.body, from: id(20))
+        map.learn(.body, from: id(21))
+        map.learn(.record, from: play)
+        XCTAssertNil(map.target(of: id(20)))
+        XCTAssertEqual(map.target(of: id(21)), .body)
+        XCTAssertEqual(map.target(of: play), .record)
+        XCTAssertEqual(map.source(of: .play), "Not set")
+        XCTAssertEqual(ControlMap(saved: map.saved), map)
+        XCTAssertEqual(ControlMap(saved: ["nonsense": "body", "1 2 x": "nonsense"]), ControlMap())
+        map.forget(.record)
+        XCTAssertEqual(map.target(of: play), .play)
+    }
+
+    func testAKnobTakesHoldWhereTheValueIs() {
+        var knob = Pickup()
+        XCTAssertFalse(knob.takes("a", at: 0.5, place: 0.1))
+        XCTAssertFalse(knob.takes("a", at: 0.5, place: 0.3))
+        XCTAssertTrue(knob.takes("a", at: 0.5, place: 0.6))
+        knob.gave("a", 0.6)
+        XCTAssertTrue(knob.takes("a", at: 0.6, place: 0.9))
+        knob.gave("a", 0.9)
+        // Moved by something else, or another part.
+        XCTAssertFalse(knob.takes("a", at: 0.2, place: 0.8))
+        XCTAssertFalse(knob.takes("b", at: 0.2, place: 0.8))
+        XCTAssertTrue(knob.takes("b", at: 0.79, place: 0.8))
+    }
 }

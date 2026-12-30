@@ -142,6 +142,11 @@ public final class AppModel {
     /// Opened lately, the latest first.
     public private(set) var recentSongs: [URL] = []
 
+    /// What a MIDI keyboard's buttons and knobs do.
+    public private(set) var controls = ControlMap()
+    /// What the next button or knob to be moved is for.
+    public private(set) var learning: ControlTarget?
+
     // What the user set.
     public private(set) var deviceUID: String?
     /// 0 is all band, 1 all me.
@@ -189,6 +194,9 @@ public final class AppModel {
     /// Everything that waits for the disk, one thing at a time.
     @ObservationIgnored private let disk = DispatchQueue(label: "tonewood.songs", qos: .userInitiated)
 
+    /// How long until it is given up on.
+    @ObservationIgnored private var learningLeft = 0.0
+    @ObservationIgnored private var pickups: [ControlID: Pickup] = [:]
     @ObservationIgnored private let engine: Engine?
     @ObservationIgnored private let settings: UserDefaults
     @ObservationIgnored private let labelFile: URL
@@ -213,6 +221,7 @@ public final class AppModel {
     /// The reverb's level when it is on.
     private static let reverbLevel: Float = 0.35
     private static let deviceKey = "audioDevice"
+    private static let controlsKey = "keyboardControls"
     private static let songKey = "openSong"
     private static let runUpKey = "runUpBars"
     private static let recordInputsKey = "recordInputs"
@@ -231,6 +240,10 @@ public final class AppModel {
         listRecentSongs()
         engine?.onTake = { [weak self] report in
             MainActor.assumeIsolated { self?.takeEnded(report) }
+        }
+        controls = ControlMap(saved: settings.dictionary(forKey: Self.controlsKey) as? [String: String] ?? [:])
+        engine?.onControl = { [weak self] id, value in
+            MainActor.assumeIsolated { self?.moved(id, to: value) }
         }
         engine?.onSong = { [weak self] report in
             MainActor.assumeIsolated { self?.heardOf(report) }
@@ -259,6 +272,10 @@ public final class AppModel {
         if message != nil {
             messageLeft -= seconds
             if messageLeft <= 0 { message = nil }
+        }
+        if learning != nil {
+            learningLeft -= seconds
+            if learningLeft <= 0 { learning = nil }
         }
         if let rests = levelRests, !holdingLevel {
             levelRests = rests - seconds
@@ -1624,6 +1641,102 @@ public final class AppModel {
         let next = afterTake
         afterTake = nil
         next?()
+    }
+
+    // MARK: A MIDI keyboard's buttons and knobs
+
+    /// Gives `target` the next button that is pressed or knob that is turned.
+    public func learn(_ target: ControlTarget) {
+        learning = target
+        learningLeft = 20
+        guard isReady else {
+            learning = nil
+            return say("Set up your inputs and outputs first. Your keyboard is heard once they are on.")
+        }
+        say(
+            target.isKnob
+                ? "Now turn the knob for \(target.title.lowercased())."
+                : "Now press the button for \(target.title.lowercased()).")
+    }
+
+    public func stopLearning() { learning = nil }
+
+    public func forgetControl(_ target: ControlTarget) {
+        controls.forget(target)
+        settings.set(controls.saved, forKey: Self.controlsKey)
+    }
+
+    private func moved(_ id: ControlID, to value: Int) {
+        if let target = learning {
+            // Letting go of a button is not pressing it.
+            guard target.isKnob || value > 0 else { return }
+            learning = nil
+            controls.learn(target, from: id)
+            settings.set(controls.saved, forKey: Self.controlsKey)
+            return say("Done: control \(id.number) on \(id.keyboard) is now \(target.title.lowercased()).")
+        }
+        guard let target = controls.target(of: id), target.isKnob || value > 0 else { return }
+        // Trying them out while setting up changes nothing.
+        if settingUp { return say("That one is: \(target.title.lowercased()).") }
+        if target.isKnob { turned(id, target, to: Double(value) / 127) } else { pressed(target) }
+    }
+
+    private func pressed(_ target: ControlTarget) {
+        switch target {
+        case .play: if recording == .off, !playing { playOrStop() }
+        case .stop: if recording != .off || playing { playOrStop() } else { goToStart() }
+        case .record: recordOrStop()
+        case .retake: retake()
+        case .loop: run(.repeatBars)
+        case .back:
+            if recording != .off { retake() } else if sections.isEmpty { goToStart() } else { goToPreviousSection() }
+        case .forward: goToNextSection()
+        case .level, .body, .detail, .glue, .tape, .vocalRoom, .kickRoom, .balance: break
+        }
+    }
+
+    /// What a knob turns: its name, how it reads, where it is, and how far it
+    /// goes in which steps.
+    private func knob(
+        for target: ControlTarget
+    ) -> (name: String, text: String, value: Double, range: ClosedRange<Double>, step: Double)? {
+        if target == .balance {
+            return ("Me or the band", "\(Int((balance * 100).rounded()))% me", balance, 0...1, 0.01)
+        }
+        if target == .level {
+            return ("\(part.name) level", part.levelText, part.level, BandPart.levels, BandPart.levelStep)
+        }
+        guard let control = tone.first(where: { $0.id == target.goal }) else { return nil }
+        return ("\(part.name) \(control.name.lowercased())", control.text, control.value, control.range, control.step)
+    }
+
+    /// Takes a knob from 0 to 1.
+    private func turned(_ id: ControlID, _ target: ControlTarget, to place: Double) {
+        if target != .balance {
+            guard song != nil else { return say("Open a song first.") }
+            guard notRecording() else { return }
+        }
+        guard let knob = knob(for: target) else { return say("\(part.name) has nothing for that knob.") }
+        let (low, length) = (knob.range.lowerBound, knob.range.upperBound - knob.range.lowerBound)
+        // Songs can hold values that no slider reaches.
+        let current = min(max((knob.value - low) / length, 0), 1)
+        let what = target == .balance ? "" : "\(part.id) \(target.rawValue)"
+        guard pickups[id, default: Pickup()].takes(what, at: current, place: place) else {
+            return say("\(knob.name) is at \(knob.text). Turn the knob \(place < current ? "up" : "down") to take hold of it.")
+        }
+        let new = ((low + place * length) / knob.step).rounded() * knob.step
+        if new != knob.value {
+            message = nil
+            switch target {
+            case .balance: setBalance(new)
+            case .level: moveLevel(of: part, to: new)
+            default: if let goal = target.goal { moveTone(goal, to: new) }
+            }
+        }
+        guard let now = self.knob(for: target) else { return }
+        pickups[id]?.gave(what, min(max((now.value - low) / length, 0), 1))
+        // Unless it has been said why it did not change.
+        if message == nil { say("\(now.name): \(now.text)") }
     }
 
     // MARK: Keys and commands

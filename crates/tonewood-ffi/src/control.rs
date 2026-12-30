@@ -14,8 +14,9 @@ use tonewood_kernel::session::{
     Fault, RecordError, SessionController, SessionError, SessionSong, TransportClock,
 };
 use tonewood_kernel::{
-    midi_input, InputAlias, IoAliases, LatchReason, MonitorError, MonitorSettings, OutputAlias,
-    Played, PortAction, RetrospectiveReader, SourceInfo, MAX_MIDI_PORTS, RETROSPECTIVE_SECONDS,
+    midi_input, BlockMidiEvent, InputAlias, IoAliases, LatchReason, MidiMessage, MonitorError,
+    MonitorSettings, OutputAlias, Played, PortAction, PortId, RetrospectiveReader, SourceInfo,
+    MAX_MIDI_PORTS, RETROSPECTIVE_SECONDS,
 };
 use tonewood_macos::{Error, HardwareConfig, HardwareSession, MidiHub};
 use tonewood_project::Timeline;
@@ -319,6 +320,35 @@ pub(crate) struct Control {
     lists: Lists,
     sequence: u64,
     keeping: Option<Keeping>,
+}
+
+/// Buttons, knobs and sliders moved since the last look: the port, the channel
+/// times 256 plus the controller, and the value.
+#[derive(Default)]
+struct Controls(Vec<(PortId, u16, u8)>);
+
+impl Controls {
+    fn take(&mut self, event: BlockMidiEvent) {
+        let MidiMessage::ControlChange {
+            channel,
+            controller,
+            value,
+        } = event.message
+        else {
+            return;
+        };
+        // Those from 120 on are commands, such as "all notes off".
+        if event.reset || controller >= 120 {
+            return;
+        }
+        let number = u16::from(channel) * 256 + u16::from(controller);
+        let last = (self.0.iter_mut().rev()).find(|c| c.0 == event.port && c.1 == number);
+        match last {
+            // On its way; to and from 0 it may be a button.
+            Some(last) if last.2 != 0 && value != 0 => last.2 = value,
+            _ => self.0.push((event.port, number, value)),
+        }
+    }
 }
 
 impl Control {
@@ -1216,13 +1246,16 @@ impl Control {
         let Some(open) = self.open.as_mut() else {
             return;
         };
-        while open.device.controller().next_midi_event().is_some() {
+        let mut controls = Controls::default();
+        while let Some(event) = open.device.controller().next_midi_event() {
             open.midi_events += 1;
+            controls.take(event);
         }
-        let changes: Vec<PortAction> = match &open.midi {
-            Some(hub) => std::iter::from_fn(|| hub.next_change()).collect(),
-            None => return,
-        };
+        // First, so that a keyboard's name is known.
+        let changes: Vec<PortAction> = (open.midi.iter())
+            .flat_map(|hub| std::iter::from_fn(|| hub.next_change()))
+            .collect();
+        let simulated = matches!(open.device, Device::Simulated(_));
         for change in changes {
             let (port, source, connected) = match change {
                 PortAction::Connect { port, source } => (port, source, true),
@@ -1235,6 +1268,20 @@ impl Control {
                 ..refused(TONEWOOD_CODE_OK, &source.name)
             };
             self.emit(TONEWOOD_EVENT_MIDI_CHANGED, 0, outcome);
+        }
+        for (port, number, value) in controls.0 {
+            let mut ports = self.lists.midi_ports.iter();
+            let source = ports.find(|p| p.connected == 1 && p.port == i32::from(port.0));
+            let name = match source {
+                _ if simulated => TONEWOOD_SIMULATED_KEYBOARD.to_string(),
+                Some(source) => unfixed(&source.name),
+                None => String::new(),
+            };
+            let outcome = Outcome {
+                values: [u64::from(number), u64::from(value)],
+                ..refused(TONEWOOD_CODE_OK, name)
+            };
+            self.emit(TONEWOOD_EVENT_CONTROL, 0, outcome);
         }
     }
 
@@ -1515,5 +1562,47 @@ fn output_word(role: tonewood_kernel::OutputRole) -> u32 {
         Headphones => TONEWOOD_OUTPUT_HEADPHONES,
         Other => TONEWOOD_OUTPUT_OTHER,
         Unknown => TONEWOOD_OUTPUT_UNKNOWN,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_knob_tells_its_latest_value_and_a_button_every_press() {
+        let mut controls = Controls::default();
+        let mut take = |controller, value, reset| {
+            controls.take(BlockMidiEvent {
+                offset: 0,
+                port: PortId(0),
+                message: MidiMessage::ControlChange {
+                    channel: 15,
+                    controller,
+                    value,
+                },
+                reset,
+            });
+        };
+        for value in [3, 4, 9] {
+            take(7, value, false);
+        }
+        for value in [127, 0, 127, 0] {
+            take(118, value, false);
+        }
+        take(7, 12, false);
+        take(64, 0, true);
+        take(123, 0, false);
+        let press = |value| (PortId(0), 15 * 256 + 118, value);
+        assert_eq!(
+            controls.0,
+            [
+                (PortId(0), 15 * 256 + 7, 12),
+                press(127),
+                press(0),
+                press(127),
+                press(0)
+            ]
+        );
     }
 }
