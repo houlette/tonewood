@@ -16,9 +16,12 @@ pub mod correlation;
 pub mod cue;
 pub mod de_esser;
 pub mod delay;
+pub mod dither;
 pub mod drum_gate;
 pub mod electric_piano;
 pub mod eq;
+pub mod export_resample;
+pub mod flac;
 pub mod gain;
 mod glide;
 pub mod imager;
@@ -33,6 +36,7 @@ pub mod mono_maker;
 pub mod multiband;
 pub mod organ;
 mod oversample;
+pub mod pcm_file;
 mod resample;
 pub mod reverb;
 pub mod rotary;
@@ -84,6 +88,7 @@ pub use correlation::CorrelationMeter;
 pub use cue::tilt_gains;
 pub use de_esser::{DeEsser, DeEssing, DE_ESS_HZ, DE_ESS_MOST_DB, DE_ESS_THRESHOLD_DB};
 pub use delay::DelayLine;
+pub use dither::{Dither, Quantizer};
 pub use drum_gate::{
     DrumGate, Gating, GATE_ATTACK_MS, GATE_HOLD_MS, GATE_HYSTERESIS_DB, GATE_KEY_HIGH_CUT_HZ,
     GATE_KEY_LOW_CUT_HZ, GATE_MOST_DB, GATE_RATIO, GATE_RELEASE_MS, GATE_THRESHOLD_DB,
@@ -92,6 +97,8 @@ pub use electric_piano::{ElectricPiano, PianoKind, PianoSettings, REED_KEYS, TIN
 pub use eq::{
     Band, BandKind, Dynamics, Note, ParametricEq, Placement, EQ_GAIN_DB, EQ_HZ, EQ_Q, MAX_EQ_BANDS,
 };
+pub use export_resample::ExportResampler;
+pub use flac::FlacWriter;
 pub use gain::{Gain, GainSettings, GAIN_DB, GAIN_TRIM_DB};
 pub use imager::{StereoImager, IMAGER_WIDTH};
 pub use keys::{KeyEvent, TimedKeyEvent};
@@ -112,6 +119,7 @@ pub use organ::{
     CONTACT_SPREAD_SECS, MANUAL_KEYS, PEDAL_KEYS, PERCUSSION_FAST_SECS, PERCUSSION_SLOW_SECS,
     SCANNER_HZ, TONEWHEELS,
 };
+pub use pcm_file::{PcmContainer, PcmWriter};
 pub use reverb::ComfortReverb;
 pub use rotary::{
     RotarySpeaker, RotarySpeed, DRUM_HZ, DRUM_SECS, HORN_HZ, HORN_SECS, ROTARY_CROSSOVER_HZ,

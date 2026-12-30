@@ -291,6 +291,36 @@ fn block_sizes_and_workers_do_not_matter_and_a_second_render_is_the_same() {
     }
 }
 
+/// Each part keeps its own effects, room made and share of the studio room in
+/// its stem, and all stems cover the same frames.
+#[test]
+fn stems_of_parts_with_effects_add_up_to_the_mix() {
+    let rig = full("fx_stems");
+    let (mut player, mut audio) = rig.open(config());
+    let (from, to) = player.extent();
+    let end = to.min(90_000);
+    let mix = render(&mut player, &mut audio, from, end, 512);
+    let mut sum = [vec![0.0; mix[0].len()], vec![0.0; mix[1].len()]];
+    for part in [rig.part(0), rig.part(1)] {
+        let (mut player, mut audio) = rig.open(tonewood_playback::PlayerConfig {
+            stem: Some(part),
+            ..config()
+        });
+        assert_eq!(player.extent(), (from, to));
+        let stem = render(&mut player, &mut audio, from, end, 512);
+        assert!(peak(&stem[0]) > 0.05);
+        for (sum, stem) in sum.iter_mut().zip(&stem) {
+            for (sum, x) in sum.iter_mut().zip(stem) {
+                *sum += x;
+            }
+        }
+    }
+    for (sum, mix) in sum.iter().zip(&mix) {
+        let off = 20.0 * difference(sum, mix).log10();
+        assert!(off < -130.0, "{off} dBFS");
+    }
+}
+
 /// From any frame on, effects without a memory longer than a moment sound as
 /// they do when the song is played through.
 #[test]

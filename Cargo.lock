@@ -42,9 +42,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "claxon"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4bfbf56724aa9eca8afa4fcfadeb479e722935bb2a0900c2d37e0cc477af0688"
+
+[[package]]
 name = "daw-cli"
 version = "0.1.0"
 dependencies = [
+ "claxon",
  "serde_json",
  "tonewood-dsp",
  "tonewood-ffi",
@@ -426,6 +433,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 name = "tonewood-dsp"
 version = "0.1.0"
 dependencies = [
+ "claxon",
  "rtsan-standalone",
 ]
 

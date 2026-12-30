@@ -127,9 +127,14 @@ fn a_pickup_is_announced_and_a_hot_mix_warned_about() {
     assert!(output.status.success(), "{said}");
     assert!(said.contains("the file is clipped"), "{said}");
     assert_eq!(read_bwf_wav(&out).unwrap().channels[0][0], 1.0);
+    // The song plays at its takes' rate and the file is converted.
     let (output, said) = render(&bundle, &out, &["--sample-rate", "44100"]);
-    assert!(!output.status.success());
-    assert!(said.contains("\"Loud\" (48000 Hz)"), "{said}");
+    assert!(output.status.success(), "{said}");
+    assert!(said.contains("from 48000 Hz to 44100 Hz"), "{said}");
+    assert!(said.contains("starts 22050 frames"), "{said}");
+    let wav = read_bwf_wav(&out).unwrap();
+    assert_eq!(wav.spec.sample_rate, SampleRate::Hz44100);
+    assert_eq!(wav.channels[0].len(), 22_050 + 176_400);
 }
 
 #[test]

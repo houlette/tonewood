@@ -20,3 +20,7 @@ tonewood-macos = { workspace = true }
 tonewood-project = { workspace = true }
 tonewood-playback = { workspace = true }
 tonewood-sampler = { workspace = true }
+
+[dev-dependencies]
+# Reads exported FLAC files back in tests (Apache-2.0).
+claxon = "0.4.3"

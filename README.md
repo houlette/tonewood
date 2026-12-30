@@ -85,6 +85,7 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # gain levels, null and automation,
 # effects in songs: null, timing, sound, block size and edits,
 # sampler null, pitch, choice of regions, block size and broken files,
+# export dither, rate conversion, block size and stems,
 # loudness and true-peak limiter)
 cargo run -p daw-cli -- verify
 
@@ -497,7 +498,7 @@ cargo run --release -p daw-cli -- sampler-bench --samples 704 --voices 64
 
 ### Loudness, true peak and the limiter (P6.2, headless)
 
-`LoudnessMeter` in `tonewood-dsp` measures integrated, short-term and momentary loudness to ITU-R BS.1770-4, and true peak, at every supported rate and without touching the heap while it runs. `project render` prints them for each render, before any clipping to 24 bits. It is checked against the synthetic test signals of EBU Tech 3341, not the recorded ones, and only measures stereo. Nothing displays it live yet.
+`LoudnessMeter` in `tonewood-dsp` measures integrated, short-term and momentary loudness to ITU-R BS.1770-4, and true peak, at every supported rate and without touching the heap while it runs. `project render` and `export` print them for the samples as written to the file. It is checked against the synthetic test signals of EBU Tech 3341, not the recorded ones, and only measures stereo. Nothing displays it live yet.
 
 `TruePeakLimiter` keeps a stereo mix under a true-peak ceiling. It looks ahead by 5 to 9 ms, depending on the sample rate, turns both sides down alike, and passes anything under the ceiling bit for bit. `project render` applies it when asked, and takes its delay out again:
 
@@ -524,7 +525,7 @@ It prints integrated loudness, true peak and phase correlation before and after.
 - **Imager:** width 0 (mono) to 2, 1 being bit for bit. The mono sum does not change.
 - **Correlation:** `CorrelationMeter`, +1 to -1 with a 300 ms time constant, 0 while either side is silent. The command prints the figure for the whole file and the lowest moment.
 
-Still open in `[P6.2]`: the linear-phase EQ, the loudness-matched reference A/B deck, export formats and dithering, saving the chain in the song file, running it in live playback or `project render` (which only has the limiter), and any UI. Nobody has listened to it.
+Still open in `[P6.2]`: the linear-phase EQ, the loudness-matched reference A/B deck, saving the chain in the song file, running it in live playback or `project render` (which only has the limiter), and any UI. Nobody has listened to it.
 
 ### Tonewheel organ and rotary speaker (P3.4, headless)
 
@@ -586,6 +587,27 @@ cargo run --release -p daw-cli -- synth --output test-renders/pad.wav --preset p
 **Not done:** playing from a keyboard, a MIDI file or a song, saving in the song file, and any UI. There is no pitch bend, mod wheel or glide between notes in the synth, and no volume control in either, so many hard notes can go over 0 dBFS.
 
 **Simpler than the instruments:** one pickup curve for tines and reeds, no tone bar beating against the tine, no hammer or damper noise, no amplifier or speaker (put `amp` after it for that). Decay times, hammer times, levels and presets are chosen, not measured, and nobody has listened to any of it.
+
+---
+
+### Export formats and stems (P6.2, headless)
+
+`project render` writes the song, and `export` a finished WAV, as WAV (16, 24-bit or float), AIFF or FLAC (16 or 24-bit), at 44.1, 48, 88.2 or 96 kHz. The name of `--out` picks the kind. `--cd` is 44.1 kHz, 16-bit stereo, WAV or AIFF.
+
+```bash
+cargo run --release -p daw-cli -- project render "River.songproj" --out river.wav --cd --limit -1
+cargo run --release -p daw-cli -- export mix.wav --out mix.flac --sample-rate 48000 --bit-depth 24
+# One file per Band Part, into a folder
+cargo run --release -p daw-cli -- project render "River.songproj" --out stems --stems --format wav
+```
+
+The order is: gain, sample-rate conversion, limiter, song fade-out, dither. The limiter works at the file's rate, so conversion cannot push peaks past its ceiling. Without `--limit` it can; samples that no longer fit are counted and the true peak of the file is printed.
+
+Conversion is a linear-phase sinc: flat to 20 kHz (at 44.1), about 140 dB down from half the lower rate on, and in time with the source. It rings a little on both sides of sharp edges. 16-bit files get TPDF dither unless `--dither shaped` (44.1 and 48 kHz only) or `none` says otherwise; 24-bit files are only rounded unless dither is asked for. Exact digital silence stays zeros after 64 samples. The same `--seed` gives the same file.
+
+Stems are all the same length and start together. Each is one part's sound, with its effects, and its share of the studio room, with room still made for other parts, mute and solo applied, and the fade-out. Without a limiter they add up to the mix (to rounding in 32-bit float; each 16-bit stem adds its own dither noise), so `--limit` is refused with `--stems`. Parts with no clips get no file.
+
+FLAC is Tonewood's own small encoder, without linear prediction: a few percent larger than `flac -8`. ALAC, AAC, MP3, MIDI and DAWproject export are still to come, the app has no export button, and nobody has compared the dithers or the converter by ear.
 
 ---
 

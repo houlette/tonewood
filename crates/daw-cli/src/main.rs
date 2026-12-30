@@ -22,6 +22,8 @@ mod effects_checks;
 mod effects_cmd;
 mod eq_checks;
 mod eq_cmd;
+mod export_checks;
+mod export_cmd;
 mod gain_checks;
 mod gain_cmd;
 mod graph_checks;
@@ -434,6 +436,7 @@ fn run_verify(json: bool) -> bool {
     // 98-100. P4.3 gain, trim and polarity: levels, null, automation
     // 101-105. P4.3 effects in songs: null, alignment, processors, block size, edits
     // 106-110. P3.5 sampler: null, pitch, which regions play, block size, bad files
+    // 111-114. P6.2 export: dither, rate conversion, block size, stems
     // Last: P6.2 loudness and true-peak calibration, true-peak limiter
     for c in graph_checks::run_graph_checks()
         .into_iter()
@@ -461,6 +464,7 @@ fn run_verify(json: bool) -> bool {
         .chain(gain_checks::run_gain_checks())
         .chain(effects_checks::run_effects_checks())
         .chain(sampler_checks::run_sampler_checks())
+        .chain(export_checks::run_export_checks())
         .chain(loudness_checks::run_loudness_checks())
         .chain(master_checks::run_master_checks())
         .chain(organ_checks::run_organ_checks())
@@ -694,18 +698,21 @@ fn print_usage() {
                       [--sample-rate 48000] [--bit-depth 32f|24]\n\
            daw-cli sampler-bench [--samples 704] [--voices 64] [--buffer-size 128]\n\
                       [--duration-secs 5.0]\n\
+{}\n\
            daw-cli project new <NAME.songproj> [--title <TITLE>]\n\
            daw-cli project info|check <NAME.songproj>\n\
            daw-cli project click <NAME.songproj> --out <PATH> [--sample-rate 48000] [--cues]\n\
-           daw-cli project render <NAME.songproj> --out <PATH> [--sample-rate <HZ>]\n\
-                                  [--bit-depth 32f|24] [--allow-missing]\n\
-                                  [--gain-db 0.0] [--limit <CEILING dBTP>]\n\
            daw-cli project effects --kinds\n\
            daw-cli project effects <NAME.songproj>\n\
                                   [add --part <NAME> [--lane <NAME>] --kind <KIND> [--at <N>]]\n\
                                   [set --id <ID>] [move --id <ID> --at <N>] [remove --id <ID>]\n\
                                   [--set <NAME>=<VALUE>].. [--band <N>] [--blend 0-1000]\n\
-                                  [--on | --off]"
+                                  [--on | --off]\n\
+           daw-cli project render <NAME.songproj> --out <PATH.wav|.aif|.flac>\n\
+                                  [--allow-missing] [--gain-db 0.0] [--limit <CEILING dBTP>]\n\
+                                  [--stems [--format wav|aiff|flac], --out <FOLDER>]\n\
+                                  and the FILE options below",
+        export_cmd::USAGE
     );
     eprintln!("\n{}", hardware::USAGE);
 }
@@ -1110,6 +1117,13 @@ fn main() -> ExitCode {
             }
         },
         "eq" => match eq_cmd::run_eq_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        "export" => match export_cmd::run_export_cmd(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");
