@@ -151,13 +151,13 @@ On a Mac with Xcode 16 or later and Rust:
 open target/Tonewood.app --args --simulated
 ```
 
-**What works:** creating, opening and saving `.songproj` songs, changing their title, key, tempo and time signature with undo that survives restarts, the four lenses (`Cmd+1` to `Cmd+4`), the `Cmd+K` command palette, choosing the audio interface and saying what is plugged into it, hearing an input in the headphones with balance and reverb, live input level in Track, and Play, which plays the song's recordings on the speakers and headphones and the click in the headphones, following the song's tempo and time signatures. Sculpt's timeline shows the song's sections and its recordings with their waveforms, twelve bars at a time, following Play.
+**What works:** creating, opening and saving `.songproj` songs, changing their title, key, tempo and time signature with undo that survives restarts, the four lenses (`Cmd+1` to `Cmd+4`), the `Cmd+K` command palette, choosing the audio interface and saying what is plugged into it, hearing an input in the headphones with balance and reverb, live input level in Track, and Play, which plays the song's recordings on the speakers and headphones and the click in the headphones, following the song's tempo and time signatures. Sculpt's timeline shows the song's sections and its recordings with their waveforms, twelve bars at a time, following Play. It scrolls sideways, and clicking a section or a bar moves the playhead there; so do `Cmd+K` (“Go to Chorus”) and `Option+Cmd+←` and `→`.
 
 Recordings play as mixed in the song file, and edits are heard without stopping. They need to share one sample rate: the app opens the interface at that rate, and says so if it can't. One whose file is missing or damaged is amber on the timeline and says why. Those of a part that sound together, such as two mics, are drawn as one.
 
 Every change saves itself. The app opens the last song when it starts, and asks before quitting if changes could not be saved.
 
-**What does not:** recording, editing recordings, moving the timeline other than by playing, and showing a song's words and chords. The layout follows the UI prototype.
+**What does not:** recording, editing recordings, zooming the timeline, and showing a song's words and chords. The layout follows the UI prototype.
 
 The app has no logic for audio: `app/Shell` asks the Rust engine through the bridge below and holds what the windows show, `app/UI` draws it, `app/App` starts it. `app/Shell` has no UI in it and is also tested on Linux:
 

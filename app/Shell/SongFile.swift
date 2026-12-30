@@ -241,12 +241,12 @@ public final class SongFile: @unchecked Sendable {
         return code == TONEWOOD_OK ? beats.map(Int.init) : nil
     }
 
-    /// When the bars of a page go by, from `firstBar`, counted from 0.
+    /// When as many bars as show go by, from `firstBar`, counted from 0.
     func page(from firstBar: Int) -> TimelinePage? {
-        var frames = [Int64](repeating: 0, count: Timeline.barsPerPage * TimelinePage.pointsPerBar + 1)
+        var frames = [Int64](repeating: 0, count: Timeline.barsShown * TimelinePage.pointsPerBar + 1)
         let code = tonewood_song_grid(
             handle, Int64(firstBar) + 1, UInt32(TimelinePage.pointsPerBar), &frames, UInt32(frames.count))
-        return code == TONEWOOD_OK ? TimelinePage(frames: frames) : nil
+        return code == TONEWOOD_OK ? TimelinePage(firstBar: firstBar, frames: frames) : nil
     }
 
     /// The next `count` peaks of a recording, from peak `first`. Waits for the

@@ -85,6 +85,9 @@ public struct SongPlace: Equatable {
     public var position: SongPosition
     public var barPart: Double
 
+    /// Bars gone by since the start of the song.
+    public var bars: Double { Double(position.bar - 1) + barPart }
+
     public init(position: SongPosition, barPart: Double) {
         self.position = position
         self.barPart = barPart
