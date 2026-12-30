@@ -15,14 +15,18 @@ mod convolve;
 pub mod cue;
 pub mod de_esser;
 pub mod delay;
+pub mod dither;
 pub mod drum_gate;
 pub mod eq;
+pub mod export_resample;
+pub mod flac;
 mod impulse;
 pub mod limiter;
 pub mod loudness;
 pub mod map_click;
 pub mod modulation;
 mod oversample;
+pub mod pcm_file;
 mod resample;
 pub mod reverb;
 pub mod sample_rate;
@@ -70,6 +74,7 @@ pub use convolution_reverb::{
 pub use cue::tilt_gains;
 pub use de_esser::{DeEsser, DeEssing, DE_ESS_HZ, DE_ESS_MOST_DB, DE_ESS_THRESHOLD_DB};
 pub use delay::DelayLine;
+pub use dither::{Dither, Quantizer};
 pub use drum_gate::{
     DrumGate, Gating, GATE_ATTACK_MS, GATE_HOLD_MS, GATE_HYSTERESIS_DB, GATE_KEY_HIGH_CUT_HZ,
     GATE_KEY_LOW_CUT_HZ, GATE_MOST_DB, GATE_RATIO, GATE_RELEASE_MS, GATE_THRESHOLD_DB,
@@ -77,6 +82,8 @@ pub use drum_gate::{
 pub use eq::{
     Band, BandKind, Dynamics, Note, ParametricEq, Placement, EQ_GAIN_DB, EQ_HZ, EQ_Q, MAX_EQ_BANDS,
 };
+pub use export_resample::ExportResampler;
+pub use flac::FlacWriter;
 pub use limiter::{TruePeakLimiter, MAX_CEILING_DBTP, MIN_CEILING_DBTP};
 pub use loudness::{LoudnessMeter, LoudnessReport};
 pub use map_click::MapClick;
@@ -84,6 +91,7 @@ pub use modulation::{
     ModKind, ModRate, Modulation, ModulationSettings, MOD_BLEND, MOD_DEPTH, MOD_FEEDBACK, MOD_HZ,
     MOD_SHAPE, MOD_WIDTH,
 };
+pub use pcm_file::{PcmContainer, PcmWriter};
 pub use reverb::ComfortReverb;
 pub use sample_rate::{InvalidSampleRateError, SampleRate};
 pub use saturation::{Saturation, Saturator, Warmth, SAT_BLEND, SAT_DRIVE_DB, SAT_OUTPUT_DB};

@@ -9,3 +9,7 @@ description = "Real-time-safe audio buffers, 64-bit summing, smoothing, BWF WAV 
 
 [dependencies]
 rtsan-standalone = { workspace = true }
+
+[dev-dependencies]
+# Checks that exported FLAC files decode to what went in (Apache-2.0).
+claxon = "0.4.3"
