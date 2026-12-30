@@ -8,6 +8,7 @@ use tonewood_kernel::session::SongAudio;
 use tonewood_kernel::{ParallelScheduler, SwapReceiver};
 
 use crate::effects::Chain;
+use crate::looped::{place, Loop};
 use crate::mix::{blend_at, transport_gain};
 use crate::plan::{Control, Moving, Plan, PlanSource, STRIP};
 use crate::ring::{next_generation, Cursor, MAX_POSITION};
@@ -35,7 +36,8 @@ pub(crate) struct Underruns {
 /// [`Self::position`] is the next frame to be played as part of the song. It
 /// moves only while the song plays, including during a fade-in. Stop freezes
 /// it and locate sets it at once; it then holds through the fade-out and
-/// through any wait for the disk.
+/// through any wait for the disk. With a [`Loop`] it goes on counting past the
+/// loop's end.
 pub struct PlayerAudio {
     pub(crate) plan: Box<Plan>,
     pub(crate) swaps: SwapReceiver<Plan>,
@@ -46,6 +48,7 @@ pub struct PlayerAudio {
     pub(crate) song_fade: Control,
     pub(crate) underruns: Arc<Underruns>,
     pub(crate) generation: u32,
+    pub(crate) looped: Option<Loop>,
     pub(crate) position: i64,
     pub(crate) playing: bool,
     /// Length of a whole fade.
@@ -173,9 +176,10 @@ impl PlayerAudio {
         while done < frames {
             let n = (frames - done).min(self.plan.max_frames);
             if let Some(from) = self.tail {
-                let n = n.min(self.level);
+                let (frame, run) = place(self.looped, from);
+                let n = n.min(self.level).min(run as usize);
                 self.block(outputs, done, n, from);
-                self.apply_song_fade(outputs, done, n, from);
+                self.apply_song_fade(outputs, done, n, frame);
                 self.apply_fade(outputs, done, n);
                 self.level -= n;
                 self.tail = (self.level > 0).then_some(from + n as i64);
@@ -187,8 +191,10 @@ impl PlayerAudio {
                 }
                 done += n;
             } else if self.playing && (self.level > 0 || self.sources_ready()) {
+                let (frame, run) = place(self.looped, self.position);
+                let n = n.min(run as usize);
                 self.block(outputs, done, n, self.position);
-                self.apply_song_fade(outputs, done, n, self.position);
+                self.apply_song_fade(outputs, done, n, frame);
                 self.apply_fade(outputs, done, n);
                 self.level = (self.level + n).min(self.fade);
                 self.position = (self.position + n as i64).min(MAX_POSITION);
@@ -373,11 +379,12 @@ impl PlayerAudio {
         }
     }
 
-    /// At most one graph block of the song from frame `from`, written at
-    /// `offset`.
+    /// At most one graph block of the song from position `from`, written at
+    /// `offset`, and not past the end of a loop.
     #[nonblocking]
     fn block(&mut self, outputs: &mut [&mut [f32]], offset: usize, n: usize, from: i64) {
         self.prime(from);
+        let (frame, _) = place(self.looped, from);
         let plan = &mut *self.plan;
         let max = plan.max_frames;
         let mut missing = 0;
@@ -416,7 +423,7 @@ impl PlayerAudio {
             let mut sides: [&mut [f32]; STRIP] =
                 std::array::from_fn(|_| sides.next().map_or(&mut [][..], |side| &mut side[..n]));
             if let Some(moving) = &strip.curves {
-                moving.curve.fill(from, &mut sides);
+                moving.curve.fill(frame, &mut sides);
             }
             for (control, side) in strip.controls.iter().zip(sides) {
                 // SAFETY, both: this is the audio thread.
@@ -428,7 +435,7 @@ impl PlayerAudio {
         }
         for (moving, buffer) in plan.heard.iter().zip(heard.chunks_exact_mut(2 * max)) {
             let (left, right) = buffer.split_at_mut(max);
-            moving.curve.fill_heard(from, &mut left[..n]);
+            moving.curve.fill_heard(frame, &mut left[..n]);
             right[..n].copy_from_slice(&left[..n]);
         }
 
@@ -488,7 +495,7 @@ impl PlanSource {
     }
 
     /// The gains of left and right, from blend, pan and stepping back, for
-    /// each of the frames from `from` on.
+    /// each of the frames from position `from` on.
     #[inline]
     #[nonblocking]
     unsafe fn fill_blend(&self, from: i64, gains: &mut [f32], right: &mut [f32]) {
@@ -500,7 +507,16 @@ impl PlanSource {
         // SAFETY, both: as the caller promises.
         match &self.blend_curve {
             Some(moving) => {
-                moving.curve.fill(from, gains, blend_at);
+                let mut done = 0;
+                while done < gains.len() {
+                    // Effects may read it past the end of a loop.
+                    let (frame, run) = place(self.looped, from + done as i64);
+                    let n = (gains.len() - done).min(run as usize);
+                    moving
+                        .curve
+                        .fill(frame, &mut gains[done..done + n], blend_at);
+                    done += n;
+                }
                 unsafe { blend.follow(moving.revision, gains) };
             }
             None => unsafe { blend.ramp(gains) },
@@ -575,6 +591,12 @@ impl SongAudio for PlayerAudio {
     #[nonblocking]
     fn process(&mut self, left: &mut [f32], right: &mut [f32], frames: usize) {
         PlayerAudio::process(self, &mut [left, right], frames);
+    }
+
+    #[nonblocking]
+    fn place(&self, position: u64) -> (u64, u64) {
+        let (frame, run) = place(self.looped, i64::try_from(position).unwrap_or(i64::MAX));
+        (frame.max(0) as u64, run as u64)
     }
 
     #[nonblocking]

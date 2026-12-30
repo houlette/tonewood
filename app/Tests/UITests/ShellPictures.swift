@@ -147,6 +147,12 @@ final class ShellPictures: XCTestCase {
         model.choose(bars: 3, to: 4)
         try save(RootView(model: model), "18-takes", size: CGSize(width: 1710, height: 1040))
         try save(RecordView(model: model), "19-record-some-bars", size: nil)
+        model.setRepeats(true)
+        try save(RecordView(model: model), "20-record-over-and-over", size: nil)
+        model.setRepeats(false)
+        model.takesFolded = true
+        try save(RootView(model: model), "21-takes-folded", size: CGSize(width: 1280, height: 720))
+        model.takesFolded = false
         model.forgetBars()
         guard let renderer = TimelineRenderer() else { return }
         let pixels = try draw(

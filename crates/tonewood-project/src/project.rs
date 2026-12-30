@@ -455,14 +455,15 @@ impl Project {
     ) -> Result<Id, ProjectError> {
         self.writable()?;
         let layout = audio::layout(source.as_ref())?;
-        self.adopt(
+        let takes = self.adopt(
             source.as_ref(),
             &layout,
             "Take added",
-            name,
+            &[name.to_string()],
             Vec::new(),
             timeout,
-        )
+        )?;
+        only(&takes)
     }
 
     /// As [`Self::adopt_take`], and places the take on `part` where it was
@@ -527,6 +528,57 @@ impl Project {
             Some(stretch),
             timeout,
         )
+    }
+
+    /// As [`Self::punch_take`] for a recording made while `stretch` was
+    /// repeated: every pass becomes a take of its own, all in the one file, the
+    /// first called `name` and the others after it. The last whole pass is
+    /// heard. Returns the takes in the order they were played.
+    #[allow(clippy::too_many_arguments)]
+    pub fn loop_take(
+        &mut self,
+        source: impl AsRef<Path>,
+        part: Id,
+        name: &str,
+        label: &str,
+        latency_frames: u64,
+        stretch: Stretch,
+        timeout: Duration,
+    ) -> Result<Vec<Id>, ProjectError> {
+        self.writable()?;
+        let layout = audio::layout(source.as_ref())?;
+        let song = &self.doc.song;
+        let rate = layout.spec.sample_rate;
+        let place = [layout.spec.time_reference, latency_frames, layout.frames];
+        let homes =
+            comp::passes(song, part, rate, stretch, place).map_err(ProjectError::Invalid)?;
+        // The ids that adding the takes and then the clip give out.
+        let takes: Vec<Id> = (self.doc.next_id..).take(homes.len()).collect();
+        let clip = self.doc.next_id + homes.len() as Id;
+        let whole = |home: &&Home| home.length_frames >= stretch.to - stretch.from;
+        let heard = homes.iter().rposition(|h| whole(&h)).unwrap_or(0);
+        let mut edits: Vec<Op> = takes
+            .iter()
+            .zip(&homes)
+            .map(|(&take, home)| Op::SetTakeHome {
+                take,
+                part,
+                at: home.at.clone(),
+                source_offset_frames: home.source_offset_frames,
+                length_frames: home.length_frames,
+            })
+            .collect();
+        edits.extend(
+            comp::choose(song, takes[heard], &homes[heard], rate, stretch, clip)
+                .map_err(ProjectError::Invalid)?,
+        );
+        let names: Vec<String> = (1..=homes.len())
+            .map(|pass| match pass {
+                1 => name.to_string(),
+                _ => format!("{name}, pass {pass}"),
+            })
+            .collect();
+        self.adopt(source.as_ref(), &layout, label, &names, edits, timeout)
     }
 
     /// Has `take` heard in `stretch`, counted at the take's own rate, in place
@@ -649,27 +701,33 @@ impl Project {
                     .map_err(ProjectError::Invalid)?,
             ),
         }
-        self.adopt(source, layout, label, name, edits, timeout)
+        let names = [name.to_string()];
+        only(&self.adopt(source, layout, label, &names, edits, timeout)?)
     }
 
+    /// Puts a finished file in the pool and lists it as a take for each of
+    /// `names`, then does `placing`.
     fn adopt(
         &mut self,
         source: &Path,
         layout: &WavLayout,
         label: &str,
-        name: &str,
+        names: &[String],
         placing: Vec<Op>,
         timeout: Duration,
-    ) -> Result<Id, ProjectError> {
+    ) -> Result<Vec<Id>, ProjectError> {
         let imported = audio::import(&self.disk, &self.root, &self.doc.song, source)?;
-        let mut ops = vec![Op::AddTake {
-            file: imported.file.clone(),
-            name: name.to_string(),
-            frames: layout.frames,
-            sample_rate: layout.spec.sample_rate.as_hz(),
-            channels: layout.spec.channels,
-        }];
-        ops.extend(placing);
+        let ops: Vec<Op> = names
+            .iter()
+            .map(|name| Op::AddTake {
+                file: imported.file.clone(),
+                name: name.clone(),
+                frames: layout.frames,
+                sample_rate: layout.spec.sample_rate.as_hz(),
+                channels: layout.spec.channels,
+            })
+            .chain(placing)
+            .collect();
         let applied = self.apply(label, &ops)?;
         self.wait_saved(applied.seq, timeout)?;
         self.report
@@ -682,12 +740,13 @@ impl Project {
                 .step(Step::SourceRemove)
                 .and_then(|()| fs::remove_file(&source));
         }
-        applied
-            .created
-            .first()
-            .copied()
-            .ok_or_else(|| ProjectError::Invalid("no take was added".into()))
+        Ok(applied.created.into_iter().take(names.len()).collect())
     }
+}
+
+fn only(takes: &[Id]) -> Result<Id, ProjectError> {
+    let first = takes.first().copied();
+    first.ok_or_else(|| ProjectError::Invalid("no take was added".into()))
 }
 
 /// The part of a file that is to be heard, and where.

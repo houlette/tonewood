@@ -232,16 +232,19 @@ pub(crate) fn validate(song: &Song) -> Check {
     };
 
     let mut takes = HashMap::new();
-    let mut files = HashSet::new();
+    let mut files = HashMap::new();
     for t in &song.takes {
         unique(t.id)?;
         takes.insert(t.id, t.frames);
         ensure(audio_name(&t.file).is_some(), || {
             format!("{:?} is not a file in Audio/", t.file)
         })?;
-        ensure(files.insert(t.file.as_str()), || {
-            format!("{} is listed twice", t.file)
-        })?;
+        // Takes made in one go share a file.
+        let format = (t.frames, t.sample_rate, t.channels);
+        ensure(
+            *files.entry(t.file.as_str()).or_insert(format) == format,
+            || format!("the takes in {} do not agree on what it is", t.file),
+        )?;
         text("a take name", &t.name)?;
         ensure(t.frames <= MAX_FRAMES, || "a take is too long".to_string())?;
         range("sample rate", t.sample_rate.into(), 8_000, 768_000)?;

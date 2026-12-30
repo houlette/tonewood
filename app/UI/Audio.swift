@@ -46,6 +46,10 @@ struct RecordView: View {
         guard let bars = model.stretchName else {
             return "The take starts at the bar the playhead is in, after counting one bar in."
         }
+        if model.repeats {
+            return
+                "You play along before \(bars), which then repeat until you stop. Each pass is a take of its own, and the last whole one is heard."
+        }
         return "You play along before and after \(bars), and only \(bars) will change. It stops by itself."
     }
 
@@ -85,6 +89,8 @@ struct RecordView: View {
                     "To bar \(bars.upperBound)",
                     value: Binding { bars.upperBound } set: { model.choose(bars: min(bars.lowerBound, $0), to: $0) },
                     in: 1...Self.lastBar)
+                Toggle(
+                    "Repeat until I stop", isOn: Binding { model.repeats } set: { model.setRepeats($0) })
                 Picker("Play along for", selection: Binding { model.runUp } set: { model.setRunUp($0) }) {
                     ForEach(AppModel.runUps, id: \.self) { Text($0 == 1 ? "1 bar" : "\($0) bars").tag($0) }
                 }

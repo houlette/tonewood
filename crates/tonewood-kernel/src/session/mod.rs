@@ -569,6 +569,14 @@ pub fn build_session(
     Ok((callback, controller))
 }
 
+/// Which frame of the song is played at `position`, and for how many frames it
+/// goes on from there.
+#[nonblocking]
+fn place(song: &SessionSong, position: u64) -> (u64, u64) {
+    song.as_ref()
+        .map_or((position, u64::MAX), |song| song.place(position))
+}
+
 impl SessionAudio {
     #[nonblocking]
     pub fn rate_hz(&self) -> u32 {
@@ -1007,7 +1015,18 @@ impl SessionAudio {
                     self.map_click.render(map, from, still);
                 }
                 _ if moving.is_empty() => {}
-                Some(map) => self.map_click.render(map, self.position as i64, moving),
+                Some(map) => {
+                    let mut done = 0;
+                    while done < moving.len() {
+                        let (frame, run) = place(&self.song, self.position + done as u64);
+                        let n = usize::try_from(run).map_or(moving.len(), |run| run.max(1));
+                        let end = moving.len().min(done.saturating_add(n));
+                        if let Some(moving) = moving.get_mut(done..end) {
+                            self.map_click.render(map, frame as i64, moving);
+                        }
+                        done = end;
+                    }
+                }
                 None => self.click.process(self.position, moving),
             }
         }
@@ -1028,8 +1047,10 @@ impl SessionAudio {
             }
         }
 
+        // Where a loop starts over within a block, that is noted with the next.
+        let (place, _) = place(&self.song, self.position);
         if let Some(kept) = self.retrospective.as_mut() {
-            kept.push(&chosen, events, n, moved, self.position);
+            kept.push(&chosen, events, n, moved, place);
         }
 
         // 7. Test signal.

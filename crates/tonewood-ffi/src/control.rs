@@ -567,12 +567,13 @@ impl Control {
             return;
         };
         let key = match self.playing {
-            Some(key) if key.song == song.id => key,
+            Some(key) if key.song == song.id && key.looped == song.looped => key,
             _ => {
                 self.turns += 1;
                 let key = Key {
                     song: song.id,
                     turn: self.turns,
+                    looped: song.looped,
                 };
                 self.playing = Some(key);
                 self.loading = true;

@@ -18,6 +18,8 @@ use std::sync::{Arc, Mutex};
 use tonewood_dsp::{decode_interleaved, SampleRate};
 use tonewood_project::Id;
 
+use crate::looped::{place, Loop};
+use crate::mix::fade_gain;
 use crate::notes::NotePlayer;
 use crate::ring::{Cursor, Ring};
 use crate::schedule::{AudioFile, Identity, Problem, ProblemKind, Schedule, ScheduledClip};
@@ -176,6 +178,9 @@ pub(crate) struct Disk {
     scratch: Scratch,
     generation: u32,
     reach: Reach,
+    looped: Option<Loop>,
+    /// Length of the fades where a loop cuts into a sound.
+    edge: i64,
 }
 
 /// How many frames back a phrase of notes may have begun to be played from its
@@ -194,8 +199,55 @@ struct Reach {
 const LIVE_EDIT_SECS: f64 = 60.0;
 const LIVE_LOCATE_SECS: f64 = 10.0;
 
+/// Short, so that a first beat stays sharp.
+const EDGE_SECS: f64 = 0.002;
+
+/// Whether the source has a sound that begins before `frame` and goes on after.
+fn sounds_across(schedule: &Schedule, frame: i64) -> bool {
+    schedule
+        .overlapping(frame - 1, frame + 1)
+        .any(|c| c.start < frame && c.end() > frame)
+        || schedule
+            .notes
+            .as_ref()
+            .is_some_and(|n| n.sounds_across(frame))
+}
+
+/// Fades what a loop cuts off at its end, and what it comes into the middle of
+/// at its start. The frames are the song's from `frame` on, in a pass after the
+/// first if `again`.
+fn soften(
+    schedule: &Schedule,
+    looped: Loop,
+    edge: i64,
+    frame: i64,
+    again: bool,
+    sum: &mut [[f64; 2]],
+) {
+    let last = frame + sum.len() as i64;
+    let cut = last > looped.to() - edge && sounds_across(schedule, looped.to());
+    let joined = again && frame < looped.from() + edge && sounds_across(schedule, looped.from());
+    if !cut && !joined {
+        return;
+    }
+    for (at, sides) in (frame..).zip(sum) {
+        let left = if cut { looped.to() - at } else { edge };
+        let into = if joined { at - looped.from() } else { edge };
+        let near = left.min(into);
+        if near < edge {
+            let gain = fade_gain(near as f64 / edge as f64);
+            *sides = sides.map(|x| x * gain);
+        }
+    }
+}
+
 impl Disk {
-    pub fn new(shared: Arc<DiskShared>, open_limit: usize) -> Self {
+    pub fn new(
+        shared: Arc<DiskShared>,
+        open_limit: usize,
+        looped: Option<Loop>,
+        rate: SampleRate,
+    ) -> Self {
         Self {
             shared,
             producers: Vec::new(),
@@ -209,6 +261,8 @@ impl Disk {
                 edit: i64::MAX,
                 locate: i64::MAX,
             },
+            looped,
+            edge: (EDGE_SECS * rate.as_f64()) as i64,
         }
     }
 
@@ -231,6 +285,7 @@ impl Disk {
         // A ring nobody else holds is no longer played.
         self.producers.retain(|p| Arc::strong_count(&p.ring) > 1);
         let mut written = 0;
+        let looped = self.looped;
         for producer in &mut self.producers {
             // Read for each source, so that a locate takes effect at once.
             let (generation, position) = self.shared.cursor.load();
@@ -250,7 +305,14 @@ impl Disk {
                 unsafe { producer.ring.write(generation, position, &[]) };
             }
             // After an underrun, carry on from the playhead.
-            producer.write = producer.write.max(position);
+            if producer.write < position {
+                producer.write = position;
+                // It may have missed the end of a loop.
+                if let Some(instrument) = producer.instrument.as_mut().filter(|_| looped.is_some())
+                {
+                    instrument.jump();
+                }
+            }
             let capacity = producer.ring.capacity();
             let chunk = (capacity / 8).max(1);
             // Whole chunks only, so that reads do not shrink to a block each.
@@ -258,29 +320,33 @@ impl Disk {
                 continue;
             }
             let from = producer.write;
-            let to = from + chunk as i64;
+            // Up to the end of a loop at most.
+            let (frame, run) = place(looped, from);
+            let frames = (chunk as i64).min(run) as usize;
+            let to = frame + frames as i64;
             if let Some(notes) = &producer.schedule.notes {
                 let instrument = &mut producer.instrument;
                 let instrument = instrument.get_or_insert_with(|| NotePlayer::new(notes));
-                let reach = match producer.located {
+                let reach = match producer.located || looped.is_some() {
                     true => self.reach.locate,
                     false => self.reach.edit,
                 };
-                if !instrument.catch_up(notes, from, chunk, reach) {
+                if !instrument.catch_up(notes, frame, chunk, reach) {
                     written += chunk;
                     continue;
                 }
             }
             self.scratch.sum.clear();
-            self.scratch.sum.resize(chunk, [0.0; 2]);
-            for clip in producer.schedule.overlapping(from, to) {
+            self.scratch.sum.resize(frames, [0.0; 2]);
+            for clip in producer.schedule.overlapping(frame, to) {
                 let Some(audio) = &clip.audio else {
                     continue;
                 };
                 if producer.failed.contains(&clip.id) {
                     continue;
                 }
-                if let Err(kind) = add_clip(&mut self.files, clip, audio, from, &mut self.scratch) {
+                if let Err(kind) = add_clip(&mut self.files, clip, audio, frame, &mut self.scratch)
+                {
                     producer.failed.insert(clip.id);
                     self.files.close(audio);
                     if let Ok(mut problems) = self.shared.problems.lock() {
@@ -303,6 +369,20 @@ impl Disk {
                 schedule.notes.as_ref().zip(producer.instrument.as_mut())
             {
                 instrument.add(notes, &mut self.scratch.sum);
+                if frames as i64 == run {
+                    instrument.jump();
+                }
+            }
+            if let Some(looped) = looped {
+                let again = from >= looped.to();
+                soften(
+                    schedule,
+                    looped,
+                    self.edge,
+                    frame,
+                    again,
+                    &mut self.scratch.sum,
+                );
             }
             self.scratch.frames.clear();
             self.scratch
@@ -311,8 +391,8 @@ impl Disk {
             // SAFETY: the one producer, from at or after the cursor read
             // above to less than a capacity past it.
             unsafe { producer.ring.write(generation, from, &self.scratch.frames) };
-            producer.write = to;
-            written += chunk;
+            producer.write = from + frames as i64;
+            written += frames;
         }
         written
     }

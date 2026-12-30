@@ -133,7 +133,7 @@ struct TrackView: View {
 
     private var state: String {
         switch model.recording {
-        case .on: model.punchTitle ?? "● Recording"
+        case .on: model.punchTitle ?? model.liveTitle
         case .countIn: "Count-in"
         case .finishing: "Saving the take…"
         case .off: model.playing ? "Playing" : model.isReady ? "Ready" : "Not connected"
@@ -195,22 +195,30 @@ struct SculptView: View {
             timeline.frame(minHeight: 260).layoutPriority(1)
             Panel(title: model.part.name) {
                 if !model.takes.isEmpty {
-                    Text("Drag across a take to use it there")
+                    Text(model.takesFolded ? model.takeCount : "Drag across a take to use it there")
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.faint)
+                    Button(model.takesFolded ? "▴ Unfold" : "▾ Fold") { model.takesFolded.toggle() }
+                        .buttonStyle(ShellButtonStyle())
+                        .help(model.takesFolded ? "Show the takes" : "Hide the takes")
+                        .accessibilityLabel(model.takesFolded ? "Unfold takes" : "Fold takes")
                 }
             } content: {
-                if model.takes.isEmpty {
+                if takesHidden {
+                    EmptyView()
+                } else if model.takes.isEmpty {
                     NotBuiltYet(text: "Nothing is recorded for \(model.part.name) yet. Its takes will be here.")
                 } else {
                     TakeLanes(model: model, headerWidth: Self.headerWidth)
                 }
             }
-            .frame(minHeight: 110, maxHeight: 230)
+            .frame(minHeight: takesHidden ? 45 : 110, maxHeight: takesHidden ? 45 : 230)
             ToneStrip(model: model)
         }
         .padding(12)
     }
+
+    private var takesHidden: Bool { model.takesFolded && !model.takes.isEmpty }
 
     private var timeline: some View {
         VStack(spacing: 0) {

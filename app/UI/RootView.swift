@@ -135,7 +135,7 @@ struct TopBar: View {
         switch model.recording {
         case .off: "○ Record"
         case .countIn: "○ Cancel"
-        case .on: model.punchTitle.map { "○ \($0)" } ?? "● Recording"
+        case .on: model.punchTitle.map { "○ \($0)" } ?? model.liveTitle
         case .finishing: "Saving…"
         }
     }
