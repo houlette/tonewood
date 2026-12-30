@@ -18,6 +18,12 @@ pub trait SongAudio: Send {
     /// The next frame to be played as part of the song.
     fn position(&self) -> u64;
 
+    /// Which frame of the song is played at `position`, and for how many frames
+    /// it goes on from there: a loop starts over while the position goes on.
+    fn place(&self, position: u64) -> (u64, u64) {
+        (position, u64::MAX)
+    }
+
     /// Whether nothing is sounding, so that it can be taken away without a
     /// click.
     fn is_silent(&self) -> bool;

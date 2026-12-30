@@ -256,3 +256,85 @@ fn a_take_with_no_place_is_refused() {
     }
     assert!(without(p.song(), 999, SampleRate::Hz48000, all).is_err());
 }
+
+/// Three passes and a bit over a stretch of 100 000 frames, played along to
+/// from two bars before it.
+#[test]
+fn every_pass_of_a_loop_is_a_take() {
+    let t = Temp::new("loop");
+    let (mut p, part, first) = song(&t);
+    let before = p.song().clone();
+    let steps = p.undo_steps();
+    let stretch = Stretch {
+        from: 300_000,
+        to: 400_000,
+    };
+    let start = 200_000;
+    let (latency, played) = (100, 100_000 + 3 * 100_000);
+    for (extra, passes) in [(0, 3), (40_000, 3), (60_000, 4)] {
+        let path = record(&p, "Looped", start, latency + played + extra);
+        let takes = p
+            .loop_take(&path, part, "Looped", "Recorded", 100, stretch, WAIT)
+            .expect("added");
+        assert_eq!(takes.len(), passes, "{extra}");
+        assert_eq!(p.undo_steps(), steps + 1);
+        let song = p.song();
+        let added: Vec<_> = takes.iter().map(|&t| song.take(t).unwrap()).collect();
+        let names: Vec<&str> = added.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names[..3], ["Looped", "Looped, pass 2", "Looped, pass 3"]);
+        assert!(added.windows(2).all(|t| t[0].file == t[1].file));
+
+        // The last whole pass, over all of the stretch and nowhere else.
+        assert_eq!(takes_heard(&p, part, 300_000 - FADE - TICK), [first]);
+        for frame in [300_000 + TICK, 400_000 - TICK - FADE] {
+            assert_eq!(takes_heard(&p, part, frame), [takes[2]], "at {frame}");
+        }
+        assert_eq!(takes_heard(&p, part, 400_000 + TICK), [first]);
+
+        // Whichever is chosen, it is what was played at that place in its pass.
+        let map = timeline(p.song());
+        for (pass, &take) in takes.iter().enumerate().take(3) {
+            p.choose_take("Chosen", take, stretch).expect("chosen");
+            for frame in [300_000 - TICK, 300_000, 350_000, 399_000] {
+                let found = heard(p.song(), &map, part, frame);
+                let (_, at, _) = found
+                    .iter()
+                    .find(|f| f.0 == take)
+                    .unwrap_or_else(|| panic!("pass {pass} at {frame}"));
+                assert_eq!(at + start - 100, frame + pass as u64 * 100_000);
+            }
+        }
+        // The run-up belongs to the first.
+        let home = home_of(p.song(), takes[0]).expect("home");
+        assert!(home.source_offset_frames < 100 + TICK && home.length_frames > 199_000);
+        for _ in 0..4 {
+            p.undo().expect("undo");
+        }
+        assert_eq!(p.song(), &before);
+    }
+
+    // Stopped in the first pass: that much of it.
+    let path = record(&p, "Short", start, 100 + 130_000);
+    let takes = p
+        .loop_take(&path, part, "Short", "Recorded", 100, stretch, WAIT)
+        .expect("added");
+    assert_eq!(takes.len(), 1);
+    assert_eq!(takes_heard(&p, part, 320_000), takes);
+    assert_eq!(takes_heard(&p, part, 340_000), [first]);
+    p.undo().expect("undo");
+
+    // And before it: nothing.
+    let path = record(&p, "Early", start, 100 + 90_000);
+    let refused = p.loop_take(&path, part, "Early", "Recorded", 100, stretch, WAIT);
+    assert!(matches!(refused, Err(ProjectError::Invalid(_))));
+    assert_eq!(p.song(), &before);
+
+    // The file format holds it.
+    let path = record(&p, "Kept", start, latency + played);
+    p.loop_take(&path, part, "Kept", "Recorded", 100, stretch, WAIT)
+        .expect("added");
+    let song = p.song().clone();
+    p.close(WAIT).expect("close");
+    let p = Project::open(t.song()).expect("open");
+    assert_eq!(p.song(), &song);
+}

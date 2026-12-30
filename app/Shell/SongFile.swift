@@ -323,6 +323,18 @@ public final class SongFile: @unchecked Sendable {
         }
     }
 
+    /// As `addPunched`, for one made while the stretch was repeated: each pass
+    /// becomes a take, and the last whole one is heard.
+    func addLooped(
+        at path: String, to part: BandPart.ID, name: String, latency: UInt32, in stretch: Range<UInt64>
+    ) -> Problem? {
+        Self.problem {
+            tonewood_song_add_looped(
+                handle, path, part, name, "Recorded \(name)", latency, stretch.lowerBound, stretch.upperBound,
+                $0)
+        }
+    }
+
     /// Has a recording heard in a stretch of the song, counted at its own
     /// sample rate, in place of what its part has there.
     func choose(_ take: Song.Take, in stretch: Range<UInt64>) -> Problem? {

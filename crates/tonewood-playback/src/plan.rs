@@ -18,6 +18,7 @@ use crate::automation::{SongFade, StripCurves};
 use crate::carve::SharedCarve;
 use crate::effects::{Chain, Late};
 use crate::envelope::Envelope;
+use crate::looped::Loop;
 use crate::ring::Ring;
 use crate::room::SharedRoom;
 
@@ -162,6 +163,7 @@ pub(crate) struct PlanSource {
     /// The lane's pan, and what it steps back by while another is recorded:
     /// gains of left and right on top of the blend. `None` as for `blend`.
     pub sides: Option<Sides>,
+    pub looped: Option<Loop>,
     /// Index into the parts of the plan.
     pub part: usize,
     /// The lane's effects, before its blend.

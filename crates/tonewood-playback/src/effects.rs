@@ -28,6 +28,8 @@ use tonewood_project::effects::{MAX_EFFECTS, MAX_EFFECT_VALUES};
 use tonewood_project::model::Effect;
 use tonewood_project::{EffectKind, Id, Song};
 
+use crate::looped::{place, Loop};
+
 /// The tempo is looked at whenever the song reaches a multiple of this frame.
 const TEMPO_STEP: i64 = 64;
 /// A removed effect has faded out by then.
@@ -519,7 +521,8 @@ pub(crate) struct Chain {
     pub latency: usize,
     /// Set if an effect follows the tempo.
     tempo: Option<Arc<TempoMap>>,
-    /// The song's frame that goes into it next.
+    looped: Option<Loop>,
+    /// The position whose frame goes into it next.
     clock: UnsafeCell<i64>,
 }
 
@@ -535,16 +538,21 @@ impl fmt::Debug for Chain {
 }
 
 impl Chain {
-    pub fn new(effects: Vec<Arc<SharedEffect>>, tempo: Option<Arc<TempoMap>>) -> Self {
+    pub fn new(
+        effects: Vec<Arc<SharedEffect>>,
+        tempo: Option<Arc<TempoMap>>,
+        looped: Option<Loop>,
+    ) -> Self {
         Self {
             latency: effects.iter().map(|e| e.latency).sum(),
             effects,
             tempo,
+            looped,
             clock: UnsafeCell::new(0),
         }
     }
 
-    /// Says which frame of the song goes into it next.
+    /// Says which position's frame goes into it next.
     ///
     /// # Safety
     /// Audio thread only, between blocks.
@@ -623,9 +631,10 @@ impl Chain {
         let frames = left.len().min(right.len());
         let mut done = 0;
         while done < frames {
-            let into = clock.rem_euclid(TEMPO_STEP);
-            let n = (frames - done).min((TEMPO_STEP - into) as usize);
-            let bpm = tempo.bpm_at(tempo.tick_at(*clock - into));
+            let (frame, run) = place(self.looped, *clock);
+            let into = frame.rem_euclid(TEMPO_STEP);
+            let n = (frames - done).min((TEMPO_STEP - into).min(run) as usize);
+            let bpm = tempo.bpm_at(tempo.tick_at(frame - into));
             let part = done..done + n;
             for effect in effects {
                 let (left, right) = (&mut left[part.clone()], &mut right[part.clone()]);

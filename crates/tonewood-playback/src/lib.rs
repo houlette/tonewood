@@ -46,6 +46,7 @@ mod carve;
 mod disk;
 mod effects;
 mod envelope;
+mod looped;
 mod mix;
 mod notes;
 mod phase;
@@ -59,6 +60,7 @@ mod waveform;
 pub use audio::PlayerAudio;
 pub use automation::{SongFade, SECTION_RAMP_MS};
 pub use effects::eq_response_db;
+pub use looped::Loop;
 pub use mix::{
     blend_gain, distance_gains, fade_gain, gain_from_centi_db, level_gain, pan_gains, FADE_MS,
     STEP_BACK_CENTI_DB,

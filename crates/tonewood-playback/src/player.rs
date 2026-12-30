@@ -22,6 +22,7 @@ use crate::carve::SharedCarve;
 use crate::disk::{Disk, DiskShared, Producer};
 use crate::effects::{merge, Chain, Late, Setting, Stage, MAX_AHEAD};
 use crate::envelope::Envelope;
+use crate::looped::Loop;
 use crate::mix::{
     blend_gain, distance_gains, gain_from_centi_db, level_gain, pan_gains, strip_gains, FADE_MS,
     STEP_BACK_CENTI_DB,
@@ -62,6 +63,8 @@ pub struct PlayerConfig {
     pub stem: Option<Id>,
     /// The lane being recorded: see [`Player::set_recording`].
     pub recording: Option<Id>,
+    /// Play these frames over and over once they are reached.
+    pub looped: Option<Loop>,
 }
 
 impl Default for PlayerConfig {
@@ -77,6 +80,7 @@ impl Default for PlayerConfig {
             song_fade: true,
             stem: None,
             recording: None,
+            looped: None,
         }
     }
 }
@@ -357,7 +361,12 @@ impl Player {
         });
         let mut mix = Mix::of(song, spec.rate, config.recording)?;
         let room = Arc::new(SharedRoom::new(mix.room, spec.rate));
-        let disk = Disk::new(Arc::clone(&disk_shared), config.max_open_files);
+        let disk = Disk::new(
+            Arc::clone(&disk_shared),
+            config.max_open_files,
+            config.looped,
+            spec.rate,
+        );
         let (publisher, swaps) = swap_channel(DEFAULT_SWAP_CAPACITY);
         let mut player = Self {
             bundle,
@@ -407,6 +416,7 @@ impl Player {
             song_fade: Control::new(1.0, 0, player.rate),
             underruns,
             generation: 1,
+            looped: config.looped,
             position: 0,
             playing: false,
             fade,
@@ -585,6 +595,7 @@ impl Player {
                 new.map(Arc::new)
             }
         };
+        let looped = self.config.looped;
         let at_rest = !self.sounding.load(Ordering::Relaxed);
         let mut chains: HashMap<Id, Vec<Stage>> = HashMap::new();
         let mut chain = |owner: Id, sounding: bool, changed: &mut bool| {
@@ -597,7 +608,7 @@ impl Player {
             }
             let effects = stages.iter().map(|s| Arc::clone(&s.effect)).collect();
             chains.insert(owner, stages);
-            Some(Arc::new(Chain::new(effects, tempo.clone())))
+            Some(Arc::new(Chain::new(effects, tempo.clone(), looped)))
         };
         // Only what the plan uses has controls, so a source that appears
         // later starts at its settings instead of ramping to them.
@@ -655,6 +666,7 @@ impl Player {
                 blend,
                 blend_curve,
                 sides,
+                looped: self.config.looped,
                 part: parts.len() - 1,
             });
         }

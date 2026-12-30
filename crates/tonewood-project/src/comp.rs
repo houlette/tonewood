@@ -248,6 +248,60 @@ pub(crate) fn choose(
     Ok(edits)
 }
 
+/// Where each pass of a recording lies that was made while `stretch` was
+/// repeated. Its first `latency` frames are to be left out, and the next was
+/// heard at transport frame `start`; `frames` is all of it. The first pass has
+/// the run-up too, and each a little of what came before and after it, for the
+/// crossfades. A last pass that was broken off in its first half is left out,
+/// unless it is the only one.
+pub(crate) fn passes(
+    song: &Song,
+    part: Id,
+    rate: SampleRate,
+    stretch: Stretch,
+    [start, latency, frames]: [u64; 3],
+) -> Result<Vec<Home>, String> {
+    let laid = Laid::new(song, part, rate)?;
+    let map = laid.timeline.map();
+    let (from, to) = (self::frames(stretch.from)?, self::frames(stretch.to)?);
+    let (start, latency) = (self::frames(start)?, self::frames(latency)?);
+    let length = to.saturating_sub(from);
+    if length < 4 * laid.fade || start > from {
+        return Err("the bars to repeat are too short".to_string());
+    }
+    // As the transport counts, which goes on past the end of the loop.
+    let end = start.saturating_add(self::frames(frames)?.saturating_sub(latency));
+    let mut homes = Vec::new();
+    for pass in 0_i64.. {
+        let later = pass.saturating_mul(length);
+        let begins = from.saturating_add(later);
+        let least = if pass == 0 { 0 } else { length / 2 };
+        if end.saturating_sub(begins) <= least {
+            break;
+        }
+        let mut tick = match pass {
+            0 => map.tick_at(start),
+            _ => laid.cut(from).0,
+        };
+        if pass == 0 && map.sample_of(tick) < start {
+            tick += 1;
+        }
+        let first = map.sample_of(tick).saturating_add(later);
+        let last = (begins + length + 2 * laid.fade).min(end);
+        homes.push(Home {
+            part,
+            at: laid.timeline.position_of(tick),
+            source_offset_frames: unsigned(latency + first - start),
+            length_frames: unsigned(last - first),
+            extra: Default::default(),
+        });
+    }
+    if homes.is_empty() {
+        return Err("nothing of the take is in those bars".to_string());
+    }
+    Ok(homes)
+}
+
 /// The song with nothing of `part`'s own recordings in `stretch`: what to play
 /// along with while that is recorded anew.
 pub fn without(song: &Song, part: Id, rate: SampleRate, stretch: Stretch) -> Result<Song, String> {

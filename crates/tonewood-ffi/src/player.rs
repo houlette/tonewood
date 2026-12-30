@@ -12,7 +12,9 @@ use std::time::Duration;
 
 use tonewood_dsp::SampleRate;
 use tonewood_kernel::session::SongAudio;
-use tonewood_playback::{PlaybackError, Player, PlayerAudio, PlayerConfig, Problem, ProblemKind};
+use tonewood_playback::{
+    Loop, PlaybackError, Player, PlayerAudio, PlayerConfig, Problem, ProblemKind,
+};
 use tonewood_project::Song;
 
 /// How often a playing song is looked after.
@@ -25,6 +27,7 @@ pub(crate) struct SongRef {
     pub id: u64,
     pub bundle: PathBuf,
     pub song: Arc<Song>,
+    pub looped: Option<Loop>,
 }
 
 /// A song from when it is given to an open device until another is, or none, or
@@ -34,6 +37,8 @@ pub(crate) struct SongRef {
 pub(crate) struct Key {
     pub song: u64,
     pub turn: u64,
+    /// Set when the song is opened, so another loop is a new turn.
+    pub looped: Option<Loop>,
 }
 
 struct Job {
@@ -166,6 +171,7 @@ struct Loaded {
 fn open(job: &Job) -> Result<(Player, PlayerAudio), Failure> {
     let config = PlayerConfig {
         sample_rate: Some(job.rate),
+        looped: job.song.looped,
         ..PlayerConfig::default()
     };
     let (mut player, audio) = Player::open(&job.song.bundle, &job.song.song, config)?;

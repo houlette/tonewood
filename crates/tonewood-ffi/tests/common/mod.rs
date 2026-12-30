@@ -252,6 +252,9 @@ impl Bridge {
     pub fn give_without(&self, song: &Song, part: u64, from: u64, to: u64) -> u64 {
         unsafe { tonewood_set_song_without(self.ptr, song.0, part, 48_000, from, to) }
     }
+    pub fn give_looped(&self, song: &Song, part: u64, from: u64, to: u64) -> u64 {
+        unsafe { tonewood_set_song_looped(self.ptr, song.0, part, 48_000, from, to) }
+    }
     pub fn punch_out(&self) -> u64 {
         unsafe { tonewood_punch_out(self.ptr) }
     }
@@ -389,6 +392,23 @@ impl Song {
         let (file, name, label) = (path(file), cstr("Punched"), cstr("Punched in"));
         answer(|r| unsafe {
             tonewood_song_add_punched(
+                self.0,
+                file.as_ptr(),
+                part,
+                name.as_ptr(),
+                label.as_ptr(),
+                latency,
+                from,
+                to,
+                r,
+            );
+        })
+    }
+
+    pub fn add_looped(&self, file: &Path, part: u64, latency: u32, from: u64, to: u64) -> Answer {
+        let (file, name, label) = (path(file), cstr("Looped"), cstr("Punched in"));
+        answer(|r| unsafe {
+            tonewood_song_add_looped(
                 self.0,
                 file.as_ptr(),
                 part,

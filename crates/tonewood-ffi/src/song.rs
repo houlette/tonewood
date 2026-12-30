@@ -9,6 +9,7 @@ use std::time::Duration;
 use serde::Serialize;
 use tonewood_dsp::{Beat, SampleRate, TempoMap, MAX_MAP_TICK};
 use tonewood_playback::eq_response_db;
+use tonewood_playback::Loop;
 use tonewood_project::{Heard, Op, Project, ProjectError, SaveStatus, Song, Stretch, Timeline};
 
 use crate::bridge::{Command, TonewoodBridge};
@@ -616,6 +617,47 @@ pub unsafe extern "C" fn tonewood_song_add_punched(
     }
 }
 
+/// As `tonewood_song_add_punched`, for a take that was recorded while the
+/// stretch was repeated, with `tonewood_set_song_looped`: every pass becomes a
+/// recording of its own, the first called `name` and the others after it, and
+/// the last whole one is heard. One that was broken off in its first half is
+/// left out, unless it is the only one. One undo step.
+///
+/// # Safety
+/// As for `tonewood_song_add_take`.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_song_add_looped(
+    song: *const TonewoodSong,
+    path: *const c_char,
+    part: u64,
+    name: *const c_char,
+    label: *const c_char,
+    latency_frames: u32,
+    from_frame: u64,
+    to_frame: u64,
+    result: *mut TonewoodSongResult,
+) {
+    // SAFETY: per the caller.
+    unsafe {
+        report(result, || {
+            let song = song.as_ref().ok_or_else(|| bad("no song"))?;
+            let path = input(path, TONEWOOD_PATH_MAX).ok_or_else(|| bad("the path is too long"))?;
+            let name = input(name, TONEWOOD_NAME_MAX).ok_or_else(|| bad("bad name"))?;
+            let label = input(label, TONEWOOD_NAME_MAX).ok_or_else(|| bad("bad label"))?;
+            let stretch = Stretch {
+                from: from_frame,
+                to: to_frame,
+            };
+            let latency = u64::from(latency_frames);
+            song.change(|project| {
+                project
+                    .loop_take(path, part, &name, &label, latency, stretch, DISK_WAIT)
+                    .map(|_| Some(()))
+            })
+        });
+    }
+}
+
 /// Has the recording `take` heard from frame `from_frame` up to `to_frame` of
 /// the song, counted at the recording's own sample rate, in place of what its
 /// part has there, as one undo step called `label`. As far as the recording
@@ -787,6 +829,7 @@ pub unsafe extern "C" fn tonewood_set_song(
                 id: s.id,
                 bundle: s.bundle.clone(),
                 song: s.shown(),
+                looped: None,
             });
             Some(Command::Song(song))
         })
@@ -812,18 +855,75 @@ pub unsafe extern "C" fn tonewood_set_song_without(
 ) -> u64 {
     // SAFETY: per the caller.
     unsafe {
+        song_without(
+            bridge,
+            song,
+            part,
+            sample_rate_hz,
+            [from_frame, to_frame],
+            false,
+        )
+    }
+}
+
+/// As `tonewood_set_song_without`, and with those frames repeated without a gap
+/// once they are reached. The transport position goes on counting: at `to_frame`
+/// and past it, it is the song at `from_frame` that is heard, then on from
+/// there, again and again. A take is one file over all the passes, to be added
+/// with `tonewood_song_add_looped`. Give it while stopped. Returns 0 if the
+/// stretch is empty, too.
+///
+/// # Safety
+/// `bridge` must be null or live, `song` null or an open song.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_set_song_looped(
+    bridge: *const TonewoodBridge,
+    song: *const TonewoodSong,
+    part: u64,
+    sample_rate_hz: u32,
+    from_frame: u64,
+    to_frame: u64,
+) -> u64 {
+    // SAFETY: per the caller.
+    unsafe {
+        song_without(
+            bridge,
+            song,
+            part,
+            sample_rate_hz,
+            [from_frame, to_frame],
+            true,
+        )
+    }
+}
+
+/// # Safety
+/// As for `tonewood_set_song_without`.
+unsafe fn song_without(
+    bridge: *const TonewoodBridge,
+    song: *const TonewoodSong,
+    part: u64,
+    sample_rate_hz: u32,
+    [from, to]: [u64; 2],
+    repeats: bool,
+) -> u64 {
+    // SAFETY: per the caller.
+    unsafe {
         command(bridge, || {
             let song = song.as_ref()?;
             let rate = SampleRate::try_from_hz(sample_rate_hz).ok()?;
-            let stretch = Stretch {
-                from: from_frame,
-                to: to_frame,
+            let looped = if repeats {
+                Some(Loop::new(from.try_into().ok()?, to.try_into().ok()?)?)
+            } else {
+                None
             };
+            let stretch = Stretch { from, to };
             let left = tonewood_project::without(&song.shown(), part, rate, stretch).ok()?;
             Some(Command::Song(Some(SongRef {
                 id: song.id,
                 bundle: song.bundle.clone(),
                 song: Arc::new(left),
+                looped,
             })))
         })
     }
