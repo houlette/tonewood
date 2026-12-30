@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use tonewood_dsp::{Beat, SampleRate, TempoMap, MAX_MAP_TICK};
-use tonewood_project::{Heard, Op, Project, ProjectError, SaveStatus, Song, Timeline};
+use tonewood_project::{Heard, Op, Project, ProjectError, SaveStatus, Song, Stretch, Timeline};
 
 use crate::bridge::{Command, TonewoodBridge};
 use crate::player::SongRef;
@@ -526,6 +526,79 @@ pub unsafe extern "C" fn tonewood_song_add_played(
     }
 }
 
+/// As `tonewood_song_add_take`, for a take that was only meant for the stretch
+/// from transport frame `from_frame` up to `to_frame` and was played along to
+/// before and after it. What the part had there gives way, with a crossfade on
+/// each side; the rest of the take stays in the song, to be chosen later with
+/// `tonewood_song_choose_take`. Refused if the take ends before the stretch.
+///
+/// # Safety
+/// As for `tonewood_song_add_take`.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_song_add_punched(
+    song: *const TonewoodSong,
+    path: *const c_char,
+    part: u64,
+    name: *const c_char,
+    label: *const c_char,
+    latency_frames: u32,
+    from_frame: u64,
+    to_frame: u64,
+    result: *mut TonewoodSongResult,
+) {
+    // SAFETY: per the caller.
+    unsafe {
+        report(result, || {
+            let song = song.as_ref().ok_or_else(|| bad("no song"))?;
+            let path = input(path, TONEWOOD_PATH_MAX).ok_or_else(|| bad("the path is too long"))?;
+            let name = input(name, TONEWOOD_NAME_MAX).ok_or_else(|| bad("bad name"))?;
+            let label = input(label, TONEWOOD_NAME_MAX).ok_or_else(|| bad("bad label"))?;
+            let stretch = Stretch {
+                from: from_frame,
+                to: to_frame,
+            };
+            let latency = u64::from(latency_frames);
+            song.change(|project| {
+                project
+                    .punch_take(path, part, &name, &label, latency, stretch, DISK_WAIT)
+                    .map(|_| Some(()))
+            })
+        });
+    }
+}
+
+/// Has the recording `take` heard from frame `from_frame` up to `to_frame` of
+/// the song, counted at the recording's own sample rate, in place of what its
+/// part has there, as one undo step called `label`. As far as the recording
+/// reaches; refused if it has nothing there, or if it is not known where it was
+/// played. Does not wait for the disk.
+///
+/// # Safety
+/// `song` must be null or an open song, `label` null or a C string, `result`
+/// null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_song_choose_take(
+    song: *const TonewoodSong,
+    label: *const c_char,
+    take: u64,
+    from_frame: u64,
+    to_frame: u64,
+    result: *mut TonewoodSongResult,
+) {
+    // SAFETY: per the caller.
+    unsafe {
+        report(result, || {
+            let song = song.as_ref().ok_or_else(|| bad("no song"))?;
+            let label = input(label, TONEWOOD_NAME_MAX).ok_or_else(|| bad("bad label"))?;
+            let stretch = Stretch {
+                from: from_frame,
+                to: to_frame,
+            };
+            song.change(|project| project.choose_take(&label, take, stretch).map(Some))
+        });
+    }
+}
+
 /// Where transport frame `frame` lies in the active arrangement. Never waits
 /// for the disk; meant to be called every frame.
 ///
@@ -622,6 +695,42 @@ pub unsafe extern "C" fn tonewood_set_song(
                 song: s.shown(),
             });
             Some(Command::Song(song))
+        })
+    }
+}
+
+/// As `tonewood_set_song`, but with nothing of `part`'s own recordings from
+/// transport frame `from_frame` up to `to_frame`, at `sample_rate_hz`: what to
+/// play along with while that is recorded anew. The song itself does not
+/// change; give it again with `tonewood_set_song` afterwards. Returns 0 if
+/// there is no such part or rate.
+///
+/// # Safety
+/// `bridge` must be null or live, `song` null or an open song.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_set_song_without(
+    bridge: *const TonewoodBridge,
+    song: *const TonewoodSong,
+    part: u64,
+    sample_rate_hz: u32,
+    from_frame: u64,
+    to_frame: u64,
+) -> u64 {
+    // SAFETY: per the caller.
+    unsafe {
+        command(bridge, || {
+            let song = song.as_ref()?;
+            let rate = SampleRate::try_from_hz(sample_rate_hz).ok()?;
+            let stretch = Stretch {
+                from: from_frame,
+                to: to_frame,
+            };
+            let left = tonewood_project::without(&song.shown(), part, rate, stretch).ok()?;
+            Some(Command::Song(Some(SongRef {
+                id: song.id,
+                bundle: song.bundle.clone(),
+                song: Arc::new(left),
+            })))
         })
     }
 }

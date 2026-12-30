@@ -96,6 +96,25 @@ public struct RecordingBlock: Equatable, Identifiable {
         return shared > min(end - start, clip.end - clip.start) / 2
     }
 
+    /// All of a recording where it was played, as a block of a lane of its own.
+    static func whole(
+        _ take: Song.Take, at place: SongFile.Layout.Take, page: TimelinePage, waveforms: [UInt64: Waveform]
+    ) -> RecordingBlock {
+        var block = RecordingBlock(
+            id: take.id, part: take.id, from: page.bar(ofFrame: Double(place.start)),
+            to: page.bar(ofFrame: place.end), title: "",
+            clips: [
+                Clip(
+                    id: take.id, take: take.id, start: Double(place.start), end: place.end,
+                    source: Double(place.sourceOffsetFrames),
+                    speed: Double(take.sampleRate) / SongFile.layoutRate, gain: 1)
+            ])
+        block.name(takes: [take.id: take], waveforms: waveforms)
+        // It stands beside the lane.
+        block.title = ""
+        return block
+    }
+
     /// Those of the song that are on `page`, part by part and from the left.
     static func all(
         song: Song, layout: SongFile.Layout, page: TimelinePage, waveforms: [UInt64: Waveform]

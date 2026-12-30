@@ -30,6 +30,9 @@ public final class AppModel {
         case finishing
     }
 
+    /// Where the playhead is in a take that only counts for some bars.
+    public enum Punch: Equatable { case before, inside, after }
+
     /// The take that is counted in, recorded or put into the song.
     private struct Take {
         var name: String
@@ -40,6 +43,10 @@ public final class AppModel {
         var file: SongFile
         /// The engine's count of lost frames before it.
         var lostBefore: UInt64
+        /// The only bars it counts for, if it is punched in.
+        var stretch: ClosedRange<Int>?
+        /// Those as transport frames, and the frame to stop at after them.
+        var punch: (frames: Range<UInt64>, stop: UInt64)?
         /// The user ended it.
         var stopped = false
         /// The user wants to play it again, once it has ended.
@@ -51,11 +58,18 @@ public final class AppModel {
         var name: String
         var part: BandPart.ID
         var bar: Int
+        var stretch: ClosedRange<Int>?
     }
 
     // What is on screen.
     public var lens = Lens.write
-    public var selectedPart = BandPart.ofNewSong[0].id
+    public var selectedPart = BandPart.ofNewSong[0].id {
+        didSet {
+            guard selectedPart != oldValue else { return }
+            showTakes()
+            readOutlines()
+        }
+    }
     public var toneFolded = false
     public var palette: Palette?
     public var settingUp = false
@@ -75,6 +89,14 @@ public final class AppModel {
     public private(set) var beatsInBars = AppModel.steadyBars
     /// The recordings in those bars.
     public private(set) var recordings: [RecordingBlock] = []
+    /// The takes of the selected part, over the same bars.
+    public private(set) var takes: [TakeLane] = []
+    /// Bars chosen on the ruler, from 1: only they are recorded, or replaced
+    /// by another take.
+    public private(set) var stretch: ClosedRange<Int>?
+    /// How many bars to play along to before and after them.
+    public private(set) var runUp = 2
+    public private(set) var punching: Punch?
     /// Goes up when more of their outlines has been read.
     public private(set) var outlinesRead = 0
     public private(set) var level = InputLevel()
@@ -174,6 +196,7 @@ public final class AppModel {
     private static let reverbLevel: Float = 0.35
     private static let deviceKey = "audioDevice"
     private static let songKey = "openSong"
+    private static let runUpKey = "runUpBars"
     private static let recordInputsKey = "recordInputs"
     private static let recentKey = "recentSongs"
     private static let steadyBars = [Int](repeating: Meter.beatsPerBar, count: Timeline.barsShown)
@@ -185,6 +208,8 @@ public final class AppModel {
         self.labelFile = labelFile
         deviceUID = settings.string(forKey: Self.deviceKey)
         recordInputs = savedRecordInputs
+        let saved = settings.integer(forKey: Self.runUpKey)
+        if Self.runUps.contains(saved) { runUp = saved }
         listRecentSongs()
         engine?.onTake = { [weak self] report in
             MainActor.assumeIsolated { self?.takeEnded(report) }
@@ -242,6 +267,7 @@ public final class AppModel {
         set(\.speakersMuted, status.speakersMuted)
         set(\.simulated, status.simulated)
         showPosition(at: now, seconds: seconds)
+        followPunch(at: now)
         let before = waited
         waited = playing && recording == .off && status.transport.waiting ? waited + seconds : 0
         if before < 1, waited >= 1 { say("Reading the song's recordings…") }
@@ -386,8 +412,83 @@ public final class AppModel {
     // MARK: Recordings on the timeline
 
     private func showRecordings() {
+        showTakes()
         guard let song, let page else { return set(\.recordings, []) }
         set(\.recordings, RecordingBlock.all(song: song, layout: layout, page: page, waveforms: waveforms))
+    }
+
+    private func showTakes() {
+        guard let song, let page else { return set(\.takes, []) }
+        set(\.takes, TakeLane.all(of: selectedPart, song: song, layout: layout, page: page, waveforms: waveforms))
+    }
+
+    /// The outline of one take, on a timeline as high as its lane.
+    public func outline(of lane: TakeLane, on timeline: Timeline) -> [Quad] {
+        timeline.background(
+            beatsInBars: beatsInBars, parts: [BandPart(id: lane.id, name: lane.name, color: part.color)],
+            selected: 0, page: page, blocks: lane.block.map { [$0] } ?? [], waveforms: waveforms)
+    }
+
+    // MARK: Choosing bars, and takes for them
+
+    /// Chooses bars, from 1, in either order.
+    public func choose(bars from: Int, to: Int) {
+        guard song != nil, notRecording() else { return }
+        set(\.stretch, max(1, min(from, to))...max(1, from, to))
+    }
+
+    public func forgetBars() {
+        guard notRecording() else { return }
+        set(\.stretch, nil)
+    }
+
+    public static let runUps = 1...4
+
+    public func setRunUp(_ bars: Int) {
+        guard Self.runUps.contains(bars), notRecording() else { return }
+        runUp = bars
+        settings.set(bars, forKey: Self.runUpKey)
+    }
+
+    static func name(of bars: ClosedRange<Int>) -> String {
+        bars.count == 1 ? "bar \(bars.lowerBound)" : "bars \(bars.lowerBound) to \(bars.upperBound)"
+    }
+
+    public var stretchName: String? { stretch.map(Self.name(of:)) }
+
+    /// The nearest beat to a place in the bars that show.
+    public func beat(near bar: Double) -> Double {
+        let whole = max(0, bar.rounded(.down))
+        let index = Int(whole) - firstBar
+        let beats = Double(max(1, beatsInBars.indices.contains(index) ? beatsInBars[index] : Meter.beatsPerBar))
+        return whole + ((bar - whole) * beats).rounded() / beats
+    }
+
+    /// Has a take of the selected part heard from one place in the bars that
+    /// show to another, in either order, to the nearest beats.
+    public func choose(take id: TakeLane.ID, from: Double, to: Double) {
+        guard let page else { return }
+        let (first, last) = (beat(near: min(from, to)), beat(near: max(from, to)))
+        guard first < last else { return }
+        choose(id, fromFrame: page.frame(atBar: first), toFrame: page.frame(atBar: last))
+    }
+
+    /// Has a take heard in the chosen bars, or without any wherever it was
+    /// played.
+    public func choose(take id: TakeLane.ID) {
+        guard let place = layout.takes.first(where: { $0.id == id }) else { return }
+        guard let stretch else { return choose(id, fromFrame: Double(place.start), toFrame: place.end) }
+        guard let from = file?.page(from: stretch.lowerBound - 1), let to = file?.page(from: stretch.upperBound)
+        else { return }
+        choose(id, fromFrame: from.start, toFrame: to.start)
+    }
+
+    /// Between frames of the layout.
+    private func choose(_ id: TakeLane.ID, fromFrame from: Double, toFrame to: Double) {
+        guard let take = song?.takes.first(where: { $0.id == id }) else { return }
+        let speed = Double(take.sampleRate) / SongFile.layoutRate
+        let frames = UInt64((max(0, from) * speed).rounded())..<UInt64((max(0, from, to) * speed).rounded())
+        change { $0.choose(take, in: frames) }
     }
 
     /// Everything on the timeline but its playhead.
@@ -421,7 +522,8 @@ public final class AppModel {
         guard let song else { return nil }
         let playing = Set(layout.clips.map(\.id))
         let used = Set(song.clips.filter { playing.contains($0.id) }.map(\.take))
-        let shown = Set(recordings.flatMap(\.clips).map(\.take))
+            .union(layout.takes.filter { $0.part == selectedPart }.map(\.id))
+        let shown = Set(recordings.flatMap(\.clips).map(\.take) + takes.filter { $0.block != nil }.map(\.id))
         let waiting = song.takes.filter {
             used.contains($0.id) && !(waveforms[$0.id] ?? Waveform(take: $0)).isRead
         }
@@ -767,6 +869,7 @@ public final class AppModel {
         waveforms = [:]
         (playhead, heading) = (0, (0, 1))
         (viewStart, following) = (0, true)
+        stretch = nil
         showsSongSettings = false
         songNotice = nil
         let found = refreshSong()
@@ -808,13 +911,17 @@ public final class AppModel {
         set(\.redoLabel, contents.redo)
         set(\.saveState, file.saveState)
         if !parts.contains(where: { $0.id == selectedPart }) { selectedPart = parts[0].id }
-        engine?.setSong(file) { [weak self] outcome in
-            MainActor.assumeIsolated { self?.report(outcome, "The click can't follow this song.") }
-        }
+        giveSong(file)
         followSongRate()
         showBars()
         readOutlines()
         return contents
+    }
+
+    private func giveSong(_ file: SongFile) {
+        engine?.setSong(file) { [weak self] outcome in
+            MainActor.assumeIsolated { self?.report(outcome, "The click can't follow this song.") }
+        }
     }
 
     private func forgetUnheard() {
@@ -1019,10 +1126,11 @@ public final class AppModel {
     }
 
     /// Records on the selected part from the start of the bar the playhead is
-    /// in, after counting a bar in; or stops.
+    /// in, after counting a bar in; or stops. With bars chosen it records only
+    /// those, wherever the playhead is.
     public func recordOrStop() {
         guard recording == .off else { return stopRecording() }
-        record(on: part, fromBar: playheadBar)
+        record(on: part, fromBar: playheadBar, only: stretch)
     }
 
     /// Whether there is a take to play again, on its way or just made.
@@ -1046,9 +1154,10 @@ public final class AppModel {
         record(again: last)
     }
 
-    /// The last take, while it is on the selected part and heard once.
+    /// The last take, while it is on the selected part and heard once, and is
+    /// what Record would make again.
     private var lastTakeInUse: LastTake? {
-        guard let lastTake, lastTake.part == part.id, clip(of: lastTake) != nil else { return nil }
+        guard let lastTake, lastTake.part == part.id, lastTake.stretch == stretch, clip(of: lastTake) != nil else { return nil }
         return lastTake
     }
 
@@ -1060,14 +1169,20 @@ public final class AppModel {
 
     private func record(again last: LastTake) {
         guard let part = parts.first(where: { $0.id == last.part }) else { return }
-        record(on: part, fromBar: last.bar, again: true, insteadOf: last)
+        // A new one for the same bars takes its place there by itself.
+        record(
+            on: part, fromBar: last.bar, again: true, insteadOf: last.stretch == nil ? last : nil,
+            only: last.stretch)
     }
 
     /// Goes back to `bar` if it is recorded `again`, and sets the take `insteadOf`
-    /// aside once nothing stands in the way.
+    /// aside once nothing stands in the way. With `only` some bars, plays from
+    /// before them until after them.
     private func record(
-        on part: BandPart, fromBar bar: Int, again: Bool = false, insteadOf last: LastTake? = nil
+        on part: BandPart, fromBar bar: Int, again: Bool = false, insteadOf last: LastTake? = nil,
+        only stretch: ClosedRange<Int>? = nil
     ) {
+        let bar = stretch.map { max(1, $0.lowerBound - runUp) } ?? bar
         guard notRecording() else { return }
         guard let engine, let file, let song else {
             return say("Open a song first, so that the take has somewhere to go.")
@@ -1098,8 +1213,18 @@ public final class AppModel {
         let aside = last.flatMap(clip(of:))
         if let last, let aside, !change({ $0.edit(.setAside(clip: aside, take: last.name)) }) { return }
         engine.stop()
-        if again { go(toBar: bar) }
-        take = Take(name: name, path: path, part: part.id, bar: bar, file: file, lostBefore: lostFrames)
+        if again || stretch != nil { go(toBar: bar) }
+        take = Take(
+            name: name, path: path, part: part.id, bar: bar, file: file, lostBefore: lostFrames, stretch: stretch)
+        if let stretch {
+            let frames = frame(ofBar: stretch.lowerBound - 1)..<frame(ofBar: stretch.upperBound)
+            take?.punch = (frames, frame(ofBar: stretch.upperBound + runUp))
+            punching = .before
+            engine.setSong(file, without: part.id, in: frames, sampleRate: transport.sampleRate) {
+                [weak self] outcome in
+                MainActor.assumeIsolated { self?.report(outcome, "The click can't follow this song.") }
+            }
+        }
         recording = .countIn(0)
         palette = nil
         showsSongSettings = false
@@ -1108,11 +1233,14 @@ public final class AppModel {
         if let last, aside != nil { say("\(last.name) is set aside, not deleted.") }
         // A bar, or two where one is too short to feel the tempo.
         let beats = file.beatsInBars(from: bar - 1, count: 1)?.first ?? Meter.beatsPerBar
+        // The bars before a punch do the same.
+        let runsUp = stretch.map { $0.lowerBound > bar } ?? false
+        let countIn = runsUp ? 0 : beats < 3 ? 2 * beats : min(beats, 32)
         engine.arm(path) { [weak self] outcome in
             MainActor.assumeIsolated {
                 guard let self, let take = self.take, take.path == path, !take.stopped else { return }
                 guard outcome.isOK else { return self.takeRefused(outcome) }
-                self.engine?.startTake(countIn: beats < 3 ? 2 * beats : min(beats, 32)) { [weak self] outcome in
+                self.engine?.startTake(countIn: countIn) { [weak self] outcome in
                     MainActor.assumeIsolated {
                         guard let self, let take = self.take, take.path == path, !take.stopped else { return }
                         if outcome.isOK { self.recording = .on } else { self.takeRefused(outcome) }
@@ -1141,6 +1269,29 @@ public final class AppModel {
     private static func whyNotWritten(_ text: String) -> String {
         text.contains("os error 28") ? "the disk is full" : "the disk could not be written to (\(text))"
     }
+
+    /// Stops by itself once the bars after a punch are over.
+    private func followPunch(at time: UInt64) {
+        guard let take, let punch = take.punch else { return set(\.punching, nil) }
+        guard recording == .on else { return }
+        let frame = transport.frame(at: time)
+        set(\.punching, frame < Double(punch.frames.lowerBound) ? .before
+            : frame < Double(punch.frames.upperBound) ? .inside : .after)
+        if frame >= Double(punch.stop) { stopRecording() }
+    }
+
+    /// What to do in the bars around those that are recorded for.
+    public var punchTitle: String? {
+        guard recording == .on else { return nil }
+        return switch punching {
+        case .before: "Play along"
+        case .after: "Play on"
+        case .inside, nil: nil
+        }
+    }
+
+    /// Whether what is played now is what is being recorded for.
+    public var isLive: Bool { recording == .on && (punching == nil || punching == .inside) }
 
     private func stopRecording() {
         guard let engine, take?.stopped == false else { return }
@@ -1173,15 +1324,26 @@ public final class AppModel {
         }
         let (latency, lost) = (latency, lostFrames > take.lostBefore)
         waitForDisk {
-            take.file.addTake(at: take.path, to: take.part, name: take.name, latency: latency)
+            guard let punch = take.punch else {
+                return take.file.addTake(at: take.path, to: take.part, name: take.name, latency: latency)
+            }
+            return take.file.addPunched(
+                at: take.path, to: take.part, name: take.name, latency: latency, in: punch.frames)
         } then: { model, problem in
             let song = model.refreshSong()?.song
             let isThere = song?.takes.contains { $0.name == take.name } ?? false
-            if isThere { model.lastTake = LastTake(name: take.name, part: take.part, bar: take.bar) }
+            if isThere {
+                model.lastTake = LastTake(name: take.name, part: take.part, bar: take.bar, stretch: take.stretch)
+            }
+            // Stopped before the bars it was for.
+            let early = !isThere && take.stopped && report.problem == nil && take.stretch != nil
+                && problem?.code == TONEWOOD_SONG_REFUSED
             // If something went wrong, the user should hear of it first.
-            let mayGoAgain = isThere && report.problem == nil && take.stopped
+            let mayGoAgain = early || isThere && report.problem == nil && take.stopped
             let again = mayGoAgain && model.take?.again == true
-            if !isThere {
+            if early {
+                if !again { model.say("Stopped before \(Self.name(of: take.stretch!)), so the song has not changed.") }
+            } else if !isThere {
                 let file = URL(fileURLWithPath: take.path)
                 let kept = FileManager.default.fileExists(atPath: take.path)
                 let why = problem?.text ?? report.problem ?? "it could not be added"
@@ -1204,6 +1366,8 @@ public final class AppModel {
                 model.songNotice = Notice(
                     title: "\(take.name) has gaps in it.",
                     detail: "The disk could not keep up. Listen to it before you keep it.", fix: .dismiss)
+            } else if let stretch = take.stretch {
+                model.say("\(take.name) is in \(Self.name(of: stretch)). Play to hear it, or undo to take it out.")
             } else {
                 model.say("\(take.name) is in the song. Play to hear it, or undo to take it out.")
             }
@@ -1217,6 +1381,9 @@ public final class AppModel {
         let ended = take
         take = nil
         recording = .off
+        punching = nil
+        // It played without what was to be replaced.
+        if let ended, ended.punch != nil { giveSong(ended.file) }
         // Such as quitting.
         if let next = afterTake {
             afterTake = nil
@@ -1226,7 +1393,7 @@ public final class AppModel {
         if let lastTake, lastTake.name == ended.name { return record(again: lastTake) }
         // It was only counted in.
         if let part = parts.first(where: { $0.id == ended.part }) {
-            record(on: part, fromBar: ended.bar, again: true)
+            record(on: part, fromBar: ended.bar, again: true, only: ended.stretch)
         }
     }
 
@@ -1344,6 +1511,7 @@ public final class AppModel {
         case .space: if !repeated { playOrStop() }
         case .record: if !repeated { recordOrStop() }
         case .retake: if !repeated { retake() }
+        case .escape where stretch != nil && recording == .off: forgetBars()
         default: return false
         }
         return true
@@ -1365,6 +1533,12 @@ public final class AppModel {
         case .keepPlayed: keepWhatIPlayed()
         case .toStart: goToStart()
         case .section(let id): sections.first { $0.id == id }.map { go(to: $0) }
+        case .choose(let id):
+            guard let section = sections.first(where: { $0.id == id }) else { return }
+            choose(bars: section.firstBar, to: section.firstBar + section.bars - 1)
+            say("Record now replaces only \(section.name). Press R when you are ready.")
+        case .forgetBars:
+            if stretch == nil { say("No bars are chosen.") } else { forgetBars() }
         case .nextSection: goToNextSection()
         case .previousSection: goToPreviousSection()
         case .showPlayhead:

@@ -111,7 +111,7 @@ struct TrackView: View {
         .padding(.vertical, 24)
         .background(Color(hex: 0x0D0B09))
         .overlay {
-            if model.recording == .on {
+            if model.isLive {
                 Rectangle().strokeBorder(Theme.recording, lineWidth: 10).allowsHitTesting(false)
             }
         }
@@ -124,16 +124,16 @@ struct TrackView: View {
             if model.isReady {
                 Text(what)
                     .font(.system(size: 56, weight: .semibold))
-                    .foregroundStyle(model.recording == .on ? Color.white : Theme.secondary)
+                    .foregroundStyle(model.isLive ? Color.white : Theme.secondary)
             }
         }
-        .padding(.horizontal, model.recording == .on ? 24 : 0)
-        .background(model.recording == .on ? Theme.recording : Color.clear)
+        .padding(.horizontal, model.isLive ? 24 : 0)
+        .background(model.isLive ? Theme.recording : Color.clear)
     }
 
     private var state: String {
         switch model.recording {
-        case .on: "● Recording"
+        case .on: model.punchTitle ?? "● Recording"
         case .countIn: "Count-in"
         case .finishing: "Saving the take…"
         case .off: model.playing ? "Playing" : model.isReady ? "Ready" : "Not connected"
@@ -142,10 +142,11 @@ struct TrackView: View {
 
     /// The take there is, or what Record would make one of.
     private var what: String {
-        if model.recording != .off { return model.takeName }
+        let bars = model.stretchName.map { ", \($0)" } ?? ""
+        if model.recording != .off { return model.takeName + bars }
         if model.playing { return "" }
         let inputs = model.recordInputs.map { "\($0 + 1)" }.joined(separator: " + ")
-        return "\(model.takeName) from input \(inputs)"
+        return "\(model.takeName) from input \(inputs)\(bars)"
     }
 
     private var isCounting: Bool {
@@ -193,11 +194,17 @@ struct SculptView: View {
         VStack(spacing: 12) {
             timeline.frame(minHeight: 260).layoutPriority(1)
             Panel(title: model.part.name) {
+                if !model.takes.isEmpty {
+                    Text("Drag across a take to use it there")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.faint)
+                }
             } content: {
-                NotBuiltYet(
-                    text: model.hasRecordings(model.part)
-                        ? "The editor for these recordings will be here."
-                        : "Nothing is recorded for \(model.part.name) yet. Its editor will be here.")
+                if model.takes.isEmpty {
+                    NotBuiltYet(text: "Nothing is recorded for \(model.part.name) yet. Its takes will be here.")
+                } else {
+                    TakeLanes(model: model, headerWidth: Self.headerWidth)
+                }
             }
             .frame(minHeight: 110, maxHeight: 230)
             ToneStrip(model: model)
@@ -248,7 +255,9 @@ struct SculptView: View {
                     }
                 }
                 .frame(width: Self.headerWidth)
-                TimelineCanvas(model: model).overlay { RecordingNames(model: model) }
+                TimelineCanvas(model: model)
+                    .overlay { ChosenBars(model: model) }
+                    .overlay { RecordingNames(model: model) }
             }
         }
         .background(Theme.surface)
@@ -304,9 +313,12 @@ private struct WholeSong: View {
     }
 }
 
-/// The bars that show. Clicking one moves the playhead there.
+/// The bars that show. Clicking one moves the playhead there, and dragging
+/// across some chooses them.
 private struct Ruler: View {
     var model: AppModel
+    /// The bar a drag began in, from 1.
+    @State private var from: Int?
 
     var body: some View {
         GeometryReader { space in
@@ -324,10 +336,25 @@ private struct Ruler: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help("Go to bar \(bar + 1)")
+                    .help("Go to bar \(bar + 1), or drag to choose the bars to record")
                     .offset(x: timeline.x(ofBar: Double(bar)))
                 }
             }
+            .background { ChosenBars(model: model) }
+            .contentShape(Rectangle())
+            // Before the buttons, which still get a click that stays put.
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 5)
+                    .onChanged { drag in
+                        guard model.recording == .off else { return }
+                        let bar = { (x: CGFloat) in
+                            Int(timeline.bar(atX: min(max(0, x), space.size.width - 1))) + 1
+                        }
+                        let first = from ?? bar(drag.startLocation.x)
+                        from = first
+                        model.choose(bars: first, to: bar(drag.location.x))
+                    }
+                    .onEnded { _ in from = nil })
         }
         .font(.system(size: 12, design: .monospaced))
         .foregroundStyle(Theme.faint)

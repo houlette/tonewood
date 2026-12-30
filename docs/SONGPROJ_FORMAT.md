@@ -271,6 +271,15 @@ such a song loses its undo history, and so do edits that were still only in the
 journal; `project check` reports both, and the files are set aside. Close a song
 properly before opening it in another version.
 
+## Where a take was played
+
+A take may have a `home`: the `part` it was recorded for, `at` which position,
+and the `source_offset_frames` and `length_frames` of what lies there. It does
+not play; clips do. It is what lets a take that no clip uses, or only in part,
+be chosen again later. It is set when a take is recorded and has the same
+position rules as a clip. A take without one, from before the field existed, is
+taken to lie where a clip of it does.
+
 ## How a song plays
 
 `crates/tonewood-playback` plays the active arrangement.
