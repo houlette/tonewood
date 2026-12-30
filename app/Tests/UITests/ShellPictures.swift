@@ -174,6 +174,16 @@ final class ShellPictures: XCTestCase {
         XCTAssertFalse(model.takes.isEmpty)
         model.choose(bars: 3, to: 4)
         try save(RootView(model: model), "18-takes", size: CGSize(width: 1710, height: 1040))
+        // Its volume being changed by hand.
+        let timeline = Timeline(width: 1200, height: 600)
+        if let block = model.recordings.first {
+            let grip = Grip(handle: .level, block: block)
+            model.drag(grip, from: (100, 50), to: (100, 74), on: timeline)
+            XCTAssertNotNil(model.held)
+            try save(RootView(model: model), "27-volume-of-a-recording", size: CGSize(width: 1710, height: 1040))
+            model.letGo()
+            model.undo()
+        }
         try save(RecordView(model: model), "19-record-some-bars", size: nil)
         model.setRepeats(true)
         try save(RecordView(model: model), "20-record-over-and-over", size: nil)

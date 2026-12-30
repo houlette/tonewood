@@ -907,6 +907,28 @@ void tonewood_song_set_words(const struct TonewoodSong *song,
                              const char *text,
                              struct TonewoodSongResult *result);
 
+// Shapes recordings on the timeline, as one undo step called `label`: `clips`
+// of them, by their ids, which are one to the eye, such as two mics. `shape`
+// is JSON, with frames of the song at `TONEWOOD_LAYOUT_RATE`: one of
+// `{"move":{"from":0,"to":48000}}` (in musical time), `{"start":0}` and
+// `{"end":0}` (heard from there or up to there), `{"fade_in":0}` and
+// `{"fade_out":0}` (how long), `{"gain":-300}` (hundredths of a dB, of the
+// first; the others change as much), `{"split":0}`, or `"remove"`. What a
+// recording newly covers gives way. With a `gesture`, not null, as
+// `tonewood_song_drag`. Does not wait for the disk.
+//
+// # Safety
+// `song` must be null or an open song, `gesture`, `label` and `shape` null or
+// C strings, `clips` null or readable for `count` elements, and `result` null
+// or writable.
+void tonewood_song_shape(const struct TonewoodSong *song,
+                         const char *gesture,
+                         const char *label,
+                         const uint64_t *clips,
+                         uint32_t count,
+                         const char *shape,
+                         struct TonewoodSongResult *result);
+
 // As `tonewood_song_edit`, for a control being dragged: calls in a row with
 // the same `gesture`, a name for the control, make one undo step, until
 // `tonewood_song_end_drag` or any other edit, undo or redo.

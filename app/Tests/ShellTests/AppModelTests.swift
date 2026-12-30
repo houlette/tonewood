@@ -218,6 +218,9 @@ final class AppModelTests: XCTestCase {
                 XCTAssertEqual(model.parts.first { $0.id == id }?.level, 1, command.title)
             case .quieter(let id):
                 XCTAssertEqual(model.parts.first { $0.id == id }?.level, 0, command.title)
+            case .nudge(let how):
+                // Changed, or told why not.
+                XCTAssertTrue(model.message != nil || model.recordingHere != nil || how == .takeOut, command.title)
             case .newArrangement:
                 XCTAssertEqual(model.arrangement?.name, "B")
             case .addSection(let kind):
@@ -1383,6 +1386,115 @@ final class AppModelTests: XCTestCase {
         model.newSong(at: try songURL("Empty"))
         try await wait(model, "another") { model.song?.title == "Empty" }
         XCTAssertEqual(model.recordings, [])
+    }
+
+    func testTheCursorDoesWhatThePlaceItIsAtSays() async throws {
+        let model = try makeModel()
+        model.openSong(at: try await recordedSong("Shaped", rates: [48_000]))
+        try await wait(model, "opened") { model.song != nil }
+        // One bar, 100 points wide, in the first of six lanes.
+        let timeline = Timeline(width: 1200, height: 600)
+        let block = { try XCTUnwrap(model.recordings.first) }
+        let clip = { try XCTUnwrap(model.song?.clips.first) }
+        func drag(_ from: (Double, Double), _ to: (Double, Double), freely: Bool = false, letGo: Bool = true) throws {
+            let grip = try XCTUnwrap(model.grip(atX: from.0, y: from.1, on: timeline))
+            // In more than one step, as a hand does.
+            let half = ((from.0 + to.0) / 2, (from.1 + to.1) / 2)
+            model.drag(grip, from: from, to: half, on: timeline, freely: freely)
+            model.drag(grip, from: from, to: to, on: timeline, freely: freely)
+            if letGo { model.letGo() }
+        }
+        let handles: [(Double, Double, Grip.Handle?)] = [
+            (3, 8, .fadeIn), (97, 8, .fadeOut), (3, 80, .start), (97, 80, .end), (50, 59, .level),
+            (50, 8, .move), (50, 80, .move), (150, 50, nil), (50, 150, nil), (-1, 50, nil), (50, 700, nil),
+        ]
+        for (x, y, handle) in handles {
+            XCTAssertEqual(model.grip(atX: x, y: y, on: timeline)?.handle, handle, "\(x), \(y)")
+        }
+        let old = model.song
+
+        // Two beats and a bit later is two beats, seen before it is let go of.
+        try drag((50, 80), (107, 85), letGo: false)
+        XCTAssertEqual(try block().from, 0.5, accuracy: 1e-6)
+        XCTAssertEqual(model.held?.handle, .move)
+        XCTAssertNotNil(model.dragText)
+        XCTAssertEqual(model.song, old, "not changed yet")
+        model.letGo()
+        XCTAssertNil(model.held)
+        XCTAssertEqual(try block().from, 0.5, accuracy: 1e-6)
+        XCTAssertEqual(try block().to, 1.5, accuracy: 1e-6)
+        XCTAssertEqual(model.undoLabel, "Moved Take 3000")
+        XCTAssertNil(model.message)
+        // Back to where it was with Escape, whatever the hand still does.
+        try drag((100, 80), (300, 80), letGo: false)
+        XCTAssertTrue(model.press(.escape, typing: false))
+        XCTAssertEqual(try block().from, 0.5, accuracy: 1e-6)
+        let grip = Grip(handle: .move, block: try block())
+        model.drag(grip, from: (100, 80), to: (400, 80), on: timeline)
+        model.letGo()
+        XCTAssertEqual(try block().from, 0.5, accuracy: 1e-6)
+        // Not to the beat with Option.
+        try drag((100, 80), (107, 80), freely: true)
+        XCTAssertEqual(try block().from, 0.57, accuracy: 1e-3)
+        model.undo()
+        model.undo()
+        XCTAssertEqual(try block().from, 0)
+
+        // Its last beat goes, and comes back; there is no more than that.
+        try drag((97, 80), (70, 80))
+        XCTAssertEqual(try block().to, 0.75, accuracy: 1e-6)
+        try drag((72, 80), (190, 80))
+        XCTAssertEqual(try block().to, 1, accuracy: 1e-6)
+        // A quarter of a second is an eighth of the bar.
+        try drag((3, 8), (12.5, 8), letGo: false)
+        XCTAssertEqual(model.dragText, "Fade in 0.25 s")
+        model.letGo()
+        XCTAssertEqual(Double(try clip().fadeInFrames), 12_000, accuracy: 2)
+        // Heard as it moves, and one undo step.
+        try drag((50, 59), (50, 79), letGo: false)
+        XCTAssertEqual(try clip().gainCentiDb, -500)
+        XCTAssertEqual(model.dragText, "−5.0 dB")
+        model.letGo()
+        model.undo()
+        XCTAssertEqual(try clip().gainCentiDb, 0)
+        try drag((50, 59), (50, 79), letGo: false)
+        XCTAssertTrue(model.press(.escape, typing: false))
+        model.letGo()
+        XCTAssertEqual(try clip().gainCentiDb, 0)
+
+        model.split(try block(), atX: 52, on: timeline)
+        XCTAssertEqual(model.recordings.map(\.from), [0, 0.5])
+        model.takeOut(try block())
+        // It fades in just before the beat now that it begins there.
+        XCTAssertEqual(model.recordings.count, 1)
+        XCTAssertEqual(try block().from, 0.495, accuracy: 1e-3)
+        XCTAssertEqual(model.song?.takes.count, 1)
+        // Drawn out over all of it again, as it was recorded.
+        try drag((53, 80), (3, 80))
+        XCTAssertEqual(model.recordings.map(\.from), [0])
+    }
+
+    func testTheRecordingAtThePlayheadIsChangedFromTheKeyboard() async throws {
+        let model = try makeModel()
+        model.nudge(.split)
+        XCTAssertNotNil(model.message)
+        model.openSong(at: try await recordedSong("Nudged", rates: [48_000]))
+        try await wait(model, "opened") { model.song != nil && model.message == nil }
+        XCTAssertEqual(model.recordingHere?.title, "Take 3000")
+        model.nudge(.louder)
+        model.nudge(.louder)
+        model.nudge(.softer)
+        XCTAssertEqual(model.song?.clips.first?.gainCentiDb, 100)
+        model.nudge(.later)
+        XCTAssertEqual(model.recordings.first?.from ?? 0, 0.25, accuracy: 1e-6)
+        // Nothing is at the playhead now.
+        XCTAssertNil(model.recordingHere)
+        model.nudge(.earlier)
+        XCTAssertEqual(model.message, "There is no recording of Vocals at the playhead.")
+        model.undo()
+        model.nudge(.takeOut)
+        XCTAssertEqual(model.song?.clips.count, 0)
+        XCTAssertEqual(model.song?.takes.count, 1)
     }
 
     /// Intro 4 bars, Verse 16, Chorus 8: in 4/4 at 240, a bar a second.

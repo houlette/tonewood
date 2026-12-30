@@ -73,7 +73,24 @@ public struct RecordingBlock: Equatable, Identifiable {
         /// the layout's.
         var source: Double
         var speed: Double
-        var gain: Float
+        var centiDb = 0
+        /// All of the recording, in its own frames.
+        var frames: Double = .infinity
+        /// How long it fades, in the layout's.
+        var fadeIn = 0.0
+        var fadeOut = 0.0
+
+        var gain: Float { Float(pow(10, Double(centiDb) / 2000)) }
+
+        /// How far it is faded in at a frame, as it plays.
+        func faded(at frame: Double) -> Float {
+            let ease = { (x: Double) -> Float in
+                let x = min(max(x, 0), 1)
+                return Float((x * x * (3 - 2 * x)).squareRoot())
+            }
+            return (fadeIn > 0 ? ease((frame - start) / fadeIn) : 1)
+                * (fadeOut > 0 ? ease((end - frame) / fadeOut) : 1)
+        }
     }
 
     public var id: UInt64
@@ -107,7 +124,7 @@ public struct RecordingBlock: Equatable, Identifiable {
                 Clip(
                     id: take.id, take: take.id, start: Double(place.start), end: place.end,
                     source: Double(place.sourceOffsetFrames),
-                    speed: Double(take.sampleRate) / SongFile.layoutRate, gain: 1)
+                    speed: Double(take.sampleRate) / SongFile.layoutRate)
             ])
         block.name(takes: [take.id: take], waveforms: waveforms)
         // It stands beside the lane.
@@ -129,7 +146,9 @@ public struct RecordingBlock: Equatable, Identifiable {
                     id: clip.id, take: take.id, start: Double(place.start), end: place.end,
                     source: Double(clip.sourceOffsetFrames),
                     speed: Double(take.sampleRate) / SongFile.layoutRate,
-                    gain: Float(pow(10, Double(clip.gainCentiDb) / 2000))))
+                    centiDb: Int(clip.gainCentiDb), frames: Double(take.frames),
+                    fadeIn: Double(clip.fadeInFrames) * SongFile.layoutRate / Double(take.sampleRate),
+                    fadeOut: Double(clip.fadeOutFrames) * SongFile.layoutRate / Double(take.sampleRate)))
         }
         return song.parts.flatMap { part -> [RecordingBlock] in
             var blocks: [RecordingBlock] = []
@@ -178,7 +197,8 @@ public struct RecordingBlock: Equatable, Identifiable {
                     from: clip.source + (first - clip.start) * clip.speed,
                     to: clip.source + (last - clip.start) * clip.speed)
             else { continue }
-            let (low, high) = (range.x * clip.gain, range.y * clip.gain)
+            let gain = clip.gain * clip.faded(at: (first + last) / 2)
+            let (low, high) = (range.x * gain, range.y * gain)
             found = SIMD2(min(found?.x ?? 0, low), max(found?.y ?? 0, high))
         }
         return found.map { SIMD2(max($0.x, -1), min($0.y, 1)) }

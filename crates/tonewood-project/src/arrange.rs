@@ -9,7 +9,7 @@
 
 use tonewood_dsp::SampleRate;
 
-use crate::comp::homes_of;
+use crate::comp::{homes_of, FADE_SECONDS};
 use crate::model::{Clip, Home, Id, Position, Song, PPQ};
 use crate::ops::{perform, Op};
 use crate::timeline::Timeline;
@@ -17,26 +17,24 @@ use crate::timeline::Timeline;
 /// What starts this little before a bar line is a pickup to it, and what ends
 /// this little after it rings out: neither is cut.
 const NEAR: i64 = PPQ;
-/// As long as those of `comp`.
-const FADE_SECONDS: f64 = 0.01;
 
 type Checked<T> = Result<T, String>;
 
 /// A song being changed, and the edits that did it.
-struct Work {
-    song: Song,
-    next_id: Id,
-    ops: Vec<Op>,
+pub(crate) struct Work {
+    pub(crate) song: Song,
+    pub(crate) next_id: Id,
+    pub(crate) ops: Vec<Op>,
 }
 
 impl Work {
-    fn run(&mut self, op: Op) -> Checked<()> {
+    pub(crate) fn run(&mut self, op: Op) -> Checked<()> {
         perform(&mut self.song, &op, &mut self.next_id, &mut Vec::new())?;
         self.ops.push(op);
         Ok(())
     }
 
-    fn timeline(&self, hz: u32) -> Checked<Timeline> {
+    pub(crate) fn timeline(&self, hz: u32) -> Checked<Timeline> {
         let rate = SampleRate::try_from_hz(hz).map_err(|e| e.to_string())?;
         Timeline::new(&self.song, self.song.header.active_arrangement, rate)
     }
@@ -143,7 +141,7 @@ impl Work {
         Ok(())
     }
 
-    fn set_homes(&mut self, take: Id, homes: Vec<Home>) -> Checked<()> {
+    pub(crate) fn set_homes(&mut self, take: Id, homes: Vec<Home>) -> Checked<()> {
         let old = self.song.takes.iter().find(|t| t.id == take);
         if old.is_some_and(|t| t.homes().eq(&homes)) {
             return Ok(());

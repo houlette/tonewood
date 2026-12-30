@@ -187,8 +187,10 @@ public final class AppModel {
     @ObservationIgnored private var repeated: Range<UInt64>?
     @ObservationIgnored private var layout = SongFile.Layout(sections: [], clips: [])
     @ObservationIgnored private var page: TimelinePage?
+    /// A recording being dragged on the timeline.
+    var shaping: Shaping?
     /// Bars gone by at the playhead.
-    @ObservationIgnored private var playhead = 0.0
+    @ObservationIgnored private(set) var playhead = 0.0
     /// The bar the playhead was sent to, from 0, until it is there, and how
     /// long to wait for it.
     @ObservationIgnored private var heading: (bar: Int, seconds: Double)?
@@ -463,10 +465,32 @@ public final class AppModel {
 
     // MARK: Recordings on the timeline
 
-    private func showRecordings() {
+    var shownPage: TimelinePage? { page }
+
+    /// From the bar the playhead is in.
+    var pageHere: TimelinePage? { file?.page(from: Int(playhead)) }
+    var beatsHere: Int { file?.beatsInBars(from: Int(playhead), count: 1)?.first ?? Meter.beatsPerBar }
+
+    func blocks(on page: TimelinePage) -> [RecordingBlock] {
+        guard let song else { return [] }
+        return RecordingBlock.all(song: song, layout: layout, page: page, waveforms: waveforms)
+    }
+
+    /// What a drag did from now on is undone apart from what it did before.
+    func endDrag() { file?.endDrag() }
+
+    func showRecordings() {
         showTakes()
-        guard let song, let page else { return set(\.recordings, []) }
-        set(\.recordings, RecordingBlock.all(song: song, layout: layout, page: page, waveforms: waveforms))
+        guard let page else { return set(\.recordings, []) }
+        var shown = blocks(on: page)
+        // As it would be if it were let go of now.
+        if let shaping, !shaping.givenUp, let shape = shaping.shape,
+            let index = shown.firstIndex(where: { $0.id == shaping.grip.block.id })
+        {
+            // Over what it would replace.
+            shown.append(shown.remove(at: index).shaped(shape, on: page))
+        }
+        set(\.recordings, shown)
     }
 
     private func showTakes() {
@@ -1260,7 +1284,7 @@ public final class AppModel {
     }
 
     /// Says to stop first if a take is on its way.
-    private func notRecording() -> Bool {
+    func notRecording() -> Bool {
         if recording != .off {
             say("Stop recording first.")
         } else if keeping {
@@ -1781,6 +1805,7 @@ public final class AppModel {
         case .space: if !repeated { playOrStop() }
         case .record: if !repeated { recordOrStop() }
         case .retake: if !repeated { retake() }
+        case .escape where shaping != nil: giveUp()
         case .escape where stretch != nil && recording == .off: forgetBars()
         default: return false
         }
@@ -1828,6 +1853,7 @@ public final class AppModel {
             lens = .write
             editingWords = id
         case .newArrangement: addArrangement()
+        case .nudge(let how): nudge(how)
         case .nextArrangement: useNextArrangement()
         case .nextSection: goToNextSection()
         case .previousSection: goToPreviousSection()

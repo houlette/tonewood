@@ -215,6 +215,7 @@ struct SculptView: View {
                 TimelineCanvas(model: model)
                     .overlay { ChosenBars(model: model) }
                     .overlay { RecordingNames(model: model) }
+                    .overlay { SmartCursor(model: model) }
             }
         }
         .background(Theme.surface)
@@ -382,10 +383,7 @@ private struct RecordingNames: View {
             .padding(.horizontal, 7)
             .frame(width: max(0, width), height: Timeline.nameHeight, alignment: .leading)
             .clipped()
-            // The whole block says why, not only its name.
             .frame(height: max(Timeline.nameHeight, lane - 2 * Timeline.blockInset), alignment: .top)
-            .contentShape(Rectangle())
-            .help(block.problem ?? block.title)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(block.problem ?? block.title)
     }
