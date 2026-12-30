@@ -12,19 +12,27 @@ pub mod click;
 pub mod compressor;
 pub mod convolution_reverb;
 mod convolve;
+pub mod correlation;
 pub mod cue;
 pub mod de_esser;
 pub mod delay;
 pub mod drum_gate;
 pub mod eq;
+mod glide;
+pub mod imager;
 mod impulse;
 pub mod limiter;
 pub mod loudness;
 pub mod map_click;
+pub mod master_chain;
 pub mod modulation;
+pub mod mono_maker;
+pub mod multiband;
+pub mod organ;
 mod oversample;
 mod resample;
 pub mod reverb;
+pub mod rotary;
 pub mod sample_rate;
 pub mod saturation;
 pub mod section_cue;
@@ -67,6 +75,7 @@ pub use convolution_reverb::{
     ConvolutionError, ConvolutionIr, ConvolutionReverb, ConvolutionSettings, CONV_BLEND,
     CONV_LOW_CUT_HZ, CONV_PREDELAY_MS, MAX_CONV_IR_SECS,
 };
+pub use correlation::CorrelationMeter;
 pub use cue::tilt_gains;
 pub use de_esser::{DeEsser, DeEssing, DE_ESS_HZ, DE_ESS_MOST_DB, DE_ESS_THRESHOLD_DB};
 pub use delay::DelayLine;
@@ -77,14 +86,28 @@ pub use drum_gate::{
 pub use eq::{
     Band, BandKind, Dynamics, Note, ParametricEq, Placement, EQ_GAIN_DB, EQ_HZ, EQ_Q, MAX_EQ_BANDS,
 };
+pub use imager::{StereoImager, IMAGER_WIDTH};
 pub use limiter::{TruePeakLimiter, MAX_CEILING_DBTP, MIN_CEILING_DBTP};
 pub use loudness::{LoudnessMeter, LoudnessReport};
 pub use map_click::MapClick;
+pub use master_chain::{MasterChain, MasterSettings};
 pub use modulation::{
     ModKind, ModRate, Modulation, ModulationSettings, MOD_BLEND, MOD_DEPTH, MOD_FEEDBACK, MOD_HZ,
     MOD_SHAPE, MOD_WIDTH,
 };
+pub use mono_maker::{MonoMaker, MonoMaking, MONO_HZ};
+pub use multiband::{
+    Multiband, MultibandBand, MultibandSettings, MAX_MULTIBAND_BANDS, MULTIBAND_HZ,
+};
+pub use organ::{
+    tonewheel_hz, Manual, Organ, OrganEvent, OrganSettings, Percussion, TimedOrganEvent, Vibrato,
+    CONTACT_SPREAD_SECS, MANUAL_KEYS, PEDAL_KEYS, PERCUSSION_FAST_SECS, PERCUSSION_SLOW_SECS,
+    SCANNER_HZ, TONEWHEELS,
+};
 pub use reverb::ComfortReverb;
+pub use rotary::{
+    RotarySpeaker, RotarySpeed, DRUM_HZ, DRUM_SECS, HORN_HZ, HORN_SECS, ROTARY_CROSSOVER_HZ,
+};
 pub use sample_rate::{InvalidSampleRateError, SampleRate};
 pub use saturation::{Saturation, Saturator, Warmth, SAT_BLEND, SAT_DRIVE_DB, SAT_OUTPUT_DB};
 pub use section_cue::{SectionCues, SpokenCues};
