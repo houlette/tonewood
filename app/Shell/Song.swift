@@ -20,22 +20,53 @@ public struct BandPart: Equatable, Identifiable {
     public var name: String
     /// Red, green and blue as 0xRRGGBB.
     public var color: UInt32
+    public var muted = false
+    public var solo = false
+    /// In dB; 0 leaves the part as it was recorded.
+    public var level = 0.0
+    /// Another part is solo and this one is not.
+    public var silencedBySolo = false
+
+    /// What the level's slider covers. A song can hold others.
+    public static let levels = -24.0...6.0
+    static let levelStep = 0.5
+
+    public var isSilent: Bool { muted || silencedBySolo }
+
+    /// Why it sounds different from how it was recorded and mixed, if it does.
+    public var soloOrMute: String? {
+        if muted { return "Muted" }
+        if silencedBySolo { return "Silent: another part is solo" }
+        return solo ? "Solo" : nil
+    }
+
+    public var levelText: String {
+        let tenths = Int((level * 10).rounded())
+        return "\(tenths > 0 ? "+" : tenths < 0 ? "−" : "")\(abs(tenths) / 10).\(abs(tenths) % 10) dB"
+    }
+
+    /// The engine takes no longer names for changes.
+    var shortName: String { name.utf8.count > 100 ? "Part" : name }
 
     /// A song has at most eight.
     private static let colors: [UInt32] = [
         0xE8D45F, 0xE9A3C6, 0xB3CC52, 0x55CFD6, 0x7FA2F2, 0xB9C1CB, 0xC3A6F0, 0x7FD6A4,
     ]
 
-    static func all(in parts: [Song.Named]) -> [BandPart] {
-        parts.enumerated().map { index, part in
-            BandPart(id: part.id, name: part.name, color: colors[index % colors.count])
+    static func all(in parts: [Song.Part]) -> [BandPart] {
+        let anySolo = parts.contains { $0.solo == true }
+        return parts.enumerated().map { index, part in
+            BandPart(
+                id: part.id, name: part.name, color: colors[index % colors.count], muted: part.mute == true,
+                solo: part.solo == true, level: Double(part.levelCentiDb) / 100,
+                silencedBySolo: anySolo && part.solo != true)
         }
     }
 
     /// What every new song starts with.
     public static let ofNewSong = all(
         in: ["Vocals", "Acoustic Guitars", "Electric Guitars", "Keys / Organ", "Bass", "Drums"]
-            .enumerated().map { Song.Named(id: UInt64($0) + 1, name: $1) })
+            .enumerated().map { Song.Part(id: UInt64($0) + 1, name: $1) })
 }
 
 /// A section where it lies in the song.

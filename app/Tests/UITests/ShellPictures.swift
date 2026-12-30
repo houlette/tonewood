@@ -92,6 +92,19 @@ final class ShellPictures: XCTestCase {
         XCTAssertFalse(model.following)
         try save(RootView(model: model), "14-scrolled", size: CGSize(width: 1710, height: 1040))
         model.showPlayhead()
+        // As in the prototype: keys and drums muted, bass solo and turned down.
+        for index in [3, 5] { model.setMuted(true, model.parts[index]) }
+        model.setSolo(true, model.parts[4])
+        model.moveLevel(of: model.parts[4], to: -4)
+        for (name, size) in [
+            ("15-mute-and-solo", CGSize(width: 1710, height: 1040)),
+            ("16-mute-and-solo-small", CGSize(width: 1280, height: 720)),
+            ("17-mute-and-solo-smallest", CGSize(width: 1100, height: 640)),
+        ] {
+            try save(RootView(model: model), name, size: size)
+        }
+        for _ in 0..<4 { model.undo() }
+        XCTAssertFalse(model.parts.contains { $0.soloOrMute != nil || $0.level != 0 })
         guard let renderer = TimelineRenderer() else { return }
         let pixels = try draw(
             model.background(of: Timeline(width: 1200, height: 480)), with: renderer, width: 1200, height: 480)

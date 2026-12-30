@@ -54,6 +54,44 @@ fn a_song_is_made_edited_and_opened_again() {
 }
 
 #[test]
+fn a_drag_is_one_undo_step() {
+    let dir = temp("song_drag");
+    let song = Song::create(&dir.join("A.songproj"), "A").expect("create");
+    let level = |song: &Song| song.json()["song"]["parts"][4]["level_centi_db"].clone();
+    let drag = |centi_db: i32| {
+        let ops = format!(r#"[{{"set_level":{{"part":5,"centi_db":{centi_db}}}}}]"#);
+        song.drag("level 5", "Bass level changed", &ops)
+    };
+    for db in 1..=50 {
+        drag(-10 * db).expect("drag");
+    }
+    song.end_drag();
+    drag(-700).expect("another drag");
+    drag(-800).expect("another drag");
+    // Refused, and the drag goes on.
+    assert_eq!(drag(99_999).expect_err("too loud").0, TONEWOOD_SONG_REFUSED);
+    drag(-900).expect("still the same drag");
+    // SAFETY: null is refused.
+    let unnamed = answer(|r| unsafe { tonewood_song_drag(song.0, null(), null(), null(), r) });
+    assert_eq!(
+        unnamed.expect_err("no gesture").0,
+        TONEWOOD_SONG_BAD_ARGUMENT
+    );
+
+    assert_eq!(level(&song), -900);
+    song.undo(0).expect("undo");
+    assert_eq!(level(&song), -500);
+    assert_eq!(song.json()["undo"], "Bass level changed");
+    song.undo(0).expect("undo");
+    assert_eq!(level(&song), 0);
+    assert_eq!(song.json()["undo"], Value::Null);
+    song.undo(1).expect("redo");
+    assert_eq!(level(&song), -500);
+    drop(song);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn refused_edits_change_nothing() {
     let dir = temp("song_refused");
     let song = Song::create(&dir.join("A.songproj"), "A").expect("create");
@@ -99,6 +137,7 @@ fn null_songs_and_arguments_are_refused() {
     // SAFETY: null is what every function accepts.
     unsafe {
         tonewood_song_close(null_mut());
+        tonewood_song_end_drag(null());
         tonewood_string_free(null_mut());
         assert!(tonewood_song_open(null(), null_mut()).is_null());
         assert!(tonewood_song_create(null(), null(), null_mut()).is_null());
@@ -124,6 +163,7 @@ fn null_songs_and_arguments_are_refused() {
         for said in [
             answer(|r| tonewood_song_save(null(), r)),
             answer(|r| tonewood_song_edit(null(), null(), null(), r)),
+            answer(|r| tonewood_song_drag(null(), null(), null(), null(), r)),
             answer(|r| tonewood_song_undo(null(), 0, r)),
             answer(|r| tonewood_song_waveform(null(), 1, 0, 1, null_mut(), 1, r)),
         ] {

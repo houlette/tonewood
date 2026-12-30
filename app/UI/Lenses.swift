@@ -193,9 +193,7 @@ struct SculptView: View {
             HStack(spacing: 0) {
                 VStack(spacing: 0) {
                     ForEach(model.parts) { part in
-                        PartHeader(part: part, selected: model.part == part) {
-                            model.selectedPart = part.id
-                        }
+                        PartHeader(part: part, model: model)
                     }
                 }
                 .frame(width: Self.headerWidth)
@@ -311,6 +309,21 @@ private struct RecordingNames: View {
                             .frame(height: lane)
                             .offset(y: top)
                     }
+                    if let state = part.soloOrMute {
+                        Text(state)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.text)
+                            .padding(.horizontal, 6)
+                            .background(Theme.deep, in: RoundedRectangle(cornerRadius: 4))
+                            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Theme.border))
+                            .padding(.trailing, 8)
+                            .padding(.bottom, 5)
+                            .frame(width: timeline.width, height: lane, alignment: .bottomTrailing)
+                            .offset(y: top)
+                            .allowsHitTesting(false)
+                            .accessibilityLabel("\(part.name): \(state)")
+                            .zIndex(1)
+                    }
                     ForEach(model.recordings.filter { $0.part == part.id }) { block in
                         // The name stays in view as its block goes out of it.
                         let left = max(0, timeline.x(ofBar: block.from))
@@ -342,30 +355,125 @@ private struct RecordingNames: View {
     }
 }
 
+/// A part's name over its mute, solo and level, which show when they are of use.
 private struct PartHeader: View {
     var part: BandPart
-    var selected: Bool
-    var select: () -> Void
+    var model: AppModel
+    @State private var hovered = false
+    @FocusState private var focus: Control?
+
+    private enum Control { case mute, solo, level }
+
+    /// Less has no room for the controls below the name.
+    private static let roomForTwoLines = 38.0
+
+    private var selected: Bool { model.part.id == part.id }
+
+    private var showsControls: Bool {
+        hovered || focus != nil || selected || part.muted || part.solo
+    }
 
     var body: some View {
-        Button(action: select) {
-            HStack(spacing: 6) {
-                Circle().fill(part.tint).frame(width: 9, height: 9)
-                Text(part.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                Spacer()
+        GeometryReader { space in
+            let twoLines = space.size.height >= Self.roomForTwoLines
+            let layout = twoLines ? AnyLayout(VStackLayout(alignment: .leading, spacing: 1)) : AnyLayout(HStackLayout())
+            ZStack(alignment: .leading) {
+                // Under the controls, so that the rest of the header selects.
+                Button {
+                    model.selectedPart = part.id
+                } label: {
+                    Color.clear.contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(part.name)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                layout {
+                    name.allowsHitTesting(false).accessibilityHidden(true)
+                    if model.song != nil {
+                        // Only unseen, so that the keyboard and VoiceOver get to them.
+                        controls(withLevel: twoLines).opacity(showsControls ? 1 : 0)
+                    }
+                }
+                .padding(.leading, 13)
+                .padding(.trailing, 8)
             }
-            .padding(.leading, 13)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(selected ? Theme.selected.opacity(0.12) : .clear)
-            .overlay(alignment: .leading) {
-                (selected ? Theme.selected : .clear).frame(width: 3)
-            }
-            .overlay(alignment: .bottom) { Theme.border.opacity(0.6).frame(height: 1) }
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .background(selected ? Theme.selected.opacity(0.12) : .clear)
+        .overlay(alignment: .leading) {
+            (selected ? Theme.selected : .clear).frame(width: 3)
+        }
+        .overlay(alignment: .bottom) { Theme.border.opacity(0.6).frame(height: 1) }
+        .onHover { hovered = $0 }
     }
+
+    private var name: some View {
+        HStack(spacing: 6) {
+            Circle().fill(part.tint).frame(width: 9, height: 9)
+            Text(part.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func controls(withLevel: Bool) -> some View {
+        HStack(spacing: 5) {
+            Button("Mute") { model.setMuted(!part.muted, part) }
+                .buttonStyle(MixButtonStyle(on: part.muted))
+                .focused($focus, equals: .mute)
+                .help(part.muted ? "Hear \(part.name) again" : "Silence \(part.name)")
+                .accessibilityLabel("Mute \(part.name)")
+                .accessibilityAddTraits(part.muted ? .isSelected : [])
+            Button("Solo") { model.setSolo(!part.solo, part) }
+                .buttonStyle(MixButtonStyle(on: part.solo))
+                .focused($focus, equals: .solo)
+                .help(part.solo ? "Stop soloing \(part.name)" : "Hear only \(part.name) and other solo parts")
+                .accessibilityLabel("Solo \(part.name)")
+                .accessibilityAddTraits(part.solo ? .isSelected : [])
+            if withLevel {
+                Slider(value: level, in: BandPart.levels, onEditingChanged: { model.holdLevel($0) })
+                    .controlSize(.mini)
+                    .focused($focus, equals: .level)
+                    .help("How loud \(part.name) is")
+                    .accessibilityLabel("\(part.name) level")
+                    .accessibilityValue(part.levelText)
+                Text(part.levelText)
+                    .font(.system(size: 12))
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .frame(width: 58, alignment: .trailing)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    private var level: Binding<Double> {
+        Binding {
+            min(max(part.level, BandPart.levels.lowerBound), BandPart.levels.upperBound)
+        } set: {
+            model.moveLevel(of: part, to: $0)
+        }
+    }
+}
+
+/// Mute and Solo: light when on, as orange means selected and amber a warning.
+private struct MixButtonStyle: ButtonStyle {
+    var on: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12, weight: on ? .bold : .regular))
+            .fixedSize()
+            .padding(.horizontal, 6)
+            .frame(height: 19)
+            .foregroundStyle(on ? Theme.deep : Theme.text)
+            .background(on ? Theme.text : Theme.elevated, in: shape)
+            .overlay(shape.strokeBorder(on ? Theme.text : Theme.border))
+            .contentShape(shape)
+            .opacity(configuration.isPressed ? 0.7 : 1)
+    }
+
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 4) }
 }
 
 /// Always at the bottom of Sculpt; folds to one line.

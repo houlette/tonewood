@@ -381,12 +381,60 @@ pub unsafe extern "C" fn tonewood_song_edit(
     unsafe {
         report(result, || {
             let song = song.as_ref().ok_or_else(|| bad("no song"))?;
-            let label = input(label, TONEWOOD_NAME_MAX).ok_or_else(|| bad("bad label"))?;
-            let ops = input(ops, JSON_MAX).ok_or_else(|| bad("the edits are not text"))?;
-            let ops: Vec<Op> = serde_json::from_str(&ops).map_err(|e| bad(&e.to_string()))?;
+            let (label, ops) = edits(label, ops)?;
             song.change(|project| project.apply(&label, &ops).map(Some))
         });
     }
+}
+
+/// # Safety
+/// `label` and `ops` must be null or C strings.
+unsafe fn edits(label: *const c_char, ops: *const c_char) -> Result<(String, Vec<Op>), Failure> {
+    // SAFETY: per the caller.
+    let (label, ops) = unsafe { (input(label, TONEWOOD_NAME_MAX), input(ops, JSON_MAX)) };
+    let label = label.ok_or_else(|| bad("bad label"))?;
+    let ops = ops.ok_or_else(|| bad("the edits are not text"))?;
+    let ops = serde_json::from_str(&ops).map_err(|e| bad(&e.to_string()))?;
+    Ok((label, ops))
+}
+
+/// As `tonewood_song_edit`, for a control being dragged: calls in a row with
+/// the same `gesture`, a name for the control, make one undo step, until
+/// `tonewood_song_end_drag` or any other edit, undo or redo.
+///
+/// # Safety
+/// As `tonewood_song_edit`; `gesture` must be null or a C string.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_song_drag(
+    song: *const TonewoodSong,
+    gesture: *const c_char,
+    label: *const c_char,
+    ops: *const c_char,
+    result: *mut TonewoodSongResult,
+) {
+    // SAFETY: per the caller.
+    unsafe {
+        report(result, || {
+            let song = song.as_ref().ok_or_else(|| bad("no song"))?;
+            let gesture = input(gesture, TONEWOOD_NAME_MAX).ok_or_else(|| bad("bad gesture"))?;
+            let (label, ops) = edits(label, ops)?;
+            song.change(|project| project.drag(&gesture, &label, &ops).map(Some))
+        });
+    }
+}
+
+/// The control was let go: the next drag is an undo step of its own.
+///
+/// # Safety
+/// `song` must be null or an open song.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_song_end_drag(song: *const TonewoodSong) {
+    guard((), || {
+        // SAFETY: per the caller.
+        if let Some(song) = unsafe { song.as_ref() } {
+            lock(&song.project).end_drag();
+        }
+    });
 }
 
 /// Takes back the latest step, or with `redo` = 1 makes the last one taken back
