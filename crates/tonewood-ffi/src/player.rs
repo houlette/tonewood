@@ -27,11 +27,13 @@ pub(crate) struct SongRef {
     pub song: Arc<Song>,
 }
 
-/// One song on one opening of a device.
+/// A song from when it is given to an open device until another is, or none, or
+/// the device closes. The same song given again after that is a new turn: what
+/// was read for the one before may have been thrown away unheard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Key {
     pub song: u64,
-    pub session: u64,
+    pub turn: u64,
 }
 
 struct Job {

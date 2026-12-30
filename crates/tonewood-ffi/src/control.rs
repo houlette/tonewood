@@ -285,8 +285,8 @@ pub(crate) struct Control {
     song_due: Option<SessionSong>,
     /// The song is being read for the first time.
     loading: bool,
-    /// Counts the devices opened.
-    sessions: u64,
+    /// Counts the songs started afresh; see [`Key`].
+    turns: u64,
     /// The open session has not been given the song's tempo yet.
     tempo_due: bool,
     aliases: IoAliases,
@@ -309,7 +309,7 @@ impl Control {
             playing: None,
             song_due: None,
             loading: false,
-            sessions: 0,
+            turns: 0,
             tempo_due: false,
             aliases: IoAliases::new(),
             alias_file: None,
@@ -536,15 +536,20 @@ impl Control {
             }
             return;
         };
-        let key = Key {
-            song: song.id,
-            session: self.sessions,
+        let key = match self.playing {
+            Some(key) if key.song == song.id => key,
+            _ => {
+                self.turns += 1;
+                let key = Key {
+                    song: song.id,
+                    turn: self.turns,
+                };
+                self.playing = Some(key);
+                self.loading = true;
+                self.hand_over(Some(Box::new(Opening(0))));
+                key
+            }
         };
-        if self.playing != Some(key) {
-            self.playing = Some(key);
-            self.loading = true;
-            self.hand_over(Some(Box::new(Opening(0))));
-        }
         if !self.loader.load(key, song, rate) {
             self.on_news(News {
                 key,
@@ -619,7 +624,6 @@ impl Control {
             Ok((open, midi_note)) => {
                 let values = [u64::from(open.rate_hz), u64::from(open.buffer_frames)];
                 self.open = Some(open);
-                self.sessions += 1;
                 self.tempo_due = self.song.is_some();
                 self.send_tempo();
                 self.load_song();
