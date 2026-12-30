@@ -751,7 +751,8 @@ impl Player {
             stop,
             handle: Some(handle),
         };
-        if let DiskSide::Inline(disk) = std::mem::replace(&mut self.disk, thread) {
+        if let DiskSide::Inline(mut disk) = std::mem::replace(&mut self.disk, thread) {
+            disk.go_live(self.rate);
             let _ = give.send(disk);
         }
         Ok(())

@@ -134,6 +134,10 @@ pub(crate) fn validate(song: &Song) -> Check {
             e.check()?;
         }
     }
+    for (_, i) in song.instruments() {
+        name("an instrument", &i.kind)?;
+        i.check()?;
+    }
     // Lane id to the part holding it.
     let mut lanes = HashMap::new();
     let mut parts = HashSet::new();
@@ -270,6 +274,29 @@ pub(crate) fn validate(song: &Song) -> Check {
         range("clip gain", c.gain_centi_db.into(), -12_000, 4_800)?;
     }
 
+    // What a note clip names is not looked up: see `NoteClip`.
+    for c in &song.note_clips {
+        unique(c.id)?;
+        let low = if c.at.section.is_some() { -MAX_TICK } else { 0 };
+        range("position", c.at.tick, low, MAX_TICK)?;
+        range("note clip length", c.length_ticks, 1, MAX_TICK)?;
+        for n in &c.notes {
+            range("note position", n.tick, 0, MAX_TICK)?;
+            range("note length", n.length_ticks, 1, MAX_TICK)?;
+            range("key", n.key.into(), 0, 127)?;
+            range("velocity", n.velocity.into(), 1, 127)?;
+        }
+        for x in &c.controls {
+            range("controller position", x.tick, 0, MAX_TICK)?;
+            range("controller", x.controller.into(), 0, 127)?;
+            range("controller value", x.value.into(), 0, 127)?;
+        }
+        ensure(
+            c.controls.windows(2).all(|w| w[0].tick <= w[1].tick),
+            || "controller changes are out of order".to_string(),
+        )?;
+    }
+
     for l in &song.lines {
         unique(l.id)?;
         ensure(l.kind == "chord" || l.kind == "lyric", || {
@@ -354,6 +381,7 @@ pub(crate) fn max_id(song: &Song) -> Id {
     ids.extend(song.arrangements.iter().map(|x| x.id));
     ids.extend(song.takes.iter().map(|x| x.id));
     ids.extend(song.clips.iter().map(|x| x.id));
+    ids.extend(song.note_clips.iter().map(|x| x.id));
     ids.extend(song.lines.iter().map(|x| x.id));
     ids.extend(song.mix_snapshots.iter().map(|x| x.id));
     ids.extend(song.snapshot_assignments.iter().map(|x| x.id));

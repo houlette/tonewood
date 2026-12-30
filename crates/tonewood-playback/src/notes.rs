@@ -1,0 +1,589 @@
+//! The notes of a source: what its instrument is told and when, worked out from
+//! the song, and the instrument itself. Both stay off the audio thread. The
+//! disk side adds what an instrument plays to what the source's clips play.
+//!
+//! Notes are played in **phrases**, which part where everything has died away.
+//! The instrument starts afresh with each, so a phrase sounds the same wherever
+//! playing started, and an edit puts the sound that follows exactly where the
+//! old one was.
+
+use std::collections::BTreeSet;
+
+use tonewood_dsp::{
+    ElectricPiano, KeyEvent, Manual, Organ, OrganEvent, RotarySpeaker, RotarySpeed, SampleRate,
+    Synth, TempoMap,
+};
+use tonewood_project::instruments::Sound;
+use tonewood_project::model::{NoteClip, Part, MODULATION_WHEEL, SUSTAIN_PEDAL};
+use tonewood_project::Song;
+
+use crate::mix::gain_from_centi_db;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum What {
+    LetGo(u8),
+    /// The sustain pedal.
+    Pedal(bool),
+    /// The rotary speaker's speed.
+    Fast(bool),
+    Strike {
+        key: u8,
+        velocity: u8,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Event {
+    /// When the instrument is told, earlier than it sounds by the instrument's
+    /// latency.
+    frame: i64,
+    what: What,
+}
+
+/// From a strike out of silence to silence.
+#[derive(Debug, Clone, PartialEq)]
+struct Phrase {
+    start: i64,
+    /// Where the last note has died away.
+    end: i64,
+    /// Its events, from this one to that of the next phrase.
+    first: usize,
+    /// How the pedal and the rotary speaker stand at its start.
+    pedal: bool,
+    fast: Option<bool>,
+}
+
+/// Everything a source's instrument plays.
+#[derive(Debug, PartialEq)]
+pub(crate) struct NoteTrack {
+    sound: Sound,
+    level_centi_db: i32,
+    rate: SampleRate,
+    events: Vec<Event>,
+    phrases: Vec<Phrase>,
+    /// Where the first note sounds.
+    pub start: i64,
+}
+
+/// What a song asks of an instrument that it does not have.
+#[derive(Debug, Default, PartialEq)]
+struct Unplayed {
+    notes: usize,
+    controllers: BTreeSet<u8>,
+}
+
+/// How long the instrument takes to die away once all is let go.
+fn tail_secs(sound: &Sound) -> f64 {
+    match sound {
+        // Its preamp takes out the offset that drive makes by 27 dB in a tenth
+        // of a second.
+        Sound::Organ { settings, .. } if settings.drive > 0.0 => 0.5,
+        Sound::Organ { .. } => 0.1,
+        // The lowest key takes a third of a second for each 60 dB.
+        Sound::ElectricPiano(_) => 0.8,
+        Sound::Synth(s) => s.envelope.release * 5.0 / 3.0 + 0.01,
+    }
+}
+
+/// What is asked in one frame, in this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Asked {
+    LetGo(u8),
+    ClipEnd,
+    Control { controller: u8, value: u8 },
+    Strike { key: u8, velocity: u8 },
+}
+
+impl Asked {
+    fn rank(self) -> u8 {
+        match self {
+            Self::LetGo(_) => 0,
+            Self::ClipEnd => 1,
+            Self::Control { .. } => 2,
+            Self::Strike { .. } => 3,
+        }
+    }
+}
+
+impl NoteTrack {
+    /// `clips` with the ticks they start at. `None` if there is nothing to hear.
+    fn new(
+        sound: Sound,
+        level_centi_db: i32,
+        clips: &[(&NoteClip, i64)],
+        map: &TempoMap,
+    ) -> (Option<Self>, Unplayed) {
+        let rate = map.sample_rate();
+        let mut unplayed = Unplayed::default();
+        // The clip's number tells whose pedal it is, and keeps the controls of
+        // one clip in their order.
+        let mut asked: Vec<(i64, usize, Asked)> = Vec::new();
+        let [low, high] = sound.keys();
+        let organ = matches!(sound, Sound::Organ { .. });
+        let turns = matches!(
+            sound,
+            Sound::Organ {
+                rotary: Some(_),
+                ..
+            }
+        );
+        for (number, (clip, at)) in clips.iter().enumerate() {
+            let frame = |tick: i64| map.sample_of(at + tick);
+            for note in clip.notes.iter().filter(|n| n.tick < clip.length_ticks) {
+                let key = note.key;
+                if !(low..=high).contains(&key) {
+                    unplayed.notes += 1;
+                    continue;
+                }
+                let velocity = note.velocity;
+                let start = frame(note.tick);
+                let end = note.tick.saturating_add(note.length_ticks);
+                // However short, it is struck before it is let go.
+                let end = frame(end.min(clip.length_ticks)).max(start + 1);
+                asked.push((start, number, Asked::Strike { key, velocity }));
+                asked.push((end, number, Asked::LetGo(key)));
+            }
+            for control in clip.controls.iter().filter(|c| c.tick < clip.length_ticks) {
+                let (controller, value) = (control.controller, control.value);
+                let known = match controller {
+                    SUSTAIN_PEDAL => !organ || turns,
+                    MODULATION_WHEEL => turns,
+                    _ => false,
+                };
+                if known {
+                    let what = Asked::Control { controller, value };
+                    asked.push((frame(control.tick), number, what));
+                } else {
+                    unplayed.controllers.insert(controller);
+                }
+            }
+            asked.push((frame(clip.length_ticks), number, Asked::ClipEnd));
+        }
+        // Stable, and strikes from the lowest key up, softest first.
+        asked.sort_by_key(|&(frame, _, asked)| {
+            let strike = matches!(asked, Asked::Strike { .. }).then_some(asked);
+            (frame, asked.rank(), strike)
+        });
+
+        let latency = match &sound {
+            Sound::Organ { settings, .. } => Organ::new(rate, *settings).latency_frames(),
+            Sound::ElectricPiano(s) => ElectricPiano::new(rate, *s).latency_frames(),
+            Sound::Synth(_) => 0,
+        } as i64;
+        let mut track = Self {
+            sound,
+            level_centi_db,
+            rate,
+            events: Vec::new(),
+            phrases: Vec::new(),
+            start: 0,
+        };
+        track.play(&asked, clips.len(), latency, organ);
+        let track = (!track.phrases.is_empty()).then_some(track);
+        (track, unplayed)
+    }
+
+    /// Turns what is asked for into phrases.
+    fn play(&mut self, asked: &[(i64, usize, Asked)], clips: usize, latency: i64, organ: bool) {
+        let tail = (tail_secs(&self.sound) * self.rate.as_f64()).ceil() as i64 + latency;
+        // How many notes hold each key, and which clips hold the pedal.
+        let mut holders = [0_u32; 128];
+        let mut keys = 0;
+        let mut pedals = vec![false; clips];
+        let mut pedals_down = 0;
+        let mut fast = None;
+        // Held by a key or the pedal, or else silent from `quiet_at` on.
+        let mut ringing = false;
+        let mut quiet_at = i64::MIN;
+        for (i, &(frame, clip, asked_for)) in asked.iter().enumerate() {
+            let frame = frame - latency;
+            let inside = ringing || frame < quiet_at;
+            let what = match asked_for {
+                Asked::LetGo(key) => {
+                    let holders = &mut holders[usize::from(key)];
+                    *holders -= 1;
+                    if *holders > 0 {
+                        continue;
+                    }
+                    keys -= 1;
+                    What::LetGo(key)
+                }
+                Asked::Control { value, .. } if organ => {
+                    if fast == Some(value >= 64) {
+                        continue;
+                    }
+                    fast = Some(value >= 64);
+                    What::Fast(value >= 64)
+                }
+                Asked::ClipEnd | Asked::Control { .. } => {
+                    let down = matches!(asked_for, Asked::Control { value: 64.., .. });
+                    let before = pedals_down > 0;
+                    if std::mem::replace(&mut pedals[clip], down) != down {
+                        pedals_down = if down {
+                            pedals_down + 1
+                        } else {
+                            pedals_down - 1
+                        };
+                    }
+                    if before == (pedals_down > 0) {
+                        continue;
+                    }
+                    What::Pedal(down)
+                }
+                Asked::Strike { key, velocity } => {
+                    let holders = &mut holders[usize::from(key)];
+                    *holders += 1;
+                    keys += i32::from(*holders == 1);
+                    // Of several at once, the hardest.
+                    let same = |&&(at, _, next): &&(i64, usize, Asked)| {
+                        at == frame + latency
+                            && matches!(next, Asked::Strike { key: next, .. } if next == key)
+                    };
+                    if asked.get(i + 1).as_ref().is_some_and(same) {
+                        continue;
+                    }
+                    if !inside {
+                        self.phrases.push(Phrase {
+                            start: frame,
+                            end: frame,
+                            first: self.events.len(),
+                            pedal: pedals_down > 0,
+                            fast,
+                        });
+                        if self.phrases.len() == 1 {
+                            self.start = frame + latency;
+                        }
+                    }
+                    ringing = true;
+                    What::Strike { key, velocity }
+                }
+            };
+            if !inside && !matches!(what, What::Strike { .. }) {
+                continue;
+            }
+            self.events.push(Event { frame, what });
+            // The pedal also catches what is still dying away.
+            ringing |= what == What::Pedal(true);
+            if ringing && keys == 0 && pedals_down == 0 {
+                ringing = false;
+                quiet_at = frame + tail;
+                if let Some(phrase) = self.phrases.last_mut() {
+                    phrase.end = quiet_at;
+                }
+            }
+        }
+    }
+
+    /// Where the last phrase has died away.
+    pub fn end(&self) -> i64 {
+        self.phrases.last().map_or(self.start, |p| p.end)
+    }
+
+    /// The number of the event after `phrase`'s last.
+    fn last_event(&self, phrase: usize) -> usize {
+        let next = self.phrases.get(phrase + 1);
+        next.map_or(self.events.len(), |p| p.first)
+    }
+}
+
+/// The instrument of a part or lane with these note clips, and what it leaves
+/// out, in plain words.
+pub(crate) fn track(
+    part: &Part,
+    lane: Option<usize>,
+    clips: &[(&NoteClip, i64)],
+    map: &TempoMap,
+    said: &mut Vec<String>,
+) -> Option<NoteTrack> {
+    let lane = lane.map(|i| &part.lanes[i]);
+    let place = lane.map_or(&part.name, |l| &l.name);
+    let instrument = lane.map_or(&part.instrument, |l| &l.instrument);
+    let Some(instrument) = instrument else {
+        said.push(format!(
+            "{place:?} has notes and no instrument to play them"
+        ));
+        return None;
+    };
+    let kind = instrument.known_kind().ok()?.name();
+    let (track, unplayed) =
+        NoteTrack::new(instrument.sound()?, instrument.level_centi_db(), clips, map);
+    if unplayed.notes > 0 {
+        let [low, high] = instrument.sound()?.keys();
+        said.push(format!(
+            "{place:?}: the {kind} has the keys {low} to {high}; {} of its notes are outside them \
+             and not played",
+            unplayed.notes
+        ));
+    }
+    if !unplayed.controllers.is_empty() {
+        let numbers: Vec<_> = unplayed.controllers.iter().map(u8::to_string).collect();
+        said.push(format!(
+            "{place:?}: the {kind} does not follow controller {}",
+            numbers.join(", ")
+        ));
+    }
+    track
+}
+
+/// Instruments and settings of the song that this version does not have.
+pub(crate) fn notes(song: &Song) -> Vec<String> {
+    let mut notes = Vec::new();
+    for part in &song.parts {
+        let lanes = part.lanes.iter().map(|l| (&l.name, &l.instrument));
+        for (place, instrument) in std::iter::once((&part.name, &part.instrument)).chain(lanes) {
+            let Some(instrument) = instrument else {
+                continue;
+            };
+            let unknown = instrument.unknown_settings();
+            match instrument.known_kind() {
+                Err(kind) => notes.push(format!(
+                    "{place:?} has an instrument this version does not have, {kind:?}; its notes \
+                     are not played"
+                )),
+                Ok(kind) if !unknown.is_empty() => notes.push(format!(
+                    "{place:?}: this version does not have these settings of the {}: {}",
+                    kind.name(),
+                    unknown.join(", ")
+                )),
+                Ok(_) => {}
+            }
+        }
+    }
+    notes
+}
+
+enum Machine {
+    Organ {
+        organ: Box<Organ>,
+        manual: Manual,
+        /// The speaker, and its speed until it is told another.
+        rotary: Option<(Box<RotarySpeaker>, RotarySpeed)>,
+    },
+    ElectricPiano(Box<ElectricPiano>),
+    Synth(Box<Synth>),
+}
+
+fn speed(fast: bool) -> RotarySpeed {
+    if fast {
+        RotarySpeed::Fast
+    } else {
+        RotarySpeed::Slow
+    }
+}
+
+impl Machine {
+    fn new(sound: &Sound, rate: SampleRate) -> Self {
+        match sound {
+            Sound::Organ {
+                manual,
+                settings,
+                rotary,
+            } => Self::Organ {
+                organ: Box::new(Organ::new(rate, *settings)),
+                manual: *manual,
+                rotary: rotary.map(|speed| (Box::new(RotarySpeaker::new(rate)), speed)),
+            },
+            Sound::ElectricPiano(s) => Self::ElectricPiano(Box::new(ElectricPiano::new(rate, *s))),
+            Sound::Synth(s) => Self::Synth(Box::new(Synth::new(rate, *s))),
+        }
+    }
+
+    /// Silent and as new, with the pedal and the speaker as they should be.
+    fn reset(&mut self, pedal: bool, fast: Option<bool>) {
+        match self {
+            Self::Organ { organ, rotary, .. } => {
+                organ.reset();
+                if let Some((speaker, start)) = rotary {
+                    speaker.set_speed(fast.map_or(*start, speed));
+                    speaker.reset();
+                }
+            }
+            Self::ElectricPiano(piano) => piano.reset(),
+            Self::Synth(synth) => synth.reset(),
+        }
+        if pedal {
+            self.tell(What::Pedal(true));
+        }
+    }
+
+    fn tell(&mut self, what: What) {
+        let key_event = match what {
+            What::LetGo(key) => KeyEvent::NoteOff { key },
+            What::Strike { key, velocity } => KeyEvent::NoteOn { key, velocity },
+            What::Pedal(down) => KeyEvent::Sustain(down),
+            What::Fast(fast) => {
+                if let Self::Organ {
+                    rotary: Some((speaker, _)),
+                    ..
+                } = self
+                {
+                    speaker.set_speed(speed(fast));
+                }
+                return;
+            }
+        };
+        match self {
+            Self::Organ { organ, manual, .. } => {
+                let manual = *manual;
+                match what {
+                    What::LetGo(key) => organ.event(OrganEvent::NoteOff { manual, key }),
+                    What::Strike { key, .. } => organ.event(OrganEvent::NoteOn { manual, key }),
+                    _ => {}
+                }
+            }
+            Self::ElectricPiano(piano) => piano.event(key_event),
+            Self::Synth(synth) => synth.event(key_event),
+        }
+    }
+
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        match self {
+            Self::Organ { organ, rotary, .. } => {
+                organ.process(left, right, &[]);
+                if let Some((speaker, _)) = rotary {
+                    speaker.process(left, right);
+                }
+            }
+            Self::ElectricPiano(piano) => piano.process(left, right, &[]),
+            Self::Synth(synth) => synth.process(left, right, &[]),
+        }
+    }
+}
+
+/// An instrument playing a [`NoteTrack`], always the same one.
+pub(crate) struct NotePlayer {
+    machine: Machine,
+    gain: f64,
+    /// The next frame to play. `None` after a jump.
+    at: Option<i64>,
+    /// The phrase `at` is in or before, and whether it has begun.
+    phrase: usize,
+    begun: bool,
+    /// The next event.
+    event: usize,
+    out: [Vec<f32>; 2],
+}
+
+impl NotePlayer {
+    pub fn new(track: &NoteTrack) -> Self {
+        Self {
+            machine: Machine::new(&track.sound, track.rate),
+            gain: f64::from(gain_from_centi_db(track.level_centi_db)),
+            at: None,
+            phrase: 0,
+            begun: false,
+            event: 0,
+            out: [Vec::new(), Vec::new()],
+        }
+    }
+
+    /// The next frame may be any.
+    pub fn jump(&mut self) {
+        self.at = None;
+    }
+
+    /// Plays unheard towards `frame`, at most `most` frames, and says whether it
+    /// is there. After a jump it starts with the phrase that sounds at `frame`,
+    /// or if that began more than `reach` before it, there, with the keys that
+    /// are held struck again.
+    pub fn catch_up(&mut self, track: &NoteTrack, frame: i64, most: usize, reach: i64) -> bool {
+        let at = match self.at {
+            Some(at) => at,
+            None => self.start(track, frame, reach),
+        };
+        let to = frame.min(at + most as i64);
+        self.play(track, at, to, None);
+        to == frame
+    }
+
+    /// Adds the next frames into `sum`.
+    pub fn add(&mut self, track: &NoteTrack, sum: &mut [[f64; 2]]) {
+        if let Some(at) = self.at {
+            self.play(track, at, at + sum.len() as i64, Some(sum));
+        }
+    }
+
+    /// Finds where to start for `frame`.
+    fn start(&mut self, track: &NoteTrack, frame: i64, reach: i64) -> i64 {
+        self.phrase = track.phrases.partition_point(|p| p.end <= frame);
+        self.begun = false;
+        let Some(phrase) = track.phrases.get(self.phrase) else {
+            return frame;
+        };
+        if phrase.start >= frame.saturating_sub(reach) {
+            return phrase.start.min(frame);
+        }
+        let from = frame - reach;
+        // Keys in the order they were struck, and whether they are still held.
+        let mut down: Vec<(u8, u8, bool)> = Vec::new();
+        let (mut pedal, mut fast) = (phrase.pedal, phrase.fast);
+        self.event = phrase.first;
+        while let Some(event) = track.events.get(self.event).filter(|e| e.frame < from) {
+            match event.what {
+                What::Strike { key, velocity } => {
+                    down.retain(|d| d.0 != key);
+                    down.push((key, velocity, true));
+                }
+                What::LetGo(key) => {
+                    for d in down.iter_mut().filter(|d| d.0 == key) {
+                        d.2 = false;
+                    }
+                }
+                What::Pedal(is_down) => pedal = is_down,
+                What::Fast(is_fast) => fast = Some(is_fast),
+            }
+            down.retain(|d| d.2 || pedal);
+            self.event += 1;
+        }
+        self.begun = true;
+        self.machine.reset(pedal, fast);
+        for &(key, velocity, held) in &down {
+            self.machine.tell(What::Strike { key, velocity });
+            if !held {
+                self.machine.tell(What::LetGo(key));
+            }
+        }
+        from
+    }
+
+    fn play(&mut self, track: &NoteTrack, mut at: i64, to: i64, mut into: Option<&mut [[f64; 2]]>) {
+        let from = at;
+        while let Some(phrase) = track.phrases.get(self.phrase).filter(|_| at < to) {
+            if !self.begun {
+                if phrase.start >= to {
+                    break;
+                }
+                at = phrase.start;
+                self.machine.reset(phrase.pedal, phrase.fast);
+                self.begun = true;
+                self.event = phrase.first;
+            }
+            let last = track.last_event(self.phrase);
+            let events = &track.events[..last];
+            while let Some(event) = events.get(self.event).filter(|e| e.frame <= at) {
+                self.machine.tell(event.what);
+                self.event += 1;
+            }
+            let next = events.get(self.event).map_or(phrase.end, |e| e.frame);
+            let until = next.min(phrase.end).min(to);
+            let frames = (until - at) as usize;
+            let [left, right] = &mut self.out;
+            left.resize(frames, 0.0);
+            right.resize(frames, 0.0);
+            self.machine.process(left, right);
+            if let Some(sum) = &mut into {
+                let sum = &mut sum[(at - from) as usize..];
+                for (sum, (&l, &r)) in sum.iter_mut().zip(left.iter().zip(&*right)) {
+                    sum[0] += f64::from(l) * self.gain;
+                    sum[1] += f64::from(r) * self.gain;
+                }
+            }
+            at = until;
+            if at == phrase.end {
+                self.phrase += 1;
+                self.begun = false;
+            }
+        }
+        self.at = Some(to);
+    }
+}
