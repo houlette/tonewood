@@ -60,6 +60,7 @@ fn change(rig: &mut Rig, random: &mut Random, lanes: &[Id], takes: &[Id], sectio
             let part = 1 + random.range(0, 1) as usize;
             for lane in &mut rig.song.parts[part].lanes {
                 lane.blend = random.range(0, 1000) as i32;
+                lane.pan = (random.range(0, 2) > 0).then(|| random.range(-1000, 1000) as i32);
             }
         }
         // Every clip in or after the section moves.

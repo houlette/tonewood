@@ -1,4 +1,4 @@
-//! `daw-cli project new|info|check|click|render|effects|instrument|notes`.
+//! `daw-cli project new|info|check|click|render|effects|lanes|instrument|notes`.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -10,6 +10,7 @@ use tonewood_project::{inspect, Inspection, Project, Timeline};
 use crate::effects_cmd::{print_effects, run_effects_cmd};
 use crate::export_cmd::{ExportOptions, FileKind};
 use crate::headphones::Headphones;
+use crate::lanes_cmd::{print_lanes, run_lanes_cmd};
 use crate::notes_cmd::{print_instruments, print_notes, run_instrument_cmd, run_notes_cmd};
 use crate::project_render::{output_folder, render_song, RenderOptions};
 
@@ -130,6 +131,7 @@ fn print_info(found: &Inspection) {
             );
         }
     }
+    print_lanes(song);
     print_instruments(song);
     print_notes(song);
     print_effects(song);
@@ -191,6 +193,9 @@ pub fn run_project_cmd(args: Vec<String>) -> Result<(), String> {
     if action == "effects" {
         return run_effects_cmd(args);
     }
+    if action == "lanes" {
+        return run_lanes_cmd(args);
+    }
     if action == "instrument" {
         return run_instrument_cmd(args);
     }
@@ -206,6 +211,7 @@ pub fn run_project_cmd(args: Vec<String>) -> Result<(), String> {
     let mut cues = false;
     let mut stems = false;
     let mut stem_kind = None;
+    let mut recording = None;
     while let Some(arg) = args.next() {
         if action == "render" && export.flag(&arg, &mut args)? {
             continue;
@@ -228,6 +234,11 @@ pub fn run_project_cmd(args: Vec<String>) -> Result<(), String> {
                 let name = args.next().ok_or("missing value for --format")?;
                 stem_kind = Some(FileKind::from_name(&name)?);
             }
+            "--recording" if action == "render" => {
+                let id = args.next().ok_or("missing value for --recording")?;
+                let bad = |_| "--recording takes the id of a lane";
+                recording = Some(id.parse().map_err(bad)?);
+            }
             "--allow-missing" if action == "render" => allow_missing = true,
             flag if flag.starts_with('-') => return Err(format!("unknown flag '{flag}'")),
             _ if path.is_none() => path = Some(PathBuf::from(arg)),
@@ -236,7 +247,7 @@ pub fn run_project_cmd(args: Vec<String>) -> Result<(), String> {
     }
     if !["new", "info", "check", "click", "render"].contains(&action.as_str()) {
         return Err(
-            "project needs new, info, check, click, render, effects, instrument or notes"
+            "project needs new, info, check, click, render, effects, lanes, instrument or notes"
                 .to_string(),
         );
     }
@@ -266,6 +277,7 @@ pub fn run_project_cmd(args: Vec<String>) -> Result<(), String> {
                 allow_missing,
                 stems,
                 stem_kind,
+                recording,
             },
         )?,
         "info" => print_info(&inspect(&path).map_err(failed)?),

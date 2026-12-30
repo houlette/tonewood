@@ -222,3 +222,42 @@ fn effects_never_allocate() {
         assert!(heard > 0.1, "nothing was played");
     }
 }
+
+/// Lanes that move and step back, with and without effects.
+#[test]
+fn a_vocal_stack_never_allocates() {
+    for worker_threads in [0, 2] {
+        let mut rig = Rig::new("alloc_stack");
+        let take = rig.take(&[vec![0.25; 60_000]]);
+        let lanes = [0, 1, 2].map(|_| rig.lane(0, 500));
+        for (i, lane) in lanes.into_iter().enumerate() {
+            rig.song.parts[0].lanes[i].voice = Some(["double", "high", "low"][i].into());
+            rig.clip(0, Some(lane), take, 0);
+        }
+        rig.effect(lanes[1], EffectKind::Compressor, &[]);
+        let (mut player, mut audio) = rig.open(PlayerConfig {
+            worker_threads,
+            ..config()
+        });
+        let mut left = vec![0.0_f32; 1500];
+        let mut right = vec![0.0_f32; 1500];
+        for turn in 0..40 {
+            if turn % 3 == 1 {
+                let recording = (turn % 2 == 0).then_some(lanes[turn % 3]);
+                player.set_recording(&rig.song, recording);
+            }
+            if turn % 5 == 2 {
+                rig.song.parts[0].lanes[0].pan = (turn % 2 == 0).then_some(turn as i32 * 20);
+                player.update(&rig.song).unwrap();
+            }
+            player.maintain();
+            player.fill();
+            assert_zero_allocations("vocal stack", || {
+                audio.play();
+                let frames = [1, 64, 700, 1500][turn % 4];
+                audio.process(&mut [&mut left[..], &mut right[..]], frames);
+            });
+        }
+        assert!(left[0].abs() > 0.05, "nothing was played");
+    }
+}

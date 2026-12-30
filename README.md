@@ -70,7 +70,7 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # .songproj round trip, undo across restarts, torn journal, newer format,
 # tempo map round trip, curves, odd bars, block size, cues off the mains,
 # song playback null, clip placement, crossfade power, locate,
-# click-free play/stop/locate, a song and a take through the app bridge, 1000 clips, studio room, making room,
+# click-free play/stop/locate, voices of a vocal stack in place and stepping back, a song and a take through the app bridge, 1000 clips, studio room, making room,
 # EQ curves, null, dynamics and automation, spectrum levels and masking,
 # compressor curves, null, release and automation, saturation harmonics, null,
 # wrong notes and automation, cabinet null, timing, sample rates, files and
@@ -240,6 +240,22 @@ The app plays songs through it, from frame 0 on, but has no controls for the mix
 ```bash
 cargo run -p daw-cli -- project render "River.songproj" --out test-renders/river.wav --bit-depth 24
 ```
+
+### Vocal stack (P2.2, headless)
+
+A lane can say which voice it is: lead, double, or high, mid or low harmony. That is enough to place it. Two doubles go 80% left and right, harmonies 50%, and the lead and any odd one out stay in the middle. A pan set by hand wins over that. Songs without voices or lane pans sound bit for bit as before.
+
+While a double or a harmony is recorded, the others can step back by 9 dB, so that whoever sings hears the lead and their own voice (`Player::set_recording`). It is not saved in the song or part of an export.
+
+```bash
+cargo run -p daw-cli -- project lanes "River.songproj" add --part Vocals --name "Top line" --voice high
+cargo run -p daw-cli -- project lanes "River.songproj" set --id 41 --pan -300     # or auto
+cargo run -p daw-cli -- project lanes "River.songproj"                             # who is where, with ids
+# What the singer hears while recording lane 41
+cargo run -p daw-cli -- project render "River.songproj" --out test-renders/cue.wav --recording 41
+```
+
+The rules are in [`docs/SONGPROJ_FORMAT.md`](docs/SONGPROJ_FORMAT.md#how-a-song-plays). The widths and the 9 dB were chosen by judgment, and **nobody has listened to them**. **The app does not use any of it yet:** it records onto parts, not lanes, so nothing steps back while recording. Lane pans cannot change over a song.
 
 ### Effects in songs (P4.3, headless)
 

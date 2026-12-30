@@ -22,6 +22,10 @@
 //! lanes and its carves. Sound is read ahead by as much as they are late, so
 //! nothing else has to wait for them.
 //!
+//! While a voice of a vocal stack is recorded, the others of the stack step back
+//! ([`Player::set_recording`]). That is for whoever is singing: the song does not
+//! store it, and a render has it only if asked.
+//!
 //! Settings that change over the song (snapshots, curves, section adjustments,
 //! the fade-out) are worked out in frames off the audio thread and swapped in
 //! with the plan. The audio thread only looks up where a frame lies in them.
@@ -53,6 +57,7 @@ pub use audio::PlayerAudio;
 pub use automation::{SongFade, SECTION_RAMP_MS};
 pub use mix::{
     blend_gain, distance_gains, fade_gain, gain_from_centi_db, level_gain, pan_gains, FADE_MS,
+    STEP_BACK_CENTI_DB,
 };
 pub use player::{Player, PlayerConfig};
 pub use schedule::{PlaybackError, Problem, ProblemKind};

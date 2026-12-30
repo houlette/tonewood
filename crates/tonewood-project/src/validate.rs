@@ -169,6 +169,10 @@ pub(crate) fn validate(song: &Song) -> Check {
             lanes.insert(lane.id, p.id);
             name("a lane", &lane.name)?;
             range("blend", lane.blend.into(), 0, 1000)?;
+            range("pan", lane.pan.unwrap_or(0).into(), -1000, 1000)?;
+            if let Some(voice) = &lane.voice {
+                name("a voice", voice)?;
+            }
         }
     }
 

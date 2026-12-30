@@ -22,6 +22,8 @@ use crate::effects::EffectKind;
 use crate::effects::Settings;
 #[cfg(doc)]
 use crate::instruments::InstrumentKind;
+#[cfg(doc)]
+use crate::voices::Voice;
 
 /// Ticks per quarter note.
 pub const PPQ: i64 = tonewood_dsp::TICKS_PER_QUARTER;
@@ -229,6 +231,14 @@ pub struct Lane {
     /// `blend / 500`: 500 is unity, 0 silent and 1000 is +6 dB. A two-source
     /// slider such as DI/amp sets `a` and `1000 - a`.
     pub blend: i32,
+    /// What it is in a stack of voices, by [`Voice::name`]. A newer Tonewood
+    /// may have voices this one does not know; see [`Self::known_voice`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<String>,
+    /// Where it is within its part, in the units of the part's. Absent, its
+    /// voice decides; see [`Part::lane_pans`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pan: Option<i32>,
     /// What plays its notes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instrument: Option<Instrument>,

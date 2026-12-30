@@ -30,6 +30,7 @@ mod settings;
 mod store;
 pub mod timeline;
 mod validate;
+pub mod voices;
 
 pub use disk::{Hook, Step};
 pub use effects::EffectKind;
@@ -42,3 +43,4 @@ pub use project::{inspect, Applied, Heard, Inspection, Options, Project};
 pub use saver::SaveStatus;
 pub use store::OpenReport;
 pub use timeline::Timeline;
+pub use voices::Voice;

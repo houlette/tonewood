@@ -26,6 +26,8 @@ pub struct RenderOptions {
     pub stems: bool,
     /// The kind of the stem files.
     pub stem_kind: Option<FileKind>,
+    /// The mix as heard while this lane is recorded, instead of the song's.
+    pub recording: Option<Id>,
 }
 
 /// Whether `folder`, or the closest of its parents that exists, is in `bundle`.
@@ -93,9 +95,10 @@ fn render_one(
     stem: Option<Id>,
     out: PathBuf,
     kind: FileKind,
+    options: &RenderOptions,
     export: &ExportOptions,
-    allow_missing: bool,
 ) -> Result<Rendered, String> {
+    let allow_missing = options.allow_missing;
     let folder = output_folder(song, &out)?;
     let name = out.file_name().ok_or("--out needs a file name")?;
     let temporary = aside(&folder, name);
@@ -103,6 +106,7 @@ fn render_one(
         // Applied by the chain, after the limiter.
         song_fade: false,
         stem,
+        recording: options.recording,
         ..PlayerConfig::default()
     };
     let (mut player, mut audio) =
@@ -280,15 +284,7 @@ fn render_stems(
             seed: options.export.seed.wrapping_add(*number as u64),
             ..options.export
         };
-        let one = render_one(
-            song,
-            document,
-            Some(*id),
-            out,
-            kind,
-            &export,
-            options.allow_missing,
-        );
+        let one = render_one(song, document, Some(*id), out, kind, options, &export);
         match one {
             Ok(one) => renders.push(one),
             Err(e) => {
@@ -325,6 +321,18 @@ fn render_stems(
 pub fn render_song(song: &Path, out: &Path, options: RenderOptions) -> Result<(), String> {
     let found = inspect(song).map_err(|e| format!("{}: {e}", song.display()))?;
     let document = &found.document.song;
+    let lanes = || document.parts.iter().flat_map(|p| &p.lanes);
+    let recorded = match options.recording {
+        Some(_) if options.stems => {
+            return Err("--recording is for the whole mix, not --stems".to_string())
+        }
+        Some(id) => Some(
+            lanes()
+                .find(|l| l.id == id)
+                .ok_or(format!("no lane {id}"))?,
+        ),
+        None => None,
+    };
     if options.stems {
         return render_stems(song, document, out, &options);
     }
@@ -338,8 +346,15 @@ pub fn render_song(song: &Path, out: &Path, options: RenderOptions) -> Result<()
         None,
         out.to_path_buf(),
         kind,
+        &options,
         &options.export,
-        options.allow_missing,
     )?;
-    deliver(&[one])
+    deliver(&[one])?;
+    if let Some(lane) = recorded {
+        println!(
+            "  note: this is what is heard while {} is recorded, not the song's own mix",
+            lane.name
+        );
+    }
+    Ok(())
 }

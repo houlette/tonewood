@@ -291,6 +291,9 @@ impl PlayerAudio {
             if let Some(blend) = &source.blend {
                 unsafe { blend.snap(curve) };
             }
+            for side in source.sides.iter().flatten() {
+                unsafe { side.snap(0) };
+            }
         }
         for strip in &plan.strips {
             let curves = Moving::revision(strip.curves.as_ref());
@@ -396,8 +399,7 @@ impl PlayerAudio {
             if let Some(ramp) = ramp {
                 let (left, right) = ramp.split_at_mut(max);
                 // SAFETY: this is the audio thread.
-                unsafe { source.fill_blend(out, &mut left[..n]) };
-                right[..n].copy_from_slice(&left[..n]);
+                unsafe { source.fill_blend(out, &mut left[..n], &mut right[..n]) };
             } else if source.blend.is_some() {
                 // SAFETY: this is the audio thread.
                 unsafe { source.apply_blend(out, left, right) };
@@ -485,12 +487,14 @@ impl PlanSource {
         unsafe { self.ring.read(generation, start, left, right) }
     }
 
-    /// The blend's gain for each of the frames from `from` on.
+    /// The gains of left and right, from blend, pan and stepping back, for
+    /// each of the frames from `from` on.
     #[inline]
     #[nonblocking]
-    unsafe fn fill_blend(&self, from: i64, gains: &mut [f32]) {
+    unsafe fn fill_blend(&self, from: i64, gains: &mut [f32], right: &mut [f32]) {
         let Some(blend) = &self.blend else {
             gains.fill(1.0);
+            right.fill(1.0);
             return;
         };
         // SAFETY, both: as the caller promises.
@@ -501,6 +505,22 @@ impl PlanSource {
             }
             None => unsafe { blend.ramp(gains) },
         }
+        right.copy_from_slice(gains);
+        let Some(sides) = &self.sides else { return };
+        for (side, gains) in sides.iter().zip([gains, right]) {
+            // SAFETY, both: as the caller promises.
+            if unsafe { side.is_unity() } {
+                continue;
+            }
+            let mut ramp = [0.0_f32; 64];
+            for gains in gains.chunks_mut(64) {
+                let ramp = &mut ramp[..gains.len()];
+                unsafe { side.ramp(ramp) };
+                for (gain, x) in gains.iter_mut().zip(ramp) {
+                    *gain *= *x;
+                }
+            }
+        }
     }
 
     #[nonblocking]
@@ -509,15 +529,16 @@ impl PlanSource {
             return;
         }
         // A short stack block at a time: no buffer per lane.
-        let mut gains = [0.0_f32; 64];
+        let (mut gains, mut others) = ([0.0_f32; 64], [0.0_f32; 64]);
         let chunks = left.chunks_mut(64).zip(right.chunks_mut(64));
         for ((l, r), at) in chunks.zip((from..).step_by(64)) {
-            let gains = &mut gains[..l.len()];
+            let (gains, others) = (&mut gains[..l.len()], &mut others[..r.len()]);
             // SAFETY: as the caller promises.
-            unsafe { self.fill_blend(at, gains) };
-            for ((l, r), &g) in l.iter_mut().zip(r.iter_mut()).zip(gains.iter()) {
-                *l *= g;
-                *r *= g;
+            unsafe { self.fill_blend(at, gains, others) };
+            for (side, gains) in [(l, gains), (r, others)] {
+                for (x, gain) in side.iter_mut().zip(gains) {
+                    *x *= *gain;
+                }
             }
         }
     }

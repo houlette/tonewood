@@ -7,7 +7,8 @@ use common::*;
 use tonewood_dsp::{ClearBand, StudioRoom};
 use tonewood_project::model::{ControlChange, CurvePoint, Note, SignatureChange, TempoPoint};
 use tonewood_project::{
-    EffectKind, Id, InstrumentKind, Op, Options, Position, Project, ProjectError, Song, Target, PPQ,
+    EffectKind, Id, InstrumentKind, Op, Options, Position, Project, ProjectError, Song, Target,
+    Voice, PPQ,
 };
 
 fn random_op(rng: &mut Rng, song: &Song) -> Option<Op> {
@@ -39,7 +40,7 @@ fn random_op(rng: &mut Rng, song: &Song) -> Option<Op> {
         Some(s) if rng.below(4) > 0 => Position::in_section(s, tick),
         _ => Position::in_song(tick),
     };
-    Some(match rng.below(57) {
+    Some(match rng.below(59) {
         36 => Op::SetSectionTempo {
             section: any_section?,
             points: (0..rng.below(3))
@@ -119,6 +120,14 @@ fn random_op(rng: &mut Rng, song: &Song) -> Option<Op> {
             blend: n,
         },
         17 => Op::RemoveLane { lane: lane? },
+        57 => Op::SetLaneVoice {
+            lane: lane?,
+            voice: rng.pick(&Voice::ALL).filter(|_| n % 4 > 0),
+        },
+        58 => Op::SetLanePan {
+            lane: lane?,
+            pan: (n % 4 > 0).then_some(n - 500),
+        },
         18 | 19 => Op::AddClip {
             part,
             lane: None,
