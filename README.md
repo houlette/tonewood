@@ -82,6 +82,7 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # tuner notes, strobe and silence,
 # mix changes over a song and its fade-out,
 # organ pitch, silence, block size and cost,
+# gain levels, null and automation,
 # loudness and true-peak limiter)
 cargo run -p daw-cli -- verify
 
@@ -434,6 +435,20 @@ cargo run -p daw-cli -- tune --input open-strings.wav --a4 440
 ```
 
 It has only heard synthetic tones, never a real instrument. It knows equal temperament and no particular tunings: for Open G, look for D G D G B D. **Nothing shows it or feeds it live audio yet**; an analysis is too much work for one small block on the audio thread, so that needs a tap like the spectrum's.
+
+### Gain, trim and polarity (P4.3, headless)
+
+`Gain` in `tonewood-dsp` turns a part up or down, from -60 to +24 dB, evens out its two sides with a trim of up to 12 dB each, and flips the polarity of either side. Flipping helps when two microphones on one instrument, such as the top and bottom of a snare, partly cancel each other.
+
+It adds no latency. At 0 dB, or switched off, the audio stays bit for bit as it was, and a side that is only flipped is its exact negative. Settings can change at any time without clicks and with the same result at any block size; a side that is flipped while it plays dips through silence for a few milliseconds.
+
+```bash
+# The bottom microphone of a snare, flipped and 3 dB down
+cargo run -p daw-cli -- gain --input snare-bottom.wav \
+  --output test-renders/snare-bottom-flipped.wav --gain -3 --invert both
+```
+
+It flips polarity only: it does not shift a microphone in time or turn its phase by part of a cycle. There is no limiter in it. **No song uses it yet**, as with the EQ and the compressor.
 
 ### Loudness, true peak and the limiter (P6.2, headless)
 

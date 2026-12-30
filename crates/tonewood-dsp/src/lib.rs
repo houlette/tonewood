@@ -19,6 +19,7 @@ pub mod delay;
 pub mod drum_gate;
 pub mod electric_piano;
 pub mod eq;
+pub mod gain;
 mod glide;
 pub mod imager;
 mod impulse;
@@ -91,6 +92,7 @@ pub use electric_piano::{ElectricPiano, PianoKind, PianoSettings, REED_KEYS, TIN
 pub use eq::{
     Band, BandKind, Dynamics, Note, ParametricEq, Placement, EQ_GAIN_DB, EQ_HZ, EQ_Q, MAX_EQ_BANDS,
 };
+pub use gain::{Gain, GainSettings, GAIN_DB, GAIN_TRIM_DB};
 pub use imager::{StereoImager, IMAGER_WIDTH};
 pub use keys::{KeyEvent, TimedKeyEvent};
 pub use limiter::{TruePeakLimiter, MAX_CEILING_DBTP, MIN_CEILING_DBTP};
