@@ -19,6 +19,7 @@ mod drum_gate_checks;
 mod drum_gate_cmd;
 mod eq_checks;
 mod eq_cmd;
+mod export_cmd;
 mod graph_checks;
 mod hardware;
 mod headphones;
@@ -636,12 +637,14 @@ fn print_usage() {
                       [--feedback 0.3 (phaser)] [--shape 0 (tremolo)] [--blend <0-1>]\n\
                       [--bit-depth 32f|24]\n\
            daw-cli tune --input <PATH> [--a4 440]\n\
+{}\n\
            daw-cli project new <NAME.songproj> [--title <TITLE>]\n\
            daw-cli project info|check <NAME.songproj>\n\
            daw-cli project click <NAME.songproj> --out <PATH> [--sample-rate 48000] [--cues]\n\
            daw-cli project render <NAME.songproj> --out <PATH> [--sample-rate <HZ>]\n\
                                   [--bit-depth 32f|24] [--allow-missing]\n\
-                                  [--gain-db 0.0] [--limit <CEILING dBTP>]"
+                                  [--gain-db 0.0] [--limit <CEILING dBTP>]",
+        export_cmd::USAGE
     );
     eprintln!("\n{}", hardware::USAGE);
 }
@@ -1046,6 +1049,13 @@ fn main() -> ExitCode {
             }
         },
         "eq" => match eq_cmd::run_eq_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        "export" => match export_cmd::run_export_cmd(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");
