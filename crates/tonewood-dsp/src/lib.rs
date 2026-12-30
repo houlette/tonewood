@@ -37,6 +37,7 @@ pub mod multiband;
 pub mod organ;
 mod oversample;
 pub mod pcm_file;
+pub mod phase;
 mod resample;
 pub mod reverb;
 pub mod rotary;
@@ -120,6 +121,7 @@ pub use organ::{
     SCANNER_HZ, TONEWHEELS,
 };
 pub use pcm_file::{PcmContainer, PcmWriter};
+pub use phase::{PhaseMeter, PhaseReport, PhaseVerdict};
 pub use reverb::ComfortReverb;
 pub use rotary::{
     RotarySpeaker, RotarySpeed, DRUM_HZ, DRUM_SECS, HORN_HZ, HORN_SECS, ROTARY_CROSSOVER_HZ,

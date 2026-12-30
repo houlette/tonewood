@@ -34,6 +34,8 @@
 //! silence, never a shift, and a locate starts a new generation so nothing
 //! read for the old position can be heard.
 //!
+//! [`phase_check`] says whether lanes that recorded one performance add up.
+//!
 //! Playing and offline rendering are the same code: [`Player::render`] drives
 //! the disk side and the audio half in step. Only the short fades on play,
 //! stop and locate are left out of a render.
@@ -47,6 +49,7 @@ mod envelope;
 mod looped;
 mod mix;
 mod notes;
+mod phase;
 mod plan;
 mod player;
 mod ring;
@@ -62,6 +65,7 @@ pub use mix::{
     blend_gain, distance_gains, fade_gain, gain_from_centi_db, level_gain, pan_gains, FADE_MS,
     STEP_BACK_CENTI_DB,
 };
+pub use phase::{phase_check, PhaseCheck, PhasePair};
 pub use player::{Player, PlayerConfig};
 pub use schedule::{PlaybackError, Problem, ProblemKind};
 pub use waveform::waveform;

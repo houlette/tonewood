@@ -70,7 +70,8 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # .songproj round trip, undo across restarts, torn journal, newer format,
 # tempo map round trip, curves, odd bars, block size, cues off the mains,
 # song playback null, clip placement, crossfade power, locate,
-# click-free play/stop/locate, voices of a vocal stack in place and stepping back, a song and a take through the app bridge, 1000 clips, studio room, making room,
+# click-free play/stop/locate, voices of a vocal stack in place and stepping back,
+# two microphones lined up and against each other, a song and a take through the app bridge, 1000 clips, studio room, making room,
 # EQ curves, null, dynamics and automation, spectrum levels and masking,
 # compressor curves, null, release and automation, saturation harmonics, null,
 # wrong notes and automation, cabinet null, timing, sample rates, files and
@@ -266,6 +267,23 @@ cargo run -p daw-cli -- project render "River.songproj" --out test-renders/cue.w
 ```
 
 The rules are in [`docs/SONGPROJ_FORMAT.md`](docs/SONGPROJ_FORMAT.md#how-a-song-plays). The widths and the 9 dB were chosen by judgment, and **nobody has listened to them**. **The app does not use any of it yet:** it records onto parts, not lanes, so nothing steps back while recording. Lane pans cannot change over a song.
+
+### Do two microphones add up? (P2.2, headless)
+
+A guitar with a microphone at the neck and one at the body, or a bass with a DI and an amp, is recorded onto lanes of one part. If one of them hears the sound later than the other, or upside down, parts of it cancel when they are mixed. `project phase` compares the lanes of each part and says so:
+
+```bash
+cargo run --release -p daw-cli -- project phase "River.songproj"
+#   Neck and Body, from 0:04.0 (Take 3 and Take 4):
+#     Body comes 0.92 ms (44 frames) after Neck. 3.4 dB is lost; lined up, 0.1 dB
+```
+
+- **What it says:** in step, turn one over, line them up, or both, whichever is the least that helps. Two performances are told apart and left alone.
+- **What it compares:** the recordings, where the song puts them, for each two takes that play together. Clip gains, fades, effects and blends do not count, so the answer stays the same as the blend moves. An effect can shift the sound too, and that is not seen.
+- **What "lost" means:** how far the sum is below the same two sounds perfectly in step, both equally loud. A loss is left alone if putting it right would win less than 1 dB.
+- **Reach:** one may be up to 43 ms late. Voices of a vocal stack are not compared, nor are clips without a lane.
+
+It only tells: **nothing turns a lane over or moves it yet**, and the app does not show it. A single steady note leaves open how late one is. It was tested with made-up strings and noise, **not with real microphones**, and the limits of 1 dB and of what counts as one performance were set by judgment.
 
 ### Effects in songs (P4.3, headless)
 
