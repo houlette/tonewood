@@ -28,6 +28,7 @@
 
 mod bridge;
 mod control;
+mod layout;
 mod player;
 mod publish;
 mod sim;
@@ -41,6 +42,7 @@ use std::path::PathBuf;
 use tonewood_kernel::{InputKind, MonitoringMode, OutputRole};
 
 pub use bridge::{BridgeOptions, TonewoodBridge};
+pub use layout::*;
 pub use sim::SimOptions;
 pub use song::*;
 pub use types::*;

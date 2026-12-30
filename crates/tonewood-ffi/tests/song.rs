@@ -115,6 +115,11 @@ fn null_songs_and_arguments_are_refused() {
             tonewood_song_bars(null(), 1, null_mut(), 1),
             TONEWOOD_ERR_NULL
         );
+        assert!(tonewood_song_layout(null()).is_null());
+        assert_eq!(
+            tonewood_song_grid(null(), 1, 1, null_mut(), 1),
+            TONEWOOD_ERR_NULL
+        );
         assert_eq!(tonewood_set_song(null(), null()), 0);
         for said in [
             answer(|r| tonewood_song_save(null(), r)),
@@ -122,6 +127,7 @@ fn null_songs_and_arguments_are_refused() {
             answer(|r| tonewood_song_undo(null(), 0, r)),
             answer(|r| tonewood_song_add_take(null(), null(), 1, null(), null(), 0, r)),
             answer(|r| assert!(tonewood_song_take_path(null(), null(), r).is_null())),
+            answer(|r| tonewood_song_waveform(null(), 1, 0, 1, null_mut(), 1, r)),
         ] {
             assert_eq!(said.expect_err("no song").0, TONEWOOD_SONG_BAD_ARGUMENT);
         }

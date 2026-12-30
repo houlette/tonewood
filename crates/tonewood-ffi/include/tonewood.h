@@ -295,6 +295,17 @@
 // There was nothing to undo or redo.
 #define TONEWOOD_SONG_NOTHING 12
 
+// The recording's file is not in the song.
+#define TONEWOOD_SONG_AUDIO_MISSING 13
+
+// The recording's file is damaged, too short or not the one that was
+// recorded; `text` says which.
+#define TONEWOOD_SONG_AUDIO_UNUSABLE 14
+
+// Frames a second in what `tonewood_song_layout` and `tonewood_song_grid`
+// return.
+#define TONEWOOD_LAYOUT_RATE 48000
+
 // `TonewoodSaveStatus.state`.
 #define TONEWOOD_SAVE_SAVED 0
 
@@ -706,6 +717,49 @@ int32_t tonewood_alias_at(const struct TonewoodBridge *bridge,
                           uint64_t generation,
                           uint32_t index,
                           struct TonewoodAlias *out);
+
+// Where things lie in the active arrangement, as JSON to be freed with
+// `tonewood_string_free`; null if there is no song. An object of: `sections`
+// in playing order, with `id`, `name`, `first_bar` (the song's first is 1) and
+// `bars`; and `clips`, those that play, with `id`, `start` and `end` in frames
+// at `TONEWOOD_LAYOUT_RATE`, whatever rate the song plays at. Does not wait
+// for the disk.
+//
+// # Safety
+// `song` must be null or an open song.
+char *tonewood_song_layout(const struct TonewoodSong *song);
+
+// The frame, at `TONEWOOD_LAYOUT_RATE`, of each of `count` points from the
+// start of `first_bar` (1 or later), `per_bar` of them evenly spaced in each
+// bar. Between two of them time goes by evenly, near enough to draw. Does not
+// wait for the disk.
+//
+// # Safety
+// `song` must be null or an open song, `frames` null or writable for `count`
+// elements.
+int32_t tonewood_song_grid(const struct TonewoodSong *song,
+                           int64_t first_bar,
+                           uint32_t per_bar,
+                           int64_t *frames,
+                           uint32_t count);
+
+// The lowest and the highest sample (0 if all are above or below it), one after
+// the other, in each of `count` runs of `frames_per_peak` frames of the
+// recording `take`, from its frame `first_frame` on. Zeros past its end. Waits for the disk, but not for other
+// calls on the song: read a long recording piece by piece, off the main
+// thread. `TONEWOOD_SONG_AUDIO_MISSING` or `TONEWOOD_SONG_AUDIO_UNUSABLE` if
+// the recording cannot be played either.
+//
+// # Safety
+// `song` must be null or an open song, `peaks` null or writable for twice
+// `count` elements, `result` null or writable.
+void tonewood_song_waveform(const struct TonewoodSong *song,
+                            uint64_t take,
+                            uint64_t first_frame,
+                            uint32_t frames_per_peak,
+                            float *peaks,
+                            uint32_t count,
+                            struct TonewoodSongResult *result);
 
 // Creates the song file `path`, which must not exist and ends in `.songproj`,
 // and opens it. Waits for the disk, like every call here said to; make those

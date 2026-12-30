@@ -174,6 +174,12 @@ private struct ShellCommands: Commands {
             Button(model.playing ? "Stop" : "Play") { model.playOrStop() }
             Button(model.recording == .off ? "Record" : "Stop Recording") { model.recordOrStop() }
             Button("Go to the Start") { model.goToStart() }
+            Button("Go to the Next Section") { model.goToNextSection() }
+                .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
+                .disabled(model.sections.isEmpty)
+            Button("Go to the Previous Section") { model.goToPreviousSection() }
+                .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
+                .disabled(model.sections.isEmpty)
             Divider()
             Button("Set Up Inputs and Outputs…") { model.setUp() }
         }

@@ -5,9 +5,9 @@ mod common;
 
 use common::*;
 use tonewood_dsp::{ClearBand, StudioRoom};
-use tonewood_project::model::{CurvePoint, SignatureChange, TempoPoint};
+use tonewood_project::model::{ControlChange, CurvePoint, Note, SignatureChange, TempoPoint};
 use tonewood_project::{
-    EffectKind, Id, Op, Options, Position, Project, ProjectError, Song, Target, PPQ,
+    EffectKind, Id, InstrumentKind, Op, Options, Position, Project, ProjectError, Song, Target, PPQ,
 };
 
 fn random_op(rng: &mut Rng, song: &Song) -> Option<Op> {
@@ -19,6 +19,7 @@ fn random_op(rng: &mut Rng, song: &Song) -> Option<Op> {
     let any_section = ids(song.sections.iter().map(|x| x.id).collect(), rng);
     let take = ids(song.takes.iter().map(|x| x.id).collect(), rng);
     let clip = ids(song.clips.iter().map(|x| x.id).collect(), rng);
+    let note_clip = ids(song.note_clips.iter().map(|x| x.id).collect(), rng);
     let line = ids(song.lines.iter().map(|x| x.id).collect(), rng);
     let lane = ids(
         song.parts
@@ -38,7 +39,7 @@ fn random_op(rng: &mut Rng, song: &Song) -> Option<Op> {
         Some(s) if rng.below(4) > 0 => Position::in_section(s, tick),
         _ => Position::in_song(tick),
     };
-    Some(match rng.below(49) {
+    Some(match rng.below(57) {
         36 => Op::SetSectionTempo {
             section: any_section?,
             points: (0..rng.below(3))
@@ -218,6 +219,44 @@ fn random_op(rng: &mut Rng, song: &Song) -> Option<Op> {
         48 => Op::SetEffectBlend {
             effect: effect?,
             blend: n,
+        },
+        49 | 50 => Op::SetInstrument {
+            owner: lane.filter(|_| n % 2 == 0).unwrap_or(part),
+            kind: InstrumentKind::ALL[n as usize % 3],
+            preset: None,
+            settings: Default::default(),
+        },
+        51 => Op::ChangeInstrument {
+            owner: lane.filter(|_| n % 2 == 0).unwrap_or(part),
+            settings: [("level_centi_db".to_string(), (-n).into())].into(),
+        },
+        52 => Op::RemoveInstrument { owner: part },
+        53 | 54 => Op::AddNoteClip {
+            part,
+            lane: lane.filter(|_| n % 3 == 0),
+            at,
+            length_ticks: 4 * PPQ,
+            notes: (0..n % 4)
+                .map(|i| Note::new(i64::from(i) * 240, 200, 60 + i as u8, 1 + (n % 127) as u8))
+                .collect(),
+            controls: vec![ControlChange::new(0, 64, (n % 128) as u8)],
+        },
+        55 => match note_clip? {
+            note_clip if n % 2 == 0 => Op::MoveNoteClip {
+                note_clip,
+                part,
+                lane: None,
+                at,
+            },
+            note_clip => Op::SetNoteClip {
+                note_clip,
+                length_ticks: 1 + i64::from(n),
+                notes: vec![Note::new(0, 1, 60, 90)],
+                controls: Vec::new(),
+            },
+        },
+        56 => Op::RemoveNoteClip {
+            note_clip: note_clip?,
         },
         _ => Op::SetKey {
             tonic: "D".into(),

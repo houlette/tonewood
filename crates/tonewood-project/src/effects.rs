@@ -6,11 +6,11 @@
 //! ([`Effect::values`]). To add a kind, add it to [`EffectKind`] with its table
 //! here, and have `tonewood-playback` build its processor from the values.
 
-use std::collections::BTreeMap;
-
 use serde_json::Value;
 
 use crate::model::Effect;
+use crate::settings::{self, choice, number, switch};
+pub use crate::settings::{Param, Range, Settings};
 
 /// The most effects on one lane, or on one part.
 pub const MAX_EFFECTS: usize = 16;
@@ -19,9 +19,6 @@ pub const MAX_EFFECTS: usize = 16;
 pub const MAX_EFFECT_VALUES: usize = EQ_BANDS * EQ_BAND.len();
 
 const EQ_BANDS: usize = tonewood_dsp::MAX_EQ_BANDS;
-
-/// Settings by name, as in song files.
-pub type Settings = BTreeMap<String, Value>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum EffectKind {
@@ -33,46 +30,8 @@ pub enum EffectKind {
     Reverb,
 }
 
-/// One setting of an effect, or of a band of one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Param {
-    /// Ends in its unit, if it has one. Without one, a number is in thousandths.
-    pub name: &'static str,
-    pub range: Range,
-}
-
-/// What a setting can be. The last field is what it is unless set.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Range {
-    Number(i32, i32, i32),
-    /// One of these, by its place in the list.
-    Choice(&'static [&'static str], i32),
-    Switch(bool),
-}
-
-const fn number(name: &'static str, low: i32, high: i32, default: i32) -> Param {
-    Param {
-        name,
-        range: Range::Number(low, high, default),
-    }
-}
-
-const fn choice(name: &'static str, names: &'static [&'static str], default: i32) -> Param {
-    Param {
-        name,
-        range: Range::Choice(names, default),
-    }
-}
-
-const fn switch(name: &'static str) -> Param {
-    Param {
-        name,
-        range: Range::Switch(false),
-    }
-}
-
 const EQ_BAND: &[Param] = &[
-    switch("on"),
+    switch("on", false),
     choice(
         "shape",
         &[
@@ -133,7 +92,7 @@ const DELAY: &[Param] = &[
     number("feedback", 0, 950, 350),
     number("low_cut_centi_hz", 2_000, 100_000, 15_000),
     number("high_cut_centi_hz", 100_000, 1_600_000, 500_000),
-    switch("ping_pong"),
+    switch("ping_pong", false),
     number("duck_centi_db", 0, 2_400, 900),
     number("duck_threshold_centi_db", -6_000, 0, -3_600),
     number("duck_release_us", 20_000, 2_000_000, 250_000),
@@ -243,76 +202,9 @@ impl EffectKind {
         defaults.chain(given).collect()
     }
 
-    fn param(self, name: &str) -> Option<&'static Param> {
-        self.params().iter().find(|p| p.name == name)
-    }
-
     /// Refuses a setting this version does not have, or does not allow.
     pub(crate) fn check_new(self, settings: &Settings) -> Result<(), String> {
-        for (name, value) in settings {
-            let param = self
-                .param(name)
-                .ok_or_else(|| format!("{} has no setting {name:?}", self.name()))?;
-            param.check(value)?;
-            if let (Range::Choice(..), None) = (param.range, param.number(value)) {
-                return Err(format!("{name} cannot be {value}"));
-            }
-        }
-        Ok(())
-    }
-}
-
-impl Param {
-    fn default_value(&self) -> Value {
-        match self.range {
-            Range::Number(_, _, n) => n.into(),
-            Range::Choice(names, i) => names[i as usize].into(),
-            Range::Switch(on) => on.into(),
-        }
-    }
-
-    fn default_number(&self) -> i32 {
-        match self.range {
-            Range::Number(_, _, n) | Range::Choice(_, n) => n,
-            Range::Switch(on) => on.into(),
-        }
-    }
-
-    /// `value` as in [`Effect::values`]; `None` if it is not one this version
-    /// has.
-    fn number(&self, value: &Value) -> Option<i32> {
-        match self.range {
-            Range::Number(low, high, _) => {
-                let n = value.as_i64()?;
-                (i64::from(low)..=i64::from(high))
-                    .contains(&n)
-                    .then_some(n as i32)
-            }
-            Range::Choice(names, _) => {
-                let at = names.iter().position(|n| value.as_str() == Some(n))?;
-                Some(at as i32)
-            }
-            Range::Switch(_) => value.as_bool().map(i32::from),
-        }
-    }
-
-    /// Of a choice only that it is a name: a newer version may have more.
-    fn check(&self, value: &Value) -> Result<(), String> {
-        let ok = match self.range {
-            Range::Choice(..) => value.as_str().is_some_and(|s| !s.trim().is_empty()),
-            _ => self.number(value).is_some(),
-        };
-        if ok {
-            return Ok(());
-        }
-        Err(match self.range {
-            Range::Number(low, high, _) => format!(
-                "{} must be a whole number from {low} to {high}, not {value}",
-                self.name
-            ),
-            Range::Choice(..) => format!("{} must be a name, not {value}", self.name),
-            Range::Switch(_) => format!("{} must be true or false, not {value}", self.name),
-        })
+        settings::check_new(self.name(), self.params(), settings)
     }
 }
 
@@ -342,10 +234,7 @@ impl Effect {
         for (group, out) in (0..kind.bands().max(1)).zip(out.chunks_exact_mut(params.len())) {
             let settings = self.groups(kind).get(group);
             for (param, out) in params.iter().zip(out) {
-                let value = settings.and_then(|s| s.get(param.name));
-                *out = value
-                    .and_then(|v| param.number(v))
-                    .unwrap_or_else(|| param.default_number());
+                *out = param.value_in(settings);
             }
         }
         Some(out)
@@ -358,14 +247,10 @@ impl Effect {
         let Ok(kind) = self.known_kind() else {
             return Vec::new();
         };
-        let mut out: Vec<String> = Vec::new();
-        for (name, value) in self.groups(kind).iter().flatten() {
-            match kind.param(name) {
-                None => out.push(name.clone()),
-                Some(p) if p.number(value).is_none() => out.push(format!("{name} = {value}")),
-                Some(_) => {}
-            }
-        }
+        let groups = self.groups(kind).iter();
+        let mut out: Vec<String> = groups
+            .flat_map(|group| settings::unknown(kind.params(), group))
+            .collect();
         // Neither has a meaning where it does not belong.
         if kind.bands() > 0 {
             out.extend(self.settings.keys().cloned());
@@ -385,12 +270,8 @@ impl Effect {
         if kind.bands() > 0 && self.bands.len() > kind.bands() {
             return Err(format!("{} has at most {} bands", self.kind, kind.bands()));
         }
-        for (name, value) in self.groups(kind).iter().flatten() {
-            if let Some(param) = kind.param(name) {
-                param.check(value)?;
-            }
-        }
-        Ok(())
+        let mut groups = self.groups(kind).iter();
+        groups.try_for_each(|group| settings::check(kind.params(), group))
     }
 }
 
@@ -455,7 +336,12 @@ mod tests {
             (Reverb, "damping_centi_hz", centi, REVERB_DAMPING_HZ),
             (Reverb, "low_cut_centi_hz", centi, REVERB_LOW_CUT_HZ),
         ] {
-            let Some(Range::Number(low, high, _)) = kind.param(name).map(|p| p.range) else {
+            let Some(Range::Number(low, high, _)) = kind
+                .params()
+                .iter()
+                .find(|p| p.name == name)
+                .map(|p| p.range)
+            else {
                 panic!("{kind:?} {name}");
             };
             let want = range.map(|x| (x * unit).round() as i32);

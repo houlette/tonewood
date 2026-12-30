@@ -3,6 +3,7 @@ public struct Command: Equatable, Identifiable {
     public enum Action: Equatable {
         case newSong, openSong, songSettings, undo, redo
         case go(Lens), playOrStop, record, toStart, reverb, setUp, foldTone, edit(BandPart.ID)
+        case section(SongSection.ID), nextSection, previousSection, showPlayhead
     }
 
     public var title: String
@@ -14,13 +15,21 @@ public struct Command: Equatable, Identifiable {
     /// Offered before anything is typed.
     public var isCommon = true
 
-    public var id: String { title }
+    /// A section may be called anything, even the same as another.
+    public var id: String { "\(title) \(action)" }
 
-    /// Those for a song with these parts.
-    public static func all(parts: [BandPart]) -> [Command] {
-        fixed + parts.map {
+    /// Those for a song with these parts and sections.
+    public static func all(parts: [BandPart], sections: [SongSection] = []) -> [Command] {
+        let edits = parts.map {
             Command(title: "Edit \($0.name)", words: "open select", action: .edit($0.id), isCommon: false)
         }
+        let jumps = sections.map { section in
+            let shared = sections.contains { $0.name == section.name && $0.id != section.id }
+            return Command(
+                title: "Go to \(section.name)" + (shared ? " at bar \(section.firstBar)" : ""),
+                words: "jump section", action: .section(section.id), isCommon: false)
+        }
+        return fixed + jumps + edits
     }
 
     private static let fixed: [Command] = [
@@ -38,6 +47,9 @@ public struct Command: Equatable, Identifiable {
         Command(title: "Play or stop", key: "Space", words: "start pause", action: .playOrStop),
         Command(title: "Record a take", key: "R", words: "stop punch in mic", action: .record),
         Command(title: "Go to the start", words: "rewind beginning top back", action: .toStart),
+        Command(title: "Go to the next section", key: "⌥⌘→", words: "jump forward", action: .nextSection),
+        Command(title: "Go to the previous section", key: "⌥⌘←", words: "jump back", action: .previousSection),
+        Command(title: "Show the playhead", words: "timeline scroll back find", action: .showPlayhead),
         Command(title: "Turn headphone reverb on or off", words: "comfort", action: .reverb),
         Command(
             title: "Set up inputs and outputs", words: "interface speakers headphones motu audio device mic",
@@ -73,8 +85,8 @@ public struct Palette: Equatable {
     public private(set) var index = 0
     private let commands: [Command]
 
-    public init(parts: [BandPart]) {
-        commands = Command.all(parts: parts)
+    public init(parts: [BandPart], sections: [SongSection] = []) {
+        commands = Command.all(parts: parts, sections: sections)
     }
 
     public var found: [Command] { Command.matching(query, in: commands) }

@@ -56,10 +56,16 @@ public final class AppModel {
     public private(set) var state = EngineStatus.State.closed
     public private(set) var playing = false
     public private(set) var position = SongPosition(bar: 1, beat: 1)
-    /// The first bar, from 0, of the timeline's page.
-    public private(set) var firstBar = 0
-    /// The beats in each bar of that page.
+    /// The bar at the timeline's left edge, from 0 and in parts of a bar.
+    public private(set) var viewStart = 0.0
+    /// Whether the timeline turns to keep the playhead in view.
+    public private(set) var following = true
+    /// The beats in each bar that shows, if only in part.
     public private(set) var beatsInBars = AppModel.steadyBars
+    /// The recordings in those bars.
+    public private(set) var recordings: [RecordingBlock] = []
+    /// Goes up when more of their outlines has been read.
+    public private(set) var outlinesRead = 0
     public private(set) var level = InputLevel()
     public private(set) var speakersMuted = false
     public private(set) var simulated = false
@@ -78,6 +84,10 @@ public final class AppModel {
 
     // The open song.
     public private(set) var song: Song?
+    /// In playing order.
+    public private(set) var sections: [SongSection] = []
+    /// Up to the end of its last section or recording.
+    public private(set) var songBars = 0
     public private(set) var saveState = SaveState.saved
     /// The change that undo would take back, and redo make again.
     public private(set) var undoLabel: String?
@@ -116,6 +126,18 @@ public final class AppModel {
     @ObservationIgnored private var toldUnheard: Notice?
     /// Recordings that were missing when the song was opened.
     @ObservationIgnored private var missingRecordings = 0
+    @ObservationIgnored private var layout = SongFile.Layout(sections: [], clips: [])
+    @ObservationIgnored private var page: TimelinePage?
+    /// Bars gone by at the playhead.
+    @ObservationIgnored private var playhead = 0.0
+    /// The bar the playhead was sent to, from 0, until it is there, and how
+    /// long to wait for it.
+    @ObservationIgnored private var heading: (bar: Int, seconds: Double)?
+    /// By recording, for as long as the song is open.
+    @ObservationIgnored private var waveforms: [UInt64: Waveform] = [:]
+    @ObservationIgnored private var readingOutlines = false
+    /// How many songs were opened: what is read may be of the one before.
+    @ObservationIgnored private(set) var songsOpened = 0
     /// Everything that waits for the disk, one thing at a time.
     @ObservationIgnored private let disk = DispatchQueue(label: "tonewood.songs", qos: .userInitiated)
 
@@ -140,7 +162,7 @@ public final class AppModel {
     private static let songKey = "openSong"
     private static let recordInputsKey = "recordInputs"
     private static let recentKey = "recentSongs"
-    private static let steadyBars = [Int](repeating: Meter.beatsPerBar, count: Timeline.barsPerPage)
+    private static let steadyBars = [Int](repeating: Meter.beatsPerBar, count: Timeline.barsShown)
 
     /// `labelFile` is shared with `daw-cli`.
     public init(engine: Engine?, settings: UserDefaults, labelFile: URL) {
@@ -202,7 +224,7 @@ public final class AppModel {
         set(\.playing, status.state == .open && status.transport.playing)
         set(\.speakersMuted, status.speakersMuted)
         set(\.simulated, status.simulated)
-        showPosition(at: now)
+        showPosition(at: now, seconds: seconds)
         let before = waited
         waited = playing && recording == .off && status.transport.waiting ? waited + seconds : 0
         if before < 1, waited >= 1 { say("Reading the song's recordings…") }
@@ -225,17 +247,189 @@ public final class AppModel {
             ?? meter.place(atFrame: frame, sampleRate: transport.sampleRate)
     }
 
-    private func showPosition(at time: UInt64) {
-        set(\.position, place(at: time).position)
-        let first = Timeline.firstBar(at: position)
-        if first != firstBar {
-            firstBar = first
-            showBars()
+    private func showPosition(at time: UInt64, seconds: Double) {
+        let place = place(at: time)
+        set(\.position, place.position)
+        playhead = place.bars
+        if let heading {
+            // Until the engine has moved it, the playhead is where it was.
+            guard place.position.bar - 1 == heading.bar || heading.seconds <= 0 else {
+                self.heading?.seconds -= seconds
+                return
+            }
+            self.heading = nil
+        }
+        if isPlayheadInView {
+            set(\.following, true)
+        } else if following {
+            view(from: Double(place.position.bar - 1))
         }
     }
 
+    // MARK: Moving along the timeline
+
+    /// The first bar that shows, if only in part, from 0.
+    public var firstBar: Int { Int(viewStart) }
+
+    private var isPlayheadInView: Bool {
+        playhead >= viewStart && playhead < viewStart + Double(Timeline.barsInView)
+    }
+
+    /// At its furthest, only the last bar still shows.
+    private var lastStart: Double { Double(max(0, songBars - 1, Int(playhead))) }
+
+    private func view(from start: Double) {
+        let before = firstBar
+        set(\.viewStart, start)
+        if firstBar != before { showBars() }
+    }
+
+    /// Moves the view and not the playhead: to later bars if `points` is above
+    /// 0, on a timeline `width` points wide.
+    public func scroll(byPoints points: Double, width: Double) {
+        guard width > 0 else { return }
+        let bars = points / width * Double(Timeline.barsInView)
+        view(from: min(max(0, viewStart + bars), lastStart))
+        heading = nil
+        set(\.following, isPlayheadInView)
+    }
+
+    public func showPlayhead() {
+        if !isPlayheadInView { view(from: playhead.rounded(.down)) }
+        set(\.following, true)
+    }
+
+    /// Moves the playhead to a bar, from 1, and shows it.
+    public func go(toBar bar: Int) {
+        guard notRecording() else { return }
+        let bar = max(0, bar - 1)
+        if Double(bar) < viewStart || Double(bar) >= viewStart + Double(Timeline.barsInView) { view(from: Double(bar)) }
+        movePlayhead(to: bar)
+    }
+
+    /// Moves the playhead to where a section starts, and shows what follows.
+    public func go(to section: SongSection) {
+        guard notRecording() else { return }
+        view(from: Double(section.firstBar - 1))
+        movePlayhead(to: section.firstBar - 1)
+    }
+
+    /// From where the playhead is, or is on its way to.
+    public func goToNextSection() {
+        guard !sections.isEmpty else { return say("This song has no sections.") }
+        if let next = sections.first(where: { $0.firstBar > playheadBar }) { go(to: next) }
+    }
+
+    /// To the start of this one first, unless the playhead is in its first bar.
+    public func goToPreviousSection() {
+        guard !sections.isEmpty else { return say("This song has no sections.") }
+        if let previous = sections.last(where: { $0.firstBar < playheadBar }) { go(to: previous) }
+    }
+
+    /// From 1.
+    private var playheadBar: Int { (heading?.bar ?? Int(playhead)) + 1 }
+
+    private func movePlayhead(to bar: Int) {
+        guard isReady else {
+            set(\.following, isPlayheadInView)
+            return say("The playhead can't move yet. Set up your inputs and outputs first.")
+        }
+        heading = (bar, 1)
+        set(\.following, true)
+        engine?.locate(frame(ofBar: bar)) { [weak self] outcome in
+            MainActor.assumeIsolated {
+                guard let self, !outcome.isOK else { return }
+                self.heading = nil
+                self.set(\.following, self.isPlayheadInView)
+                self.report(outcome, "The playhead did not move.")
+            }
+        }
+    }
+
+    /// The very frame a bar starts on, or its first click would be cut.
+    private func frame(ofBar bar: Int) -> UInt64 {
+        let rate = transport.sampleRate
+        guard let file, let page = file.page(from: bar) else {
+            return UInt64((Double(bar * Meter.beatsPerBar) * 60 / meter.bpm * rate).rounded(.up))
+        }
+        var frame = max(0, (page.start * rate / SongFile.layoutRate).rounded() - 2)
+        for _ in 0..<4 {
+            guard let place = file.place(atFrame: frame, sampleRate: rate), place.position.bar <= bar else { break }
+            frame += 1
+        }
+        return UInt64(frame)
+    }
+
     private func showBars() {
-        set(\.beatsInBars, file?.beatsInBars(from: firstBar, count: Timeline.barsPerPage) ?? Self.steadyBars)
+        set(\.beatsInBars, file?.beatsInBars(from: firstBar, count: Timeline.barsShown) ?? Self.steadyBars)
+        page = file?.page(from: firstBar)
+        showRecordings()
+    }
+
+    // MARK: Recordings on the timeline
+
+    private func showRecordings() {
+        guard let song, let page else { return set(\.recordings, []) }
+        set(\.recordings, RecordingBlock.all(song: song, layout: layout, page: page, waveforms: waveforms))
+    }
+
+    /// Everything on the timeline but its playhead.
+    public func background(of timeline: Timeline) -> [Quad] {
+        timeline.background(
+            beatsInBars: beatsInBars, parts: parts, selected: selectedPart, page: page, blocks: recordings,
+            waveforms: waveforms)
+    }
+
+    /// Peaks read at a time: some 20 seconds of sound.
+    private static let peaksAtOnce = 4096
+
+    /// Reads on until the outline of every recording in use is there, one
+    /// piece at a time, so that nothing else waits long for the disk.
+    private func readOutlines() {
+        guard !readingOutlines, let file, let take = nextToRead() else { return }
+        readingOutlines = true
+        let waveform = waveforms[take.id] ?? Waveform(take: take)
+        let (first, opened) = (waveform.peaks.count, songsOpened)
+        let count = min(Self.peaksAtOnce, waveform.peakCount - first)
+        // Only the block holds on to the file, so that it is closed before
+        // whatever comes next on this queue, such as opening it again.
+        disk.async { [weak self] in
+            let read = file.peaks(of: take.id, from: first, count: count)
+            Task { @MainActor in self?.took(read, of: take, from: first, opened: opened) }
+        }
+    }
+
+    /// What is on screen comes first.
+    private func nextToRead() -> Song.Take? {
+        guard let song else { return nil }
+        let playing = Set(layout.clips.map(\.id))
+        let used = Set(song.clips.filter { playing.contains($0.id) }.map(\.take))
+        let shown = Set(recordings.flatMap(\.clips).map(\.take))
+        let waiting = song.takes.filter {
+            used.contains($0.id) && !(waveforms[$0.id] ?? Waveform(take: $0)).isRead
+        }
+        return waiting.first { shown.contains($0.id) } ?? waiting.first
+    }
+
+    func took(
+        _ read: Result<[SIMD2<Float>], SongFile.Problem>, of take: Song.Take, from first: Int, opened: Int
+    ) {
+        readingOutlines = false
+        // Undo may have taken the recording away meanwhile, and redo brought
+        // it back with nothing read.
+        if opened == songsOpened, song?.takes.contains(take) == true,
+            (waveforms[take.id]?.peaks.count ?? 0) == first
+        {
+            switch read {
+            case .success(let peaks):
+                waveforms[take.id, default: Waveform(take: take)].peaks += peaks
+            case .failure(let problem):
+                waveforms[take.id] = Waveform(take: take, problem: problem)
+                showRecordings()
+            }
+            outlinesRead += 1
+        }
+        readOutlines()
     }
 
     // MARK: The audio device
@@ -551,6 +745,10 @@ public final class AppModel {
         engine?.stop()
         engine?.locate(0)
         file = new
+        songsOpened += 1
+        waveforms = [:]
+        (playhead, heading) = (0, (0, 1))
+        (viewStart, following) = (0, true)
         showsSongSettings = false
         songNotice = nil
         let found = refreshSong()
@@ -576,6 +774,18 @@ public final class AppModel {
     @discardableResult private func refreshSong() -> SongFile.Contents? {
         guard let file, let contents = file.contents() else { return nil }
         set(\.song, contents.song)
+        layout = file.layout() ?? SongFile.Layout(sections: [], clips: [])
+        set(\.sections, layout.sections)
+        let sound = layout.clips.map(\.end).max().flatMap {
+            file.place(atFrame: $0, sampleRate: SongFile.layoutRate)?.bars.rounded(.up)
+        }
+        set(\.songBars, max(sections.map { $0.firstBar - 1 + $0.bars }.max() ?? 0, Int(sound ?? 0)))
+        // The song may have got shorter.
+        set(\.viewStart, min(viewStart, lastStart))
+        // An undone recording's number may be given to another.
+        waveforms = waveforms.filter { id, waveform in
+            contents.song.takes.first { $0.id == id }.map { $0 == waveform.take } ?? false
+        }
         set(\.undoLabel, contents.undo)
         set(\.redoLabel, contents.redo)
         set(\.saveState, file.saveState)
@@ -585,6 +795,7 @@ public final class AppModel {
         }
         followSongRate()
         showBars()
+        readOutlines()
         return contents
     }
 
@@ -735,12 +946,7 @@ public final class AppModel {
         }
     }
 
-    public func goToStart() {
-        guard notRecording() else { return }
-        engine?.locate(0) { [weak self] outcome in
-            MainActor.assumeIsolated { self?.report(outcome, "The playhead did not move.") }
-        }
-    }
+    public func goToStart() { go(toBar: 1) }
 
     // MARK: Recording
 
@@ -823,7 +1029,7 @@ public final class AppModel {
         lens = .track
         message = nil
         // A bar, or two where one is too short to feel the tempo.
-        let bar = file.beatsInBars(from: max(0, position.bar - 1), count: 1)?.first ?? Meter.beatsPerBar
+        let bar = file.beatsInBars(from: playheadBar - 1, count: 1)?.first ?? Meter.beatsPerBar
         engine.stop()
         engine.arm(path) { [weak self] outcome in
             MainActor.assumeIsolated {
@@ -941,7 +1147,7 @@ public final class AppModel {
 
     public func togglePalette() {
         guard !settingUp else { return }
-        palette = palette == nil ? Palette(parts: parts) : nil
+        palette = palette == nil ? Palette(parts: parts, sections: sections) : nil
     }
 
     /// Handles a key wherever the focus is, and returns whether it did.
@@ -980,6 +1186,12 @@ public final class AppModel {
         case .playOrStop: playOrStop()
         case .record: recordOrStop()
         case .toStart: goToStart()
+        case .section(let id): sections.first { $0.id == id }.map { go(to: $0) }
+        case .nextSection: goToNextSection()
+        case .previousSection: goToPreviousSection()
+        case .showPlayhead:
+            lens = .sculpt
+            showPlayhead()
         case .reverb: setReverb(!reverb)
         case .setUp: setUp()
         case .foldTone:

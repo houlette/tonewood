@@ -1,4 +1,4 @@
-//! `daw-cli project new|info|check|click|render|effects`.
+//! `daw-cli project new|info|check|click|render|effects|instrument|notes`.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -10,6 +10,7 @@ use tonewood_project::{inspect, Inspection, Project, Timeline};
 use crate::effects_cmd::{print_effects, run_effects_cmd};
 use crate::export_cmd::{ExportOptions, FileKind};
 use crate::headphones::Headphones;
+use crate::notes_cmd::{print_instruments, print_notes, run_instrument_cmd, run_notes_cmd};
 use crate::project_render::{output_folder, render_song, RenderOptions};
 
 /// Minutes, seconds and milliseconds.
@@ -129,6 +130,8 @@ fn print_info(found: &Inspection) {
             );
         }
     }
+    print_instruments(song);
+    print_notes(song);
     print_effects(song);
     println!(
         "  {} take(s), {} undo and {} redo step(s)",
@@ -188,6 +191,12 @@ pub fn run_project_cmd(args: Vec<String>) -> Result<(), String> {
     if action == "effects" {
         return run_effects_cmd(args);
     }
+    if action == "instrument" {
+        return run_instrument_cmd(args);
+    }
+    if action == "notes" {
+        return run_notes_cmd(args);
+    }
     let mut path: Option<PathBuf> = None;
     let mut title: Option<String> = None;
     let mut out: Option<PathBuf> = None;
@@ -226,7 +235,10 @@ pub fn run_project_cmd(args: Vec<String>) -> Result<(), String> {
         }
     }
     if !["new", "info", "check", "click", "render"].contains(&action.as_str()) {
-        return Err("project needs new, info, check, click, render or effects".to_string());
+        return Err(
+            "project needs new, info, check, click, render, effects, instrument or notes"
+                .to_string(),
+        );
     }
     let path = path.ok_or("missing the path of a .songproj")?;
     let failed = |e: tonewood_project::ProjectError| format!("{}: {e}", path.display());

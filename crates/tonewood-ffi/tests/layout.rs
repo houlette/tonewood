@@ -1,0 +1,216 @@
+//! What the app draws of a song, through the C functions.
+
+mod common;
+
+use std::ffi::CStr;
+use std::path::Path;
+use std::ptr::null_mut;
+
+use common::*;
+use serde_json::{json, Value};
+use tonewood_dsp::{write_bwf_wav, SampleRate, WavBitDepth, WavSpec};
+use tonewood_ffi::*;
+
+fn layout(song: &Song) -> Value {
+    // SAFETY: the string is live until freed.
+    unsafe {
+        let text = tonewood_song_layout(song.0);
+        let value = serde_json::from_slice(CStr::from_ptr(text).to_bytes()).expect("JSON");
+        tonewood_string_free(text);
+        value
+    }
+}
+
+fn grid<const N: usize>(song: &Song, first_bar: i64, per_bar: u32) -> [i64; N] {
+    let mut frames = [0; N];
+    // SAFETY: live arguments.
+    let code =
+        unsafe { tonewood_song_grid(song.0, first_bar, per_bar, frames.as_mut_ptr(), N as u32) };
+    assert_eq!(code, TONEWOOD_OK);
+    frames
+}
+
+fn waveform(song: &Song, take: u64, first: u64, per_peak: u32, count: usize) -> Read {
+    let mut peaks = vec![9.0_f32; 2 * count];
+    // SAFETY: live arguments.
+    answer(|r| unsafe {
+        let count = count as u32;
+        tonewood_song_waveform(song.0, take, first, per_peak, peaks.as_mut_ptr(), count, r)
+    })?;
+    Ok(peaks.chunks(2).map(|p| (p[0], p[1])).collect())
+}
+
+type Read = Result<Vec<(f32, f32)>, (i32, String)>;
+
+/// Adds a section of `bars` 4/4 bars and returns its id.
+fn section(song: &Song, name: &str, bars: i64) -> u64 {
+    let now = song.json();
+    let arrangement = &now["song"]["active_arrangement"];
+    let index = now["song"]["sections"].as_array().expect("sections").len();
+    let op = json!([{"add_section": {"arrangement": arrangement, "index": index,
+        "name": name, "length_ticks": bars * 3_840, "time_signature": null}}]);
+    song.edit("Section added", &op.to_string())
+        .expect("section");
+    song.json()["song"]["sections"][index]["id"]
+        .as_u64()
+        .expect("id")
+}
+
+fn recorded(dir: &Path, audio: &[f32], rate: SampleRate) -> (Song, u64) {
+    let song = Song::open(&recorded_song(dir, "River", audio, rate)).expect("open");
+    let take = song.json()["song"]["takes"][0]["id"].as_u64().expect("id");
+    (song, take)
+}
+
+#[test]
+fn clips_and_sections_lie_where_they_play() {
+    let dir = temp("layout");
+    // A second at 44.1 kHz lasts a second on any scale.
+    let (song, take) = recorded(&dir, &recording(44_100), SampleRate::Hz44100);
+    let first = song.json()["song"]["clips"][0]["id"].clone();
+    assert_eq!(
+        layout(&song),
+        json!({"sections": [], "clips": [{"id": first, "start": 0, "end": 48_000.0}]})
+    );
+
+    let verse = section(&song, "Verse", 2);
+    let chorus = section(&song, "Chorus", 4);
+    // Half the tempo in the verse: its two bars take 8 seconds, not 4.
+    let slow = json!([
+        {"set_section_tempo": {"section": verse, "points": [{"tick": 0, "milli_bpm": 60_000}]}},
+        {"add_clip": {"part": 2, "take": take, "at": {"section": chorus, "tick": 960},
+            "source_offset_frames": 0, "length_frames": 22_050}},
+    ]);
+    song.edit("Clips added", &slow.to_string()).expect("clips");
+    let laid = layout(&song);
+    let bars: Vec<_> = laid["sections"]
+        .as_array()
+        .expect("sections")
+        .iter()
+        .map(|s| (s["name"].clone(), s["first_bar"].clone(), s["bars"].clone()))
+        .collect();
+    assert_eq!(
+        bars,
+        [
+            (json!("Verse"), json!(1), json!(2)),
+            (json!("Chorus"), json!(3), json!(4))
+        ]
+    );
+    let beat = 24_000;
+    assert_eq!(laid["clips"][1]["start"], 16 * beat + beat);
+    assert_eq!(laid["clips"][1]["end"], (17 * beat + 24_000) as f64);
+
+    // The grid follows the tempo too.
+    assert_eq!(
+        grid(&song, 1, 2),
+        [
+            0,
+            4 * beat,
+            8 * beat,
+            12 * beat,
+            16 * beat,
+            18 * beat,
+            20 * beat
+        ]
+    );
+    assert_eq!(grid(&song, 3, 4), [16, 17, 18, 19, 20].map(|n| n * beat));
+
+    // What goes with a section is no longer drawn.
+    let out = json!([{"delete_section": {"arrangement": song.json()["song"]["active_arrangement"],
+        "section": chorus}}]);
+    song.edit("Section deleted", &out.to_string())
+        .expect("deleted");
+    assert_eq!(layout(&song)["clips"].as_array().expect("clips").len(), 1);
+    drop(song);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_waveform_is_the_recordings_own_in_any_pieces() {
+    let dir = temp("waveform");
+    let audio = recording(100_003);
+    let (song, take) = recorded(&dir, &audio, SampleRate::Hz48000);
+    let expected: Vec<(f32, f32)> = audio
+        .chunks(256)
+        .map(|run| {
+            run.iter().fold((0.0_f32, 0.0_f32), |(low, high), &s| {
+                (low.min(s), high.max(s))
+            })
+        })
+        .collect();
+    assert_eq!(expected.len(), 391);
+    assert_eq!(waveform(&song, take, 0, 256, 391), Ok(expected.clone()));
+    let mut pieces = Vec::new();
+    for first in (0..391).step_by(100) {
+        let count = 100.min(391 - first);
+        pieces.extend(waveform(&song, take, first as u64 * 256, 256, count).expect("a piece"));
+    }
+    assert_eq!(pieces, expected);
+    // Past the end there is nothing.
+    let last = waveform(&song, take, 390 * 256, 256, 3).expect("the end");
+    assert_eq!(last, [expected[390], (0.0, 0.0), (0.0, 0.0)]);
+    let far = waveform(&song, take, u64::MAX, u32::MAX, 2).expect("far past the end");
+    assert_eq!(far, [(0.0, 0.0); 2]);
+    drop(song);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_file_of_another_format_is_not_drawn() {
+    let dir = temp("waveform_channels");
+    let (song, take) = recorded(&dir, &recording(1_000), SampleRate::Hz48000);
+    let file = song.json()["song"]["takes"][0]["file"].clone();
+    let file = dir
+        .join("River.songproj")
+        .join(file.as_str().expect("file"));
+    let spec = WavSpec::new(SampleRate::Hz48000, 3, WavBitDepth::Float32);
+    write_bwf_wav(&file, &spec, &[&[0.5; 1_000][..]; 3]).expect("write");
+    let changed = waveform(&song, take, 0, 100, 10).expect_err("another format");
+    assert_eq!(changed.0, TONEWOOD_SONG_AUDIO_UNUSABLE);
+    drop(song);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_recording_that_cannot_be_played_says_why() {
+    let dir = temp("waveform_lost");
+    let (song, take) = recorded(&dir, &recording(1_000), SampleRate::Hz48000);
+    let file = song.json()["song"]["takes"][0]["file"].clone();
+    let file = dir
+        .join("River.songproj")
+        .join(file.as_str().expect("file"));
+    let whole = std::fs::read(&file).expect("read");
+
+    std::fs::remove_file(&file).expect("remove");
+    let missing = waveform(&song, take, 0, 256, 4).expect_err("missing");
+    assert_eq!(
+        missing,
+        (TONEWOOD_SONG_AUDIO_MISSING, "is missing".to_string())
+    );
+    std::fs::write(&file, &whole[..whole.len() / 2]).expect("write");
+    let cut = waveform(&song, take, 0, 256, 4).expect_err("cut short");
+    assert_eq!(cut.0, TONEWOOD_SONG_AUDIO_UNUSABLE);
+    std::fs::write(&file, &whole).expect("write");
+    assert!(waveform(&song, take, 0, 256, 4).is_ok());
+
+    let unknown = waveform(&song, take + 100, 0, 256, 4).expect_err("no such take");
+    assert_eq!(unknown.0, TONEWOOD_SONG_BAD_ARGUMENT);
+    assert_eq!(
+        waveform(&song, take, 0, 0, 4).expect_err("no step").0,
+        TONEWOOD_SONG_BAD_ARGUMENT
+    );
+    // SAFETY: null is accepted, and so are these.
+    unsafe {
+        let none = answer(|r| tonewood_song_waveform(song.0, take, 0, 256, null_mut(), 4, r));
+        assert_eq!(none.expect_err("nowhere").0, TONEWOOD_SONG_BAD_ARGUMENT);
+        let mut frame = 0;
+        for (first_bar, per_bar) in [(0, 1), (1, 0)] {
+            assert_eq!(
+                tonewood_song_grid(song.0, first_bar, per_bar, &mut frame, 1),
+                TONEWOOD_ERR_RANGE
+            );
+        }
+    }
+    drop(song);
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -99,6 +99,7 @@ tables! {
     Arrangement(Arrangement) => arrangements,
     Take(Take) => takes,
     Clip(Clip) => clips,
+    NoteClip(NoteClip) => note_clips,
     Line(Line) => lines,
     MixSnapshot(MixSnapshot) => mix_snapshots,
     SnapshotAssignment(SnapshotAssignment) => snapshot_assignments,
