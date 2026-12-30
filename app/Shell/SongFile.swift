@@ -143,8 +143,19 @@ public final class SongFile: @unchecked Sendable {
             var end: Double
         }
 
+        /// All of a recording, where it was played, heard there or not.
+        struct Take: Decodable, Equatable {
+            var id: UInt64
+            var part: UInt64
+            var start: Int64
+            var end: Double
+            /// Its frame at `start`.
+            var sourceOffsetFrames: Int64
+        }
+
         var sections: [SongSection]
         var clips: [Clip]
+        var takes: [Take] = []
     }
 
     static let layoutRate = Double(TONEWOOD_LAYOUT_RATE)
@@ -226,6 +237,27 @@ public final class SongFile: @unchecked Sendable {
     func addTake(at path: String, to part: BandPart.ID, name: String, latency: UInt32) -> Problem? {
         Self.problem {
             tonewood_song_add_take(handle, path, part, name, "Recorded \(name)", latency, $0)
+        }
+    }
+
+    /// As `addTake`, for one that only counts from transport frame
+    /// `stretch.lowerBound` up to its end, in place of what is there.
+    func addPunched(
+        at path: String, to part: BandPart.ID, name: String, latency: UInt32, in stretch: Range<UInt64>
+    ) -> Problem? {
+        Self.problem {
+            tonewood_song_add_punched(
+                handle, path, part, name, "Punched in \(name)", latency, stretch.lowerBound,
+                stretch.upperBound, $0)
+        }
+    }
+
+    /// Has a recording heard in a stretch of the song, counted at its own
+    /// sample rate, in place of what its part has there.
+    func choose(_ take: Song.Take, in stretch: Range<UInt64>) -> Problem? {
+        Self.problem {
+            tonewood_song_choose_take(
+                handle, "Chose \(take.name)", take.id, stretch.lowerBound, stretch.upperBound, $0)
         }
     }
 

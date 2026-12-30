@@ -227,7 +227,7 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(
             Command.matching("go to chorus", in: all).map(\.title),
             ["Go to Chorus at bar 9", "Go to Chorus at bar 25"])
-        XCTAssertEqual(Command.matching("bridge", in: all).map(\.action), [.section(2)])
+        XCTAssertEqual(Command.matching("bridge", in: all).map(\.action), [.section(2), .choose(2)])
     }
 
     func testTemposAreWrittenWithoutNeedlessDecimals() {

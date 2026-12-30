@@ -68,9 +68,11 @@ fn clips_and_sections_lie_where_they_play() {
     // A second at 44.1 kHz lasts a second on any scale.
     let (song, take) = recorded(&dir, &recording(44_100), SampleRate::Hz44100);
     let first = song.json()["song"]["clips"][0]["id"].clone();
+    let part = song.json()["song"]["clips"][0]["part"].clone();
     assert_eq!(
         layout(&song),
-        json!({"sections": [], "clips": [{"id": first, "start": 0, "end": 48_000.0}]})
+        json!({"sections": [], "clips": [{"id": first, "start": 0, "end": 48_000.0}],
+            "takes": [{"id": take, "part": part, "start": 0, "end": 48_000.0, "source_offset_frames": 0}]})
     );
 
     let verse = section(&song, "Verse", 2);

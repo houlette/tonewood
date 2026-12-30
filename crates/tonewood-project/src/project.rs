@@ -4,14 +4,15 @@ use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use tonewood_dsp::WavLayout;
+use tonewood_dsp::{SampleRate, WavLayout};
 
 use crate::audio;
+use crate::comp::{self, Stretch};
 use crate::disk::{is_dir, sync_dir, Disk, Hook, Step};
 use crate::error::{Context, ProjectError};
 use crate::history::{History, DEFAULT_HISTORY_LIMIT};
 use crate::lock::Lock;
-use crate::model::{Document, Id, Position, Song};
+use crate::model::{Document, Extra, Home, Id, Song};
 use crate::ops::{self, Op};
 use crate::patch::{self, Change};
 use crate::saver::{Message, SaveStatus, Saver};
@@ -454,7 +455,14 @@ impl Project {
     ) -> Result<Id, ProjectError> {
         self.writable()?;
         let layout = audio::layout(source.as_ref())?;
-        self.adopt(source.as_ref(), &layout, "Take added", name, None, timeout)
+        self.adopt(
+            source.as_ref(),
+            &layout,
+            "Take added",
+            name,
+            Vec::new(),
+            timeout,
+        )
     }
 
     /// As [`Self::adopt_take`], and places the take on `part` where it was
@@ -476,7 +484,72 @@ impl Project {
             offset: latency_frames,
             frames: layout.frames.saturating_sub(latency_frames),
         };
-        self.place(source.as_ref(), &layout, part, name, label, heard, timeout)
+        self.place(
+            source.as_ref(),
+            &layout,
+            part,
+            name,
+            label,
+            heard,
+            None,
+            timeout,
+        )
+    }
+
+    /// As [`Self::place_take`] for a take recorded with a run-up to `stretch`
+    /// and on past it, or up to a stop. Only what it has in the stretch is
+    /// heard, in place of what the part had there; all of it can be chosen
+    /// later.
+    #[allow(clippy::too_many_arguments)]
+    pub fn punch_take(
+        &mut self,
+        source: impl AsRef<Path>,
+        part: Id,
+        name: &str,
+        label: &str,
+        latency_frames: u64,
+        stretch: Stretch,
+        timeout: Duration,
+    ) -> Result<Id, ProjectError> {
+        let layout = audio::layout(source.as_ref())?;
+        let heard = Heard {
+            at: layout.spec.time_reference,
+            offset: latency_frames,
+            frames: layout.frames.saturating_sub(latency_frames),
+        };
+        self.place(
+            source.as_ref(),
+            &layout,
+            part,
+            name,
+            label,
+            heard,
+            Some(stretch),
+            timeout,
+        )
+    }
+
+    /// Has `take` heard in `stretch`, counted at the take's own rate, in place
+    /// of what its part has there. As far as the take reaches; refused if it
+    /// has nothing there.
+    pub fn choose_take(
+        &mut self,
+        label: &str,
+        take: Id,
+        stretch: Stretch,
+    ) -> Result<Applied, ProjectError> {
+        self.writable()?;
+        let song = &self.doc.song;
+        let edits = comp::home_of(song, take)
+            .ok_or_else(|| "it is not known where the take was played".to_string())
+            .and_then(|home| {
+                let rate = song.takes.iter().find(|t| t.id == take);
+                let rate = SampleRate::try_from_hz(rate.map_or(0, |t| t.sample_rate))
+                    .map_err(|e| e.to_string())?;
+                comp::choose(song, take, &home, rate, stretch, self.doc.next_id)
+            })
+            .map_err(ProjectError::Invalid)?;
+        self.apply(label, &edits)
     }
 
     /// As [`Self::place_take`] for a file of which only a part is to be heard;
@@ -491,7 +564,16 @@ impl Project {
         timeout: Duration,
     ) -> Result<Id, ProjectError> {
         let layout = audio::layout(source.as_ref())?;
-        self.place(source.as_ref(), &layout, part, name, label, heard, timeout)
+        self.place(
+            source.as_ref(),
+            &layout,
+            part,
+            name,
+            label,
+            heard,
+            None,
+            timeout,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -503,6 +585,7 @@ impl Project {
         name: &str,
         label: &str,
         heard: Heard,
+        punched: Option<Stretch>,
         timeout: Duration,
     ) -> Result<Id, ProjectError> {
         self.writable()?;
@@ -536,13 +619,37 @@ impl Project {
                 "the take is too short to hear anything of it".into(),
             ));
         }
-        let clip = Placing {
+        let home = Home {
             part,
             at: timeline.position_of(tick),
-            offset,
-            frames,
+            source_offset_frames: offset,
+            length_frames: frames,
+            extra: Extra::new(),
         };
-        self.adopt(source, layout, label, name, Some(&clip), timeout)
+        // The ids that adding the take and then its clip give out.
+        let (take, clip) = (self.doc.next_id, self.doc.next_id + 1);
+        let mut edits = vec![Op::SetTakeHome {
+            take,
+            part,
+            at: home.at.clone(),
+            source_offset_frames: offset,
+            length_frames: frames,
+        }];
+        match punched {
+            None => edits.push(Op::AddClip {
+                part,
+                lane: None,
+                take,
+                at: home.at,
+                source_offset_frames: offset,
+                length_frames: frames,
+            }),
+            Some(stretch) => edits.extend(
+                comp::choose(song, take, &home, layout.spec.sample_rate, stretch, clip)
+                    .map_err(ProjectError::Invalid)?,
+            ),
+        }
+        self.adopt(source, layout, label, name, edits, timeout)
     }
 
     fn adopt(
@@ -551,12 +658,10 @@ impl Project {
         layout: &WavLayout,
         label: &str,
         name: &str,
-        clip: Option<&Placing>,
+        placing: Vec<Op>,
         timeout: Duration,
     ) -> Result<Id, ProjectError> {
         let imported = audio::import(&self.disk, &self.root, &self.doc.song, source)?;
-        // The id the first operation gives out.
-        let take = self.doc.next_id;
         let mut ops = vec![Op::AddTake {
             file: imported.file.clone(),
             name: name.to_string(),
@@ -564,14 +669,7 @@ impl Project {
             sample_rate: layout.spec.sample_rate.as_hz(),
             channels: layout.spec.channels,
         }];
-        ops.extend(clip.map(|clip| Op::AddClip {
-            part: clip.part,
-            lane: None,
-            take,
-            at: clip.at.clone(),
-            source_offset_frames: clip.offset,
-            length_frames: clip.frames,
-        }));
+        ops.extend(placing);
         let applied = self.apply(label, &ops)?;
         self.wait_saved(applied.seq, timeout)?;
         self.report
@@ -590,15 +688,6 @@ impl Project {
             .copied()
             .ok_or_else(|| ProjectError::Invalid("no take was added".into()))
     }
-}
-
-/// Where a take goes.
-struct Placing {
-    part: Id,
-    at: Position,
-    /// Frames of the take before it.
-    offset: u64,
-    frames: u64,
 }
 
 /// The part of a file that is to be heard, and where.
