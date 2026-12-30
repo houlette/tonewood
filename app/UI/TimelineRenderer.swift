@@ -2,7 +2,7 @@ import Metal
 import TonewoodShell
 import simd
 
-/// Draws rectangles with Metal.
+/// Draws rectangles with Metal, also with round corners.
 @MainActor
 final class TimelineRenderer {
     static let pixelFormat = MTLPixelFormat.bgra8Unorm
@@ -17,19 +17,39 @@ final class TimelineRenderer {
         #include <metal_stdlib>
         using namespace metal;
 
-        struct Quad { float4 frame; float4 color; };
-        struct Corner { float4 position [[position]]; float4 color; };
+        struct Quad { float4 frame; float4 color; float2 shape; };
+        struct Corner {
+            float4 position [[position]];
+            float4 color;
+            // In points from the middle of the quad.
+            float2 at;
+            float2 half_size [[flat]];
+            float2 shape [[flat]];
+        };
 
         vertex Corner corner(uint vertexID [[vertex_id]], uint instance [[instance_id]],
                              constant Quad *quads [[buffer(0)]],
                              constant float2 &size [[buffer(1)]]) {
             Quad quad = quads[instance];
-            float2 at = quad.frame.xy + float2(vertexID & 1, vertexID >> 1) * quad.frame.zw;
+            float2 side = float2(vertexID & 1, vertexID >> 1);
+            float2 at = quad.frame.xy + side * quad.frame.zw;
             float2 clip = at / size * float2(2, -2) + float2(-1, 1);
-            return { float4(clip, 0, 1), float4(quad.color.rgb * quad.color.a, quad.color.a) };
+            return { float4(clip, 0, 1), float4(quad.color.rgb * quad.color.a, quad.color.a),
+                     (side - 0.5) * quad.frame.zw, quad.frame.zw / 2, quad.shape };
         }
 
-        fragment float4 fill(Corner in [[stage_in]]) { return in.color; }
+        fragment float4 fill(Corner in [[stage_in]]) {
+            float pixel = dfdx(in.at.x);
+            float radius = in.shape.x;
+            float edge = in.shape.y;
+            if (radius == 0 && edge == 0) { return in.color; }
+            // How far outside the outline this is, and so how much of the pixel is inside.
+            float2 corner = abs(in.at) - in.half_size + radius;
+            float outside = length(max(corner, 0)) + min(max(corner.x, corner.y), 0.0) - radius;
+            float covered = saturate(0.5 - outside / pixel);
+            if (edge > 0) { covered -= saturate(0.5 - (outside + edge) / pixel); }
+            return in.color * covered;
+        }
         """
 
     init?(device: MTLDevice? = MTLCreateSystemDefaultDevice()) {
