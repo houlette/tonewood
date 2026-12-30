@@ -4,8 +4,10 @@
 //! It looks ahead, so the gain is already down when a peak arrives:
 //!
 //! 1. How high each sample and the signal on either side of it get is found
-//!    by oversampling, from four times as many samples as the true-peak meter
-//!    uses, and gives the gain that sample needs. Both sides share one gain, so the image stays put.
+//!    by oversampling, and gives the gain that sample needs. It is done twice:
+//!    from four times as many samples as the true-peak meter uses, which sees
+//!    further towards half the sample rate, and exactly as the meter does. The
+//!    higher counts. Both sides share one gain, so the image stays put.
 //! 2. The lowest gain needed is held for 12.5 ms, a half wave at 40 Hz, so
 //!    that it does not wobble along with a bass note, and then let go with a
 //!    time constant of 100 ms.
@@ -17,8 +19,9 @@
 //! pass catches what is left over.
 //!
 //! Music stays under the ceiling by a stricter measure than the standard's.
-//! Full-scale noise right up to half the sample rate, which music does not
-//! have, can be 0.2 dB over by that measure and is still under by the meter's.
+//! Noise right up to half the sample rate, which music does not have, stays
+//! under by the meter's, but the stricter one can find it 0.4 dB over, and 0.7
+//! for a full-scale square wave there that keeps slipping.
 //!
 //! Gains are whole numbers, so averages are exact: once nothing needs
 //! limiting, the signal passes bit for bit, only delayed.
@@ -26,7 +29,7 @@
 use rtsan_standalone::nonblocking;
 
 use crate::sample_rate::SampleRate;
-use crate::true_peak::Interpolator;
+use crate::true_peak::{Interpolator, METER_TAPS};
 
 /// The ceilings a limiter can be set to.
 pub const MIN_CEILING_DBTP: f64 = -20.0;
@@ -48,6 +51,9 @@ const SNAP: u64 = ONE >> 20;
 const TAPS: usize = 128;
 /// From a sample to the newest one its neighbourhood needs.
 const LOOK: usize = TAPS / 2;
+/// From the newest sample to the one the meter's interpolator is given, so that
+/// both look between the same two samples.
+const METER_LAG: usize = LOOK - METER_TAPS / 2;
 
 /// The lowest of the last `len` values.
 struct SlidingMin {
@@ -130,6 +136,8 @@ impl MovingSum {
 /// One pass of look-ahead limiting.
 struct Pass {
     between: [Interpolator<TAPS>; 2],
+    /// As the true-peak meter reads it.
+    metered: [Interpolator<METER_TAPS>; 2],
     /// How high the signal got just before the sample now looked at.
     before: f32,
     hold: SlidingMin,
@@ -150,6 +158,7 @@ impl Pass {
         let unity = ONE * (len * len) as u64;
         Self {
             between: [Interpolator::new(rate), Interpolator::new(rate)],
+            metered: [Interpolator::new(rate), Interpolator::new(rate)],
             before: 0.0,
             // At least the ramp and the samples that shape the signal on
             // either side of a peak.
@@ -177,15 +186,21 @@ impl Pass {
     #[nonblocking]
     fn next(&mut self, frame: [f32; 2], target: f64) -> ([f32; 2], f64) {
         let len = self.audio.len();
-        let seen = if self.pos >= LOOK {
-            self.pos - LOOK
-        } else {
-            self.pos + len - LOOK
+        let ago = |frames: usize| {
+            if self.pos >= frames {
+                self.pos - frames
+            } else {
+                self.pos + len - frames
+            }
         };
-        let [l, r] = self.audio[seen];
-        let after = self.between[0]
-            .next(frame[0])
-            .max(self.between[1].next(frame[1]));
+        let [l, r] = self.audio[ago(LOOK)];
+        let lagging = self.audio[ago(METER_LAG)];
+        let mut after = 0.0_f32;
+        for side in 0..2 {
+            after = after
+                .max(self.between[side].next(frame[side]))
+                .max(self.metered[side].next(lagging[side]));
+        }
         let peak = f64::from(self.before.max(after).max(l.abs()).max(r.abs()));
         self.before = after;
         let needed = if peak > target {
@@ -216,6 +231,7 @@ impl Pass {
     #[nonblocking]
     fn reset(&mut self) {
         self.between.iter_mut().for_each(Interpolator::reset);
+        self.metered.iter_mut().for_each(Interpolator::reset);
         self.before = 0.0;
         self.hold.reset();
         self.held = ONE;
@@ -435,6 +451,39 @@ mod tests {
             }
         }
         println!("closest: music {:.3} dB, noise {:.3} dB", worst.0, worst.1);
+    }
+
+    /// The meter and the limiter must agree on sound close to half the sample
+    /// rate, where interpolators of different lengths do not.
+    #[test]
+    fn bright_noise_stays_under_by_the_meter() {
+        for rate in SampleRate::ALL {
+            let mut limiter = TruePeakLimiter::new(rate, -1.0);
+            for seed in 1..=6_u64 {
+                for over_db in [3.0, 9.0, 18.0] {
+                    let gain = 10.0_f64.powf(over_db / 20.0);
+                    let mut state = seed * 0x9e37_79b9;
+                    let white: Vec<f64> = (0..8_002).map(|_| gain * random(&mut state)).collect();
+                    // Differences lean towards the highs, more so each time.
+                    let rising: Vec<f64> = white.windows(2).map(|w| (w[1] - w[0]) / 2.0).collect();
+                    let steep: Vec<f64> = rising.windows(2).map(|w| (w[1] - w[0]) / 2.0).collect();
+                    let sides = [[&white, &rising], [&rising, &steep], [&steep, &white]];
+                    for (i, sides) in sides.into_iter().enumerate() {
+                        let [l, r] = sides
+                            .map(|x| x.iter().take(8_000).map(|&x| x as f32).collect::<Vec<_>>());
+                        limiter.reset();
+                        let [l, r] = limit(&mut limiter, &l, &r);
+                        let mut meter = LoudnessMeter::new(rate);
+                        meter.process(&l, &r);
+                        let peak = meter.finish().true_peak;
+                        assert!(
+                            peak <= -1.0,
+                            "{i}, seed {seed}, +{over_db} at {rate:?}: {peak} dBTP"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

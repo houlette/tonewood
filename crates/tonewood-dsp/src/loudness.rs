@@ -21,7 +21,7 @@ use std::f64::consts::PI;
 use rtsan_standalone::nonblocking;
 
 use crate::sample_rate::SampleRate;
-use crate::true_peak::Interpolator;
+use crate::true_peak::{Interpolator, METER_TAPS};
 use crate::verify::linear_to_dbfs;
 
 /// 10 ms slots in the momentary and short-term windows.
@@ -34,9 +34,6 @@ const RELATIVE_GATE: f64 = -10.0;
 const BINS_PER_LU: f64 = 100.0;
 /// From the absolute gate to +10 LUFS; anything louder shares the last bin.
 const BINS: usize = 8_000;
-
-/// Original samples each interpolated one is made from.
-const TAPS: usize = 32;
 
 /// Mean square, summed over the sides, as LUFS; silence is `-inf`.
 #[inline]
@@ -112,7 +109,7 @@ fn k_weighting(rate: SampleRate) -> [Biquad; 2] {
 
 /// The largest absolute value of one side, between its samples too.
 struct TruePeak {
-    between: Interpolator<TAPS>,
+    between: Interpolator<METER_TAPS>,
     peak: f32,
 }
 
@@ -308,7 +305,7 @@ impl LoudnessMeter {
     #[nonblocking]
     pub fn finish(&mut self) -> LoudnessReport {
         for peak in &mut self.peaks {
-            for _ in 0..TAPS {
+            for _ in 0..METER_TAPS {
                 peak.next(0.0);
             }
         }
