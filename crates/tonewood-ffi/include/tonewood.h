@@ -746,8 +746,10 @@ int32_t tonewood_alias_at(const struct TonewoodBridge *bridge,
 // `tonewood_string_free`; null if there is no song. An object of: `sections`
 // in playing order, with `id`, `name`, `first_bar` (the song's first is 1) and
 // `bars`; and `clips`, those that play, with `id`, `start` and `end` in frames
-// at `TONEWOOD_LAYOUT_RATE`, whatever rate the song plays at. Does not wait
-// for the disk.
+// at `TONEWOOD_LAYOUT_RATE`, whatever rate the song plays at; and `takes`,
+// where each recording was played as a whole, heard there or not: `id`, `part`,
+// `start`, `end` and `source_offset_frames`, its frame at `start`. Does not
+// wait for the disk.
 //
 // # Safety
 // `song` must be null or an open song.
@@ -931,6 +933,40 @@ void tonewood_song_add_played(const struct TonewoodSong *song,
                               uint64_t frames,
                               struct TonewoodSongResult *result);
 
+// As `tonewood_song_add_take`, for a take that was only meant for the stretch
+// from transport frame `from_frame` up to `to_frame` and was played along to
+// before and after it. What the part had there gives way, with a crossfade on
+// each side; the rest of the take stays in the song, to be chosen later with
+// `tonewood_song_choose_take`. Refused if the take ends before the stretch.
+//
+// # Safety
+// As for `tonewood_song_add_take`.
+void tonewood_song_add_punched(const struct TonewoodSong *song,
+                               const char *path,
+                               uint64_t part,
+                               const char *name,
+                               const char *label,
+                               uint32_t latency_frames,
+                               uint64_t from_frame,
+                               uint64_t to_frame,
+                               struct TonewoodSongResult *result);
+
+// Has the recording `take` heard from frame `from_frame` up to `to_frame` of
+// the song, counted at the recording's own sample rate, in place of what its
+// part has there, as one undo step called `label`. As far as the recording
+// reaches; refused if it has nothing there, or if it is not known where it was
+// played. Does not wait for the disk.
+//
+// # Safety
+// `song` must be null or an open song, `label` null or a C string, `result`
+// null or writable.
+void tonewood_song_choose_take(const struct TonewoodSong *song,
+                               const char *label,
+                               uint64_t take,
+                               uint64_t from_frame,
+                               uint64_t to_frame,
+                               struct TonewoodSongResult *result);
+
 // Where transport frame `frame` lies in the active arrangement. Never waits
 // for the disk; meant to be called every frame.
 //
@@ -979,6 +1015,21 @@ int32_t tonewood_song_bars(const struct TonewoodSong *song,
 // # Safety
 // `bridge` must be null or live, `song` null or an open song.
 uint64_t tonewood_set_song(const struct TonewoodBridge *bridge, const struct TonewoodSong *song);
+
+// As `tonewood_set_song`, but with nothing of `part`'s own recordings from
+// transport frame `from_frame` up to `to_frame`, at `sample_rate_hz`: what to
+// play along with while that is recorded anew. The song itself does not
+// change; give it again with `tonewood_set_song` afterwards. Returns 0 if
+// there is no such part or rate.
+//
+// # Safety
+// `bridge` must be null or live, `song` null or an open song.
+uint64_t tonewood_set_song_without(const struct TonewoodBridge *bridge,
+                                   const struct TonewoodSong *song,
+                                   uint64_t part,
+                                   uint32_t sample_rate_hz,
+                                   uint64_t from_frame,
+                                   uint64_t to_frame);
 
 #ifdef __cplusplus
 }  // extern "C"

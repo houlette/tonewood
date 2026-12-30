@@ -197,6 +197,17 @@ public final class Engine {
         expect(tonewood_set_song(bridge, song?.handle), done)
     }
 
+    /// As `setSong`, but with nothing of a part's recordings in a stretch of
+    /// transport frames: what to play along with while that is recorded anew.
+    public func setSong(
+        _ song: SongFile, without part: BandPart.ID, in stretch: Range<UInt64>, sampleRate: Double,
+        done: Completion? = nil
+    ) {
+        expect(
+            tonewood_set_song_without(
+                bridge, song.handle, part, UInt32(sampleRate), stretch.lowerBound, stretch.upperBound), done)
+    }
+
     /// -1 is all "me", 1 all "band".
     public func setTilt(_ tilt: Float, done: Completion? = nil) {
         expect(tonewood_set_tilt(bridge, tilt), done)

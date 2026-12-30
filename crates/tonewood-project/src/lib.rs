@@ -15,6 +15,7 @@
 //! ```
 
 mod audio;
+mod comp;
 mod disk;
 pub mod effects;
 mod error;
@@ -31,6 +32,7 @@ mod store;
 pub mod timeline;
 mod validate;
 
+pub use comp::{home_of, without, Stretch};
 pub use disk::{Hook, Step};
 pub use effects::EffectKind;
 pub use error::ProjectError;

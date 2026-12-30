@@ -141,6 +141,13 @@ final class ShellPictures: XCTestCase {
         for _ in 0..<5 { model.undo() }
         XCTAssertTrue(model.tone.allSatisfy { $0.value == 0 })
         XCTAssertFalse(model.parts.contains { $0.soloOrMute != nil || $0.level != 0 })
+        // The lanes of a part with takes, and bars to record.
+        model.selectedPart = try XCTUnwrap(model.recordings.first { $0.problem == nil }).part
+        XCTAssertFalse(model.takes.isEmpty)
+        model.choose(bars: 3, to: 4)
+        try save(RootView(model: model), "18-takes", size: CGSize(width: 1710, height: 1040))
+        try save(RecordView(model: model), "19-record-some-bars", size: nil)
+        model.forgetBars()
         guard let renderer = TimelineRenderer() else { return }
         let pixels = try draw(
             model.background(of: Timeline(width: 1200, height: 480)), with: renderer, width: 1200, height: 480)

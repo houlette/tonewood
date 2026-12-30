@@ -22,6 +22,7 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(titles("MOTU"), ["Set up inputs and outputs"])
         XCTAssertEqual(titles("lyrics"), ["Go to Write"])
         XCTAssertEqual(titles("bpm"), ["Change title, key or tempo"])
+        XCTAssertEqual(titles("retake"), ["Try again (retake)"])
         XCTAssertEqual(titles("kazoo"), [])
         XCTAssertEqual(Set(all.map(\.id)).count, all.count)
     }
@@ -323,6 +324,16 @@ final class LogicTests: XCTestCase {
         }
     }
 
+    func testTheBarUnderThePointerIsTheOneDrawnThere() {
+        for start in [0.0, 3.37] {
+            let timeline = Timeline(width: 1_001, height: 40, start: start)
+            for bar in [0.0, 4.5, 12.25] {
+                XCTAssertEqual(timeline.bar(atX: timeline.x(ofBar: bar)), bar, accuracy: 1e-9)
+            }
+        }
+        XCTAssertEqual(Timeline(width: 0, height: 0).bar(atX: 5), 0)
+    }
+
     func testSectionsAreCommandsWhateverTheyAreCalled() {
         let sections = ["Track", "Chorus", "Bridge", "Chorus"].enumerated().map {
             SongSection(id: UInt64($0), name: $1, firstBar: 8 * $0 + 1, bars: 8)
@@ -332,7 +343,7 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(
             Command.matching("go to chorus", in: all).map(\.title),
             ["Go to Chorus at bar 9", "Go to Chorus at bar 25"])
-        XCTAssertEqual(Command.matching("bridge", in: all).map(\.action), [.section(2)])
+        XCTAssertEqual(Command.matching("bridge", in: all).map(\.action), [.section(2), .choose(2)])
     }
 
     func testTemposAreWrittenWithoutNeedlessDecimals() {

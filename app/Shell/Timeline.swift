@@ -49,6 +49,9 @@ public struct Timeline: Equatable {
     /// Where a bar is, from 0 and in parts of a bar.
     public func x(ofBar bar: Double) -> Double { bar * barWidth - scrolled }
 
+    /// Which bar is there, the other way round.
+    public func bar(atX x: Double) -> Double { barWidth > 0 ? (x + scrolled) / barWidth : 0 }
+
     /// Everything behind the playhead, back to front. `beatsInBars` starts with
     /// the first bar that shows, and `page` has all that do.
     func background(
@@ -98,7 +101,7 @@ public struct Timeline: Equatable {
         let outerRight = to <= width && block.end <= page.end ? right : width + beyond
         let (y, wide) = (top + Self.blockInset, outerRight - outerLeft)
         let tall = max(0, lane - 2 * Self.blockInset - 1)
-        let name = min(tall, Self.nameHeight)
+        let name = block.title.isEmpty ? 0 : min(tall, Self.nameHeight)
         // Amber warns, like everywhere.
         let edge = rgba(block.problem == nil ? color : 0xF7BD27, 1)
         let radius = min(Self.blockRadius, wide / 2, tall / 2)
@@ -107,9 +110,9 @@ public struct Timeline: Equatable {
         }
         quads.append(box(tall, rgba(0x181512, 1), 0))
         quads.append(box(tall, edge * SIMD4(1, 1, 1, 0.14), 0))
-        quads.append(box(name, rgba(0x15100D, 1), 0))
+        if name > 0 { quads.append(box(name, rgba(0x15100D, 1), 0)) }
         // Only the top corners of the name's strip are round.
-        if name < tall {
+        if name > radius, name < tall {
             quads.append(
                 Quad(x: outerLeft, y: y + radius, width: wide, height: name - radius, color: rgba(0x15100D, 1)))
         }

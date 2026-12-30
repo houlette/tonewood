@@ -22,6 +22,7 @@ const PEAKS_MAX: usize = 1 << 20;
 struct Layout<'a> {
     sections: Vec<LaidSection<'a>>,
     clips: Vec<LaidClip>,
+    takes: Vec<LaidTake>,
 }
 
 #[derive(Serialize)]
@@ -37,6 +38,15 @@ struct LaidClip {
     id: u64,
     start: i64,
     end: f64,
+}
+
+#[derive(Serialize)]
+struct LaidTake {
+    id: u64,
+    part: u64,
+    start: i64,
+    end: f64,
+    source_offset_frames: u64,
 }
 
 fn timeline(song: &Song) -> Option<Timeline> {
@@ -61,31 +71,54 @@ fn layout(song: &Song) -> Option<Layout<'_>> {
             })
         })
         .collect();
+    // Recordings are never stretched, whatever the tempo does.
+    let lasting = |frames: u64, rate: u32| {
+        frames as f64 * f64::from(TONEWOOD_LAYOUT_RATE) / f64::from(rate.max(1))
+    };
     let clips = song
         .clips
         .iter()
         .filter_map(|clip| {
             let take = song.takes.iter().find(|t| t.id == clip.take)?;
-            // Recordings are never stretched, whatever the tempo does.
             let start = map.sample_of(timeline.tick_of(&clip.at)?);
-            let length = clip.length_frames as f64 * f64::from(TONEWOOD_LAYOUT_RATE)
-                / f64::from(take.sample_rate.max(1));
             Some(LaidClip {
                 id: clip.id,
                 start,
-                end: start as f64 + length,
+                end: start as f64 + lasting(clip.length_frames, take.sample_rate),
             })
         })
         .collect();
-    Some(Layout { sections, clips })
+    let takes = song
+        .takes
+        .iter()
+        .filter_map(|take| {
+            let home = tonewood_project::home_of(song, take.id)?;
+            song.part(home.part)?;
+            let start = map.sample_of(timeline.tick_of(&home.at)?);
+            Some(LaidTake {
+                id: take.id,
+                part: home.part,
+                start,
+                end: start as f64 + lasting(home.length_frames, take.sample_rate),
+                source_offset_frames: home.source_offset_frames,
+            })
+        })
+        .collect();
+    Some(Layout {
+        sections,
+        clips,
+        takes,
+    })
 }
 
 /// Where things lie in the active arrangement, as JSON to be freed with
 /// `tonewood_string_free`; null if there is no song. An object of: `sections`
 /// in playing order, with `id`, `name`, `first_bar` (the song's first is 1) and
 /// `bars`; and `clips`, those that play, with `id`, `start` and `end` in frames
-/// at `TONEWOOD_LAYOUT_RATE`, whatever rate the song plays at. Does not wait
-/// for the disk.
+/// at `TONEWOOD_LAYOUT_RATE`, whatever rate the song plays at; and `takes`,
+/// where each recording was played as a whole, heard there or not: `id`, `part`,
+/// `start`, `end` and `source_offset_frames`, its frame at `start`. Does not
+/// wait for the disk.
 ///
 /// # Safety
 /// `song` must be null or an open song.
