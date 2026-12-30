@@ -446,15 +446,15 @@ final class AppModelTests: XCTestCase {
         let model = try makeModel()
         model.openSong(at: url)
         try await wait(model, "opened") { model.song != nil }
-        // Before any of the recording has been read.
         XCTAssertEqual(model.recordings.map(\.title), ["Take 3000"])
         XCTAssertEqual(model.recordings[0].part, model.parts[0].id)
         // Two seconds at 120 are one bar of the twelve.
         XCTAssertEqual(model.recordings[0].to, 1.0 / 12, accuracy: 1e-6)
         let timeline = Timeline(width: 1200, height: 600)
-        let unread = model.background(of: timeline).count
         try await wait(model, "its outline") { model.outlinesRead == 1 }
-        XCTAssertEqual(model.background(of: timeline).count, unread + 100)
+        // As wide as a bar, and one point each.
+        let columns = { model.background(of: timeline).filter { $0.frame.z == 1 && $0.color.w == 0.9 }.count }
+        XCTAssertEqual(columns(), 100)
         XCTAssertNil(model.recordings[0].problem)
 
         // A piece that is not the next one, or of a recording undone meanwhile.
@@ -469,7 +469,8 @@ final class AppModelTests: XCTestCase {
         // It lasts as long at any tempo, so it takes up more bars.
         model.setTempo("240")
         XCTAssertEqual(model.recordings[0].to, 2.0 / 12, accuracy: 1e-6)
-        XCTAssertEqual(model.background(of: timeline).count, unread + 200, "read again for nothing")
+        XCTAssertEqual(columns(), 200)
+        XCTAssertEqual(model.outlinesRead, 1, "read again for nothing")
         model.undo()
         XCTAssertEqual(model.recordings[0].to, 1.0 / 12, accuracy: 1e-6)
 
