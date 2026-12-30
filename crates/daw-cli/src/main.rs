@@ -4,6 +4,7 @@
 
 mod amp_checks;
 mod amp_cmd;
+mod automation_checks;
 mod bridge_checks;
 mod cabinet_checks;
 mod cabinet_cmd;
@@ -23,6 +24,8 @@ mod graph_checks;
 mod hardware;
 mod headphones;
 mod loudness_checks;
+mod master_checks;
+mod master_cmd;
 mod modulate_checks;
 mod modulate_cmd;
 mod monitor_checks;
@@ -415,6 +418,7 @@ fn run_verify(json: bool) -> bool {
     // 77-80. P4.3 convolution reverb: null, timing, files, automation
     // 81-84. P4.3 channel delay: timing, null, ducking, automation
     // 85-89. P4.3 chorus, phaser, tremolo: beat, depth, notches, null, automation
+    // 90-94. P6.1 automation: rule, block size and locate, sections, null, fade
     // Last: P6.2 loudness and true-peak calibration, true-peak limiter
     for c in graph_checks::run_graph_checks()
         .into_iter()
@@ -437,7 +441,9 @@ fn run_verify(json: bool) -> bool {
         .chain(convolve_checks::run_convolve_checks())
         .chain(delay_checks::run_delay_checks())
         .chain(modulate_checks::run_modulate_checks())
+        .chain(automation_checks::run_automation_checks())
         .chain(loudness_checks::run_loudness_checks())
+        .chain(master_checks::run_master_checks())
         .chain(organ_checks::run_organ_checks())
     {
         results.push(GateResult {
@@ -633,6 +639,12 @@ fn print_usage() {
            daw-cli modulate --input <PATH> --output <PATH> --kind chorus|phaser|tremolo\n\
                       [--rate <HZ> | --note 1/8 --bpm 120] [--depth 0.5] [--width <0-1>]\n\
                       [--feedback 0.3 (phaser)] [--shape 0 (tremolo)] [--blend <0-1>]\n\
+                      [--bit-depth 32f|24]\n\
+           daw-cli master --input <PATH> --output <PATH> [--eq <BAND> ...]\n\
+                      [--mono-below <HZ>] [--width <0-2>] [--ceiling -1.0 | --no-limiter]\n\
+                      [--multiband 3|4 [--crossovers 120,1000,6000]\n\
+                       [--band <N>:<THRESHOLD>:<RATIO>[:<GAIN>[:<ATTACK>:<RELEASE>]] ...]]\n\
+                      [--glue <THRESHOLD> [--glue-ratio 2] [--glue-makeup 0]]\n\
                       [--bit-depth 32f|24]\n\
            daw-cli organ --output <PATH> --notes C3,E3,G3[@<start>[+<secs>]] [--lower-notes <LIST>]\n\
                       [--pedals C1] [--drawbars 888000000] [--lower-drawbars <9 digits>]\n\
@@ -1143,6 +1155,13 @@ fn main() -> ExitCode {
             }
         },
         "saturate" => match saturate_cmd::run_saturate_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        "master" => match master_cmd::run_master_cmd(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");

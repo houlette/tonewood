@@ -7,6 +7,9 @@ use rtsan_standalone::nonblocking;
 
 use crate::sample_rate::SampleRate;
 
+/// How many samples the true-peak meter makes each point from. The limiter reads
+/// with as many too, so that the two agree.
+pub(crate) const METER_TAPS: usize = 32;
 const MAX_PHASES: usize = 7;
 /// Kaiser window: pass band to beyond 20 kHz at 44.1 kHz.
 const KAISER_BETA: f64 = 5.0;
