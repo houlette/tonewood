@@ -78,7 +78,7 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # convolution reverb null, timing, files and automation,
 # delay timing, null, ducking and automation,
 # tremolo beat and depth, phaser notches, modulation null and automation,
-# electric piano pitch, silence, velocity, block size and cost,
+# electric piano and synth pitch, silence, velocity, block size and cost,
 # tuner notes, strobe and silence,
 # loudness and true-peak limiter)
 cargo run -p daw-cli -- verify
@@ -444,7 +444,9 @@ cargo run -p daw-cli -- project render "River.songproj" --out test-renders/river
 
 It is not part of live playback or the song file yet, and nobody has judged it by ear.
 
-### Electric piano (P3.4, headless)
+### Electric piano and synth (P3.4, headless)
+
+Both are played with the same events (`KeyEvent`: notes with a velocity, the sustain pedal, all off) and can run on the audio thread.
 
 `ElectricPiano` models struck tines (Rhodes character) or reeds (Wurlitzer character). Each key has a bar of its own that swings in three modes past its pickup.
 
@@ -453,6 +455,12 @@ It is not part of live playback or the song file yet, and nobody has judged it b
 - **Dampers and pedal:** notes ring until key and pedal are up. The pedal is up or down, with no half-way.
 - **Settings:** `bark` (how near the pickup is), `bell` (the upper modes), and a tremolo that goes up and down or from side to side.
 - The output is 15 frames late. What comes back as wrong notes from above half the sample rate is more than 120 dB down.
+
+`Synth` has 16 voices, each with two wavetable oscillators and up to five detuned copies, a filter (24 or 12 dB low pass, band pass, high pass), an envelope each for level and filter, and one LFO for pitch, cutoff and wave.
+
+- **Waves:** four sets of four shapes to blend between: analog (sine, triangle, saw, square), pulse widths, vowel-like and glassy. All are worked out in code, in versions with fewer overtones for higher notes. The wrong notes measured are at least 65 dB down at C1, the worst, and less the higher the note.
+- **More than 16 notes:** the quietest note that was let go makes room, or else the oldest. It fades out first, so the new one starts 3 ms late.
+- **Settings** glide while notes sound, except wave, semitones, unison, width and filter kind, which are for the next notes.
 
 ```bash
 # Chords on the tines, hit hard, with the pedal and a stereo tremolo
@@ -463,13 +471,14 @@ cargo run --release -p daw-cli -- electric-piano --output test-renders/tines.wav
 cargo run --release -p daw-cli -- electric-piano --output test-renders/reed.wav --kind reed \
   --notes C3:110,G3:60@0.5+0.4,E4:90@1
 
+cargo run --release -p daw-cli -- synth --output test-renders/pad.wav --preset pad --chords C,Am7,Fmaj7,G
 ```
 
-**Cost:** `verify` measures it. On a shared Linux VM, all 73 tines ringing took about 5% of one core.
+**Cost:** `verify` measures it. On a shared Linux VM, all 73 tines ringing took about 5% of one core, and so did 16 synth voices with five copies each.
 
-**Not done:** playing from a keyboard, a MIDI file or a song, saving in the song file, and any UI. There is no volume control, so many hard notes can go over 0 dBFS.
+**Not done:** playing from a keyboard, a MIDI file or a song, saving in the song file, and any UI. There is no pitch bend, mod wheel or glide between notes in the synth, and no volume control in either, so many hard notes can go over 0 dBFS.
 
-**Simpler than the instruments:** one pickup curve for tines and reeds, no tone bar beating against the tine, no hammer or damper noise, no amplifier or speaker (put `amp` after it for that). Decay times, hammer times and levels are chosen, not measured, and nobody has listened to any of it.
+**Simpler than the instruments:** one pickup curve for tines and reeds, no tone bar beating against the tine, no hammer or damper noise, no amplifier or speaker (put `amp` after it for that). Decay times, hammer times, levels and presets are chosen, not measured, and nobody has listened to any of it.
 
 ---
 

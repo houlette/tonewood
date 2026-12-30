@@ -34,6 +34,7 @@ pub mod signal;
 pub mod smoothing;
 pub mod spectrum;
 pub mod studio_room;
+pub mod synth;
 pub mod tempo_map;
 pub mod transient;
 mod true_peak;
@@ -41,6 +42,7 @@ pub mod tuner;
 pub mod verify;
 pub mod wav;
 pub mod wav_stream;
+mod wavetable;
 
 pub use amp::{Amp, AmpKind, AmpSettings, AMP_GAIN, AMP_OUTPUT_DB, AMP_TONE_DB};
 pub use buffer::{MasterBusAccumulator64, PlanarAudioBuffer};
@@ -98,6 +100,10 @@ pub use spectrum::{
     spectrum_hz, Averaging, Spectrum, SpectrumAnalyzer, SPECTRUM_HZ, SPECTRUM_POINTS,
 };
 pub use studio_room::{StudioRoom, StudioRooms};
+pub use synth::{
+    Synth, SynthEnvelope, SynthFilter, SynthFilterKind, SynthLfo, SynthOscillator, SynthPreset,
+    SynthSettings, MOST_UNISON, STEAL_SECS, SYNTH_CUTOFF_HZ, SYNTH_LFO_HZ, SYNTH_VOICES,
+};
 pub use tempo_map::{
     Beat, MeterChange, TempoChange, TempoMap, TempoMapError, MAX_BEND, MAX_MAP_TICK,
     TICKS_PER_QUARTER,
@@ -114,3 +120,4 @@ pub use wav::{read_bwf_wav, write_bwf_wav, DecodedWav, WavBitDepth, WavError, Wa
 pub use wav_stream::{
     decode_interleaved, encode_interleaved, read_bwf_layout, BwfStreamWriter, WavLayout,
 };
+pub use wavetable::SynthWave;

@@ -645,6 +645,12 @@ fn print_usage() {
                       [--kind tine|reed] [--bark 0.5] [--bell 0.5]\n\
                       [--tremolo 0 [--tremolo-hz 5] [--pan on|off]]\n\
                       [--duration-secs 4] [--sample-rate 48000] [--bit-depth 32f|24]\n\
+           daw-cli synth --output <PATH> --notes ... | --chords ... (as electric-piano)\n\
+                      [--preset saw|bass|pad|pluck|glass] [--wave analog|pulse|vocal|glass]\n\
+                      [--position <0-1>] [--second <0-1>] [--unison 1-5] [--detune <CENTS>]\n\
+                      [--filter low24|low12|band|high] [--cutoff <HZ>] [--resonance <0-1>]\n\
+                      [--filter-envelope <OCTAVES>] [--attack <SECS>] [--release <SECS>]\n\
+                      [--lfo-hz 5] [--vibrato <CENTS>] [--wobble <OCTAVES>]\n\
            daw-cli project new <NAME.songproj> [--title <TITLE>]\n\
            daw-cli project info|check <NAME.songproj>\n\
            daw-cli project click <NAME.songproj> --out <PATH> [--sample-rate 48000] [--cues]\n\
@@ -1111,6 +1117,13 @@ fn main() -> ExitCode {
             }
         },
         "electric-piano" => match keys_cmd::run_electric_piano_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        "synth" => match keys_cmd::run_synth_cmd(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");

@@ -1,4 +1,4 @@
-//! What the electric piano is played with.
+//! What the electric piano and the synth are played with.
 
 /// From a keyboard or a sequence. Keys and velocities are as in MIDI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

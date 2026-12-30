@@ -1,10 +1,13 @@
-//! P3.4 headless checks of the electric piano.
+//! P3.4 headless checks of the electric piano and the synth.
 
 use std::f64::consts::TAU;
 use std::path::Path;
 use std::time::Instant;
 
-use tonewood_dsp::{ElectricPiano, KeyEvent, PianoKind, PianoSettings, SampleRate, TimedKeyEvent};
+use tonewood_dsp::{
+    ElectricPiano, KeyEvent, PianoKind, PianoSettings, SampleRate, Synth, SynthPreset,
+    SynthSettings, TimedKeyEvent, MOST_UNISON, SYNTH_VOICES,
+};
 
 use crate::graph_checks::GraphCheck;
 use crate::project_checks::{ensure, run, Outcome};
@@ -54,8 +57,12 @@ fn check_pitch(_: &Path) -> Outcome {
             );
             in_tune(&l, rate.as_f64())?;
         }
+        let mut settings = SynthSettings::default();
+        settings.oscillators[1].level = 0.0;
+        Synth::new(rate, settings).process(&mut l, &mut r, &[on(69, 100, 0)]);
+        in_tune(&l, rate.as_f64())?;
     }
-    Ok("A4 at 440 Hz on tines and reeds, at every rate".to_string())
+    Ok("A4 at 440 Hz on tines, reeds and the synth, at every rate".to_string())
 }
 
 fn check_silence(_: &Path) -> Outcome {
@@ -65,6 +72,9 @@ fn check_silence(_: &Path) -> Outcome {
             ElectricPiano::new(rate, PianoSettings::of(kind)).process(&mut l, &mut r, &[]);
             ensure(l.iter().chain(&r).all(|&x| x == 0.0), "no key, but a sound")?;
         }
+        let (mut l, mut r) = (vec![1.0; 9600], vec![1.0; 9600]);
+        Synth::new(rate, SynthSettings::default()).process(&mut l, &mut r, &[]);
+        ensure(l.iter().chain(&r).all(|&x| x == 0.0), "no key, but a sound")?;
     }
     Ok("no key down: silence".to_string())
 }
@@ -114,9 +124,25 @@ fn worst_piano(block: usize) -> Vec<f32> {
     })
 }
 
+fn synth(settings: SynthSettings, events: &[TimedKeyEvent], block: usize) -> Vec<f32> {
+    let mut synth = Synth::new(SampleRate::Hz48000, settings);
+    in_blocks(block, events, |l, r, e| synth.process(l, r, e))
+}
+
+/// Twice as many notes as there are voices, with all the copies there are.
+fn worst_synth(block: usize) -> Vec<f32> {
+    let settings = SynthSettings {
+        unison: MOST_UNISON,
+        ..SynthSettings::of(SynthPreset::Pad)
+    };
+    let events: Vec<_> = (0..2 * SYNTH_VOICES as u32)
+        .map(|i| on(30 + 2 * i as u8, 110, i * 301))
+        .collect();
+    synth(settings, &events, block)
+}
+
 fn check_blocks(_: &Path) -> Outcome {
-    {
-        let play = worst_piano;
+    for play in [worst_piano, worst_synth] {
         let whole = play(FRAMES);
         ensure(whole.iter().all(|x| x.is_finite()), "not a number")?;
         ensure(whole == play(FRAMES), "two renders differ")?;
@@ -127,7 +153,7 @@ fn check_blocks(_: &Path) -> Outcome {
             )?;
         }
     }
-    Ok("every key: the same every time, at any block size".to_string())
+    Ok("every key, and notes taking voices: the same every time, at any block size".to_string())
 }
 
 fn check_velocity(_: &Path) -> Outcome {
@@ -174,14 +200,18 @@ fn cost(play: impl Fn(usize) -> Vec<f32>) -> f64 {
 }
 
 fn check_cost(_: &Path) -> Outcome {
-    let piano = cost(worst_piano);
+    // Works out the waves first.
+    let plain: Vec<_> = (0..8).map(|i| on(48 + 3 * i, 100, 0)).collect();
+    let chord = |block| synth(SynthSettings::default(), &plain, block);
+    chord(64);
+    let [piano, most, eight] = [cost(worst_piano), cost(worst_synth), cost(chord)];
     // Unoptimised builds say nothing about the cost.
     ensure(
-        cfg!(debug_assertions) || piano < 50.0,
-        &format!("{piano:.1}% of real time"),
+        cfg!(debug_assertions) || piano.max(most) < 50.0,
+        &format!("{piano:.1}% and {most:.1}% of real time"),
     )?;
     Ok(format!(
-        "of one core at 48 kHz: 73 tines {piano:.1}%{}",
+        "of one core at 48 kHz: 73 tines {piano:.1}%, synth with 16 voices of 5 copies {most:.1}%, with 8 of one {eight:.1}%{}",
         if cfg!(debug_assertions) {
             " (debug build)"
         } else {

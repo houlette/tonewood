@@ -1,10 +1,10 @@
-//! What the tests of the electric piano need: playing notes, and
+//! What the tests of the electric piano and the synth share: playing notes, and
 //! measuring what comes out.
 #![allow(dead_code)]
 
 use std::f64::consts::{PI, TAU};
 
-use tonewood_dsp::{ElectricPiano, KeyEvent, TimedKeyEvent};
+use tonewood_dsp::{ElectricPiano, KeyEvent, Synth, TimedKeyEvent};
 
 pub const SR: f64 = 48_000.0;
 
@@ -45,6 +45,12 @@ pub trait Plays {
 }
 
 impl Plays for ElectricPiano {
+    fn play(&mut self, left: &mut [f32], right: &mut [f32], events: &[TimedKeyEvent]) {
+        self.process(left, right, events);
+    }
+}
+
+impl Plays for Synth {
     fn play(&mut self, left: &mut [f32], right: &mut [f32], events: &[TimedKeyEvent]) {
         self.process(left, right, events);
     }
