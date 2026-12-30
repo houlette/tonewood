@@ -12,7 +12,7 @@ use tonewood_project::{inspect, EffectKind, Id, Op, Project, ProjectError, Song}
 
 const WAIT: Duration = Duration::from_secs(60);
 
-fn settings_line(settings: &Settings) -> String {
+pub(crate) fn settings_line(settings: &Settings) -> String {
     let each = settings.iter().map(|(name, value)| match value.as_str() {
         Some(word) => format!("{name}={word}"),
         None => format!("{name}={value}"),
@@ -63,7 +63,7 @@ pub fn print_effects(song: &Song) -> bool {
     any
 }
 
-fn describe(param: &Param) -> String {
+pub(crate) fn describe(param: &Param) -> String {
     match param.range {
         Range::Number(low, high, start) => format!("{low} to {high}, starts at {start}"),
         Range::Choice(names, start) => {
@@ -71,6 +71,9 @@ fn describe(param: &Param) -> String {
             format!("{}, starts at {start}", names.join("|"))
         }
         Range::Switch(start) => format!("true|false, starts at {start}"),
+        Range::Drawbars(count, start) => {
+            format!("{count} drawbars, each 0 to 8, starts at {start:0count$}")
+        }
     }
 }
 
@@ -90,7 +93,7 @@ fn print_kinds() {
     );
 }
 
-fn find_owner(song: &Song, part: &str, lane: Option<&str>) -> Result<Id, String> {
+pub(crate) fn find_owner(song: &Song, part: &str, lane: Option<&str>) -> Result<Id, String> {
     let is = |name: &str, wanted: &str| name.eq_ignore_ascii_case(wanted);
     let found = song.parts.iter().find(|p| is(&p.name, part));
     let found = found.ok_or_else(|| {
@@ -112,7 +115,7 @@ fn find_owner(song: &Song, part: &str, lane: Option<&str>) -> Result<Id, String>
 }
 
 /// `name=value`: a whole number, `true`, `false` or a word.
-fn setting(text: &str) -> Result<(String, serde_json::Value), String> {
+pub(crate) fn setting(text: &str) -> Result<(String, serde_json::Value), String> {
     let (name, value) = text
         .split_once('=')
         .ok_or_else(|| format!("--set takes name=value, not {text:?}"))?;
