@@ -525,28 +525,3 @@ private struct MixButtonStyle: ButtonStyle {
 
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 4) }
 }
-
-/// Always at the bottom of Sculpt; folds to one line.
-private struct ToneStrip: View {
-    @Bindable var model: AppModel
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Text("Tone").font(.system(size: 13, weight: .semibold))
-                Chip(text: model.part.name)
-                Spacer()
-                Button(model.toneFolded ? "▴ Unfold" : "▾ Fold") { model.toneFolded.toggle() }
-                    .buttonStyle(ShellButtonStyle())
-            }
-            .padding(.horizontal, 12)
-            .frame(height: 44)
-            if !model.toneFolded {
-                NotBuiltYet(text: "The controls that shape a part's sound will be here.").frame(height: 90)
-            }
-        }
-        .background(Theme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.border))
-    }
-}

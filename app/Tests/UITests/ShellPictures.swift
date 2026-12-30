@@ -120,6 +120,26 @@ final class ShellPictures: XCTestCase {
             try save(RootView(model: model), name, size: size)
         }
         for _ in 0..<4 { model.undo() }
+        model.selectedPart = model.parts[1].id
+        model.holdLevel(true)
+        for (goal, value) in [
+            (ToneGoal.body, -3.5), (.detail, 4), (.glue, 60), (.tape, 35), (.room(.vocal), 30),
+        ] {
+            model.moveTone(goal, to: value)
+        }
+        model.holdLevel(false)
+        XCTAssertEqual(model.tone.map(\.value), [-3.5, 4, 60, 35, 30, 0])
+        for (name, size) in [
+            ("18-tone", CGSize(width: 1710, height: 1040)), ("19-tone-small", CGSize(width: 1280, height: 720)),
+            ("20-tone-smallest", CGSize(width: 1100, height: 640)),
+        ] {
+            try save(RootView(model: model), name, size: size)
+        }
+        model.toneFolded = true
+        try save(RootView(model: model), "21-tone-folded", size: CGSize(width: 1280, height: 720))
+        model.toneFolded = false
+        for _ in 0..<5 { model.undo() }
+        XCTAssertTrue(model.tone.allSatisfy { $0.value == 0 })
         XCTAssertFalse(model.parts.contains { $0.soloOrMute != nil || $0.level != 0 })
         guard let renderer = TimelineRenderer() else { return }
         let pixels = try draw(

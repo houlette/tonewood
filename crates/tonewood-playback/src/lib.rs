@@ -51,6 +51,7 @@ mod waveform;
 
 pub use audio::PlayerAudio;
 pub use automation::{SongFade, SECTION_RAMP_MS};
+pub use effects::eq_response_db;
 pub use mix::{
     blend_gain, distance_gains, fade_gain, gain_from_centi_db, level_gain, pan_gains, FADE_MS,
 };

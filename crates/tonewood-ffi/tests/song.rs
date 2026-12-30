@@ -92,6 +92,51 @@ fn a_drag_is_one_undo_step() {
 }
 
 #[test]
+fn the_curve_of_a_parts_eq_is_drawn() {
+    let dir = temp("song_curve");
+    let song = Song::create(&dir.join("A.songproj"), "A").expect("create");
+    assert_eq!(song.eq_curve(1), Ok([0.0; 31]));
+    assert_eq!(song.eq_curve(999), Err(TONEWOOD_ERR_RANGE));
+    song.edit("EQ", r#"[{"add_effect":{"owner":1,"kind":"eq"}}]"#)
+        .expect("add");
+    let eq = song.json()["song"]["parts"][0]["effects"][0]["id"].clone();
+    let edit = |ops: String| song.edit("EQ", &ops).expect("edit");
+    // Ten steps to a decade: the 11th is 200 Hz and the 21st 2 kHz.
+    edit(format!(
+        r#"[{{"set_effect":{{"effect":{eq},"band":0,"settings":
+             {{"frequency_centi_hz":20000,"gain_centi_db":600}}}}}},
+            {{"set_effect":{{"effect":{eq},"band":1,"settings":
+             {{"frequency_centi_hz":200000,"gain_centi_db":-900,"placement":"side"}}}}}}]"#
+    ));
+    let curve = song.eq_curve(1).expect("curve");
+    assert!((curve[10] - 6.0).abs() < 0.01, "{curve:?}");
+    assert!(curve[20].abs() < 0.2, "only the sides: {curve:?}");
+    assert_eq!(song.eq_curve(2), Ok([0.0; 31]), "another part");
+    // Half of it: half way between the amplitudes.
+    edit(format!(
+        r#"[{{"set_effect_blend":{{"effect":{eq},"blend":500}}}}]"#
+    ));
+    let half = 20.0 * ((1.0 + 10f32.powf(0.3)) / 2.0).log10();
+    let curve = song.eq_curve(1).expect("curve");
+    assert!((curve[10] - half).abs() < 0.01, "{curve:?}");
+    edit(format!(
+        r#"[{{"set_effect_bypass":{{"effect":{eq},"bypass":true}}}}]"#
+    ));
+    assert_eq!(song.eq_curve(1), Ok([0.0; 31]));
+
+    let mut db = [0f32; 4];
+    for (low, high) in [(0.0, 100.0), (20.0, f64::NAN), (20.0, 30_000.0)] {
+        // SAFETY: live arguments, or null, which is refused.
+        let code = unsafe { tonewood_song_eq_curve(song.0, 1, low, high, db.as_mut_ptr(), 4) };
+        assert_eq!(code, TONEWOOD_ERR_RANGE);
+    }
+    let code = unsafe { tonewood_song_eq_curve(song.0, 1, 20.0, 99.0, null_mut(), 4) };
+    assert_eq!(code, TONEWOOD_ERR_NULL);
+    drop(song);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn refused_edits_change_nothing() {
     let dir = temp("song_refused");
     let song = Song::create(&dir.join("A.songproj"), "A").expect("create");

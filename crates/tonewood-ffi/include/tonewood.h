@@ -941,6 +941,21 @@ int32_t tonewood_song_place(const struct TonewoodSong *song,
                             double frame,
                             struct TonewoodPlace *out);
 
+// How much the EQ of `part`, a band part or a lane of one, turns each of
+// `count` pitches up or down, in dB. They go from `low_hz` to `high_hz`, both
+// from 10 to 20000, in equal musical steps. For drawing: bands that react to
+// the level are shown at rest. Does not wait for the disk.
+//
+// # Safety
+// `song` must be null or an open song, `db` null or writable for `count`
+// elements.
+int32_t tonewood_song_eq_curve(const struct TonewoodSong *song,
+                               uint64_t part,
+                               double low_hz,
+                               double high_hz,
+                               float *db,
+                               uint32_t count);
+
 // How many beats each of `count` bars from `first_bar` (1 or later) has.
 //
 // # Safety

@@ -115,6 +115,49 @@ final class LogicTests: XCTestCase {
         }
     }
 
+    func testToneFollowsWhatTheSongAlreadyHas() throws {
+        func part(_ effects: [Song.Effect], named name: String = "Lead Vocal") -> Song.Part {
+            Song.Part(id: 1, name: name, effects: effects)
+        }
+        func values(_ part: Song.Part) -> [Double] { ToneControl.all(of: part, in: [part]).map(\.value) }
+        func edit(_ part: Song.Part, _ goal: ToneGoal, _ value: Double) throws -> ToneEdit {
+            let control = try XCTUnwrap(ToneControl.all(of: part, in: [part]).first { $0.id == goal })
+            return ToneEdit(part: part, parts: [part], control: control, value: value)
+        }
+        func band(_ hz: Int, _ gain: Int, on: Bool = true, shape: String = "bell") -> Song.EffectBand {
+            Song.EffectBand(on: on, shape: shape, placement: "stereo", frequencyCentiHz: hz * 100, gainCentiDb: gain)
+        }
+        // The nearest bell counts, whoever made it; cuts and bands that are off do not.
+        var eq = Song.Effect(
+            id: 9, kind: "eq", blend: 1000,
+            bands: [band(220, 0, shape: "low_cut"), band(220, 500, on: false), band(300, 900), band(200, 250)])
+        XCTAssertEqual(values(part([eq])), [2.5, 0, 0, 0])
+        let moved = try XCTUnwrap(try edit(part([eq]), .body, 4).setting?.last?["set_effect"] as? [String: Any])
+        XCTAssertEqual(moved["band"] as? Int, 3)
+        XCTAssertEqual((moved["settings"] as? [String: Any])?.keys.sorted(), ["gain_centi_db"])
+        // Off, it does nothing, and moving its slider switches it on.
+        eq.bypass = true
+        XCTAssertEqual(values(part([eq])), [0, 0, 0, 0])
+        XCTAssertNotNil(try edit(part([eq]), .body, 4).setting?.first?["set_effect_bypass"])
+        // A full EQ gives up a band that is off, or says that it can't.
+        eq.bands = [Song.EffectBand](repeating: band(50, 100), count: 12)
+        XCTAssertNil(try edit(part([eq]), .body, 4).setting)
+        eq.bands?[7].on = false
+        let taken = try edit(part([eq]), .body, 4).setting?.last?["set_effect"] as? [String: Any]
+        XCTAssertEqual(taken?["band"] as? Int, 7)
+
+        // New effects go before the space around a part.
+        let reverb = Song.Effect(id: 5, kind: "reverb", blend: 250)
+        let added = try edit(part([eq, reverb]), .glue, 10).adding?["add_effect"] as? [String: Any]
+        XCTAssertEqual(added?["index"] as? Int, 1)
+        XCTAssertNil(try edit(part([eq, reverb]), .body, 1).adding)
+
+        let names = { (name: String) in ToneControl.all(of: part([], named: name), in: []).first?.name }
+        XCTAssertEqual(
+            ["Bass", "Bass drum", "Electric Bass", "Drums", "Fiddle"].map(names),
+            ["Low end", "Thump", "Low end", "Thump", "Body"])
+    }
+
     /// Two bars of 4/4 at 120, then ten at 60.
     private func slowingPage(from frame: Int64 = 0) -> TimelinePage {
         var frames = [frame]

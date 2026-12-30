@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use tonewood_dsp::{Beat, SampleRate, TempoMap, MAX_MAP_TICK};
+use tonewood_playback::eq_response_db;
 use tonewood_project::{Heard, Op, Project, ProjectError, SaveStatus, Song, Timeline};
 
 use crate::bridge::{Command, TonewoodBridge};
@@ -605,6 +606,51 @@ pub unsafe extern "C" fn tonewood_song_place(
             }
             None => TONEWOOD_ERR_INTERNAL,
         }
+    })
+}
+
+/// How much the EQ of `part`, a band part or a lane of one, turns each of
+/// `count` pitches up or down, in dB. They go from `low_hz` to `high_hz`, both
+/// from 10 to 20000, in equal musical steps. For drawing: bands that react to
+/// the level are shown at rest. Does not wait for the disk.
+///
+/// # Safety
+/// `song` must be null or an open song, `db` null or writable for `count`
+/// elements.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_song_eq_curve(
+    song: *const TonewoodSong,
+    part: u64,
+    low_hz: f64,
+    high_hz: f64,
+    db: *mut f32,
+    count: u32,
+) -> i32 {
+    guard(TONEWOOD_ERR_INTERNAL, || {
+        // SAFETY: per the caller.
+        let Some(song) = (unsafe { song.as_ref() }) else {
+            return TONEWOOD_ERR_NULL;
+        };
+        if db.is_null() {
+            return TONEWOOD_ERR_NULL;
+        }
+        let audible = 10.0..=20_000.0;
+        if !(audible.contains(&low_hz) && audible.contains(&high_hz)) {
+            return TONEWOOD_ERR_RANGE;
+        }
+        let song = song.shown();
+        let mut chains = song.effect_chains();
+        let Some((_, effects)) = chains.find(|(owner, _)| *owner == part) else {
+            return TONEWOOD_ERR_RANGE;
+        };
+        let steps = f64::from(count.saturating_sub(1).max(1));
+        for i in 0..count {
+            let hz = low_hz * (high_hz / low_hz).powf(f64::from(i) / steps);
+            let gain = eq_response_db(effects, hz, SampleRate::Hz48000);
+            // SAFETY: per the caller.
+            unsafe { db.add(i as usize).write(gain as f32) };
+        }
+        TONEWOOD_OK
     })
 }
 

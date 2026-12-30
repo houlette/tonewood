@@ -518,6 +518,75 @@ final class AppModelTests: XCTestCase {
         XCTAssertNil(model.notice)
     }
 
+    func testAPartsToneIsShaped() async throws {
+        let url = try await recordedSong("Toned", rates: [48_000])
+        let model = try makeModel()
+        try await openSimulated(model)
+        XCTAssertEqual(model.tone, [], "nothing to shape yet")
+        XCTAssertEqual(model.toneCurve(count: 9), [])
+        model.openSong(at: url)
+        try await wait(model, "opened") { model.song != nil }
+        func value(_ goal: ToneGoal) -> Double? { model.tone.first { $0.id == goal }?.value }
+        func effects(_ part: Int = 0) -> [Song.Effect] { model.song?.parts[part].effects ?? [] }
+        XCTAssertEqual(
+            model.tone.map(\.name), ["Body", "Presence", "Smoothness", "Tape warmth", "Make room for the kick"])
+        XCTAssertEqual(model.toneCurve(count: 9), [Double](repeating: 0, count: 9))
+        XCTAssertEqual(model.toneSummary, "")
+        model.playOrStop()
+        try await wait(model, "playing") { model.playing }
+
+        // Out of order, and each in its place. A drag is one step, though it
+        // first adds an effect.
+        func drag(_ goal: ToneGoal, through values: [Double]) {
+            model.holdLevel(true)
+            for value in values { model.moveTone(goal, to: value) }
+            model.holdLevel(false)
+        }
+        drag(.tape, through: Array(stride(from: 0, through: 40, by: 0.5)))
+        drag(.glue, through: [10, 55])
+        drag(.body, through: [-1, -2.9, -99])
+        drag(.detail, through: [3])
+        XCTAssertEqual(effects().map(\.kind), ["eq", "compressor", "saturation"])
+        XCTAssertEqual(effects()[0].bands?.map(\.gainCentiDb), [-600, 300])
+        XCTAssertEqual(effects()[0].bands?.map(\.frequencyCentiHz), [22_000, 400_000])
+        XCTAssertEqual(effects().dropFirst().map(\.blend), [550, 400])
+        XCTAssertEqual(
+            model.toneSummary, "Body −6.0 dB · Presence +3.0 dB · Smoothness 55% · Tape warmth 40%")
+        let curve = model.toneCurve(count: 160)
+        XCTAssertEqual(curve.min() ?? 0, -6, accuracy: 0.1)
+        XCTAssertEqual(curve.max() ?? 0, 3, accuracy: 0.1)
+        XCTAssertEqual(model.undoLabel, "Vocals presence changed")
+        XCTAssertTrue(model.playing)
+
+        for (left, values) in [
+            (3, [-6.0, 0, 55, 40, 0]), (2, [0, 0, 55, 40, 0]), (1, [0, 0, 0, 40, 0]), (0, [0, 0, 0, 0, 0]),
+        ] {
+            model.undo()
+            XCTAssertEqual(model.tone.map(\.value), values, "\(left) steps left")
+        }
+        XCTAssertEqual(effects(), [])
+        XCTAssertNil(model.undoLabel)
+        for _ in 0..<4 { model.redo() }
+        XCTAssertEqual(model.tone.map(\.value), [-6, 3, 55, 40, 0])
+
+        // Room for others, and none again.
+        model.selectedPart = model.parts[1].id
+        XCTAssertEqual(model.tone.map(\.value), [0, 0, 0, 0, 0, 0], "another part's tone is its own")
+        drag(.room(.vocal), through: [70])
+        XCTAssertEqual(value(.room(.vocal)), 60)
+        XCTAssertEqual(
+            model.song?.parts[1].makeRoom, [Song.MakeRoom(key: model.parts[0].id, band: "vocal", amount: 600)])
+        XCTAssertEqual(model.undoLabel, "Acoustic Guitars make room for Vocals changed")
+        drag(.room(.vocal), through: [0])
+        XCTAssertNil(model.song?.parts[1].makeRoom)
+        // The arrow keys move by less than a step.
+        model.moveTone(.detail, to: 0.1)
+        XCTAssertEqual(value(.detail), 0.5)
+        for _ in 0..<50 { model.tick() }
+        XCTAssertNil(model.notice)
+        XCTAssertEqual(model.message, "Done again: Vocals presence changed", "nothing went wrong since")
+    }
+
     func testLevelsAreSetFromTheKeyboard() async throws {
         let model = try makeModel()
         model.newSong(at: try songURL("Keys"))
@@ -595,6 +664,8 @@ final class AppModelTests: XCTestCase {
         model.run(.mute(model.parts[0].id, true))
         XCTAssertEqual(model.message, "Stop recording first.")
         XCTAssertFalse(model.parts[0].muted)
+        model.moveTone(.body, to: 3)
+        XCTAssertNil(model.song?.parts[0].effects)
         model.undo()
         model.setUp()
         XCTAssertFalse(model.settingUp)
