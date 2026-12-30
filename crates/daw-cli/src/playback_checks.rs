@@ -8,7 +8,7 @@ use tonewood_dsp::{
     compute_null_report, read_bwf_wav, write_bwf_wav, ClearBand, SampleRate, StudioRoom,
     WavBitDepth, WavSpec, DEFAULT_NULL_GATE_DBFS,
 };
-use tonewood_playback::{distance_gains, Player, PlayerAudio, PlayerConfig, FADE_MS};
+use tonewood_playback::{distance_gains, Loop, Player, PlayerAudio, PlayerConfig, FADE_MS};
 use tonewood_project::model::{Extra, TempoPoint};
 use tonewood_project::{Id, Op, Position, Project, Song, Stretch, PPQ};
 
@@ -683,12 +683,111 @@ fn check_punch(dir: &Path) -> Outcome {
     Ok("null outside, inside and once undone by choice".to_string())
 }
 
+/// Some bars repeated: every pass is the song's own frames, whatever the size
+/// of the blocks. A recording of that is as many takes, and each lies where it
+/// was played.
+fn check_loop(dir: &Path) -> Outcome {
+    const PASSES: usize = 3;
+    // The recording goes on across both ends, so it is faded there.
+    const EDGE: usize = 96;
+    const LATENCY: usize = 100;
+    let (mut p, bundle) = new_song(dir)?;
+    let (from, to) = (48_000_usize, 144_000_usize);
+    let long = to - from;
+    let sound = noise(5, to + PASSES * long);
+    let record = |start: usize, sound: &[f32]| -> Result<PathBuf, String> {
+        let path = p.take_path("Take").map_err(text)?;
+        let mut spec = WavSpec::new(SampleRate::Hz48000, 1, WavBitDepth::Float32);
+        spec.time_reference = start as u64;
+        write_bwf_wav(&path, &spec, &[sound]).map_err(text)?;
+        Ok(path)
+    };
+    let band = record(0, &sound)?;
+    // From one beat before the bars, and heard late.
+    let start = from - 24_000;
+    let sung = noise(6, LATENCY + 24_000 + PASSES * long);
+    let looped = record(start, &sung)?;
+    let parts = [p.song().parts[1].id, p.song().parts[2].id];
+    p.place_take(&band, parts[0], "Band", "Recorded", 0, WAIT)
+        .map_err(text)?;
+
+    let config = PlayerConfig {
+        looped: Loop::new(from as i64, to as i64),
+        ..PlayerConfig::default()
+    };
+    let mut first: Option<Vec<f32>> = None;
+    for block in [64, 333, 4096] {
+        let (mut player, mut audio) = Player::open(&bundle, p.song(), config).map_err(text)?;
+        audio.play();
+        let mut left = Vec::new();
+        while left.len() < from + PASSES * long {
+            player.fill();
+            let (mut l, mut r) = (vec![0.0_f32; block], vec![0.0_f32; block]);
+            audio.process(&mut [&mut l, &mut r], block);
+            left.append(&mut l);
+        }
+        left.truncate(from + PASSES * long);
+        // Once it has faded in.
+        for (n, &x) in left.iter().enumerate().skip(512) {
+            let place = match n.checked_sub(to) {
+                None => n,
+                Some(over) => from + over % long,
+            };
+            let cut = n + EDGE >= to && (place + EDGE >= to || place < from + EDGE);
+            ensure(
+                cut || x == sound[place],
+                &format!("block {block}: frame {n} is not the song's {place}"),
+            )?;
+        }
+        ensure(
+            *first.get_or_insert_with(|| left.clone()) == left,
+            "the passes depend on the size of the blocks",
+        )?;
+    }
+
+    let stretch = Stretch {
+        from: from as u64,
+        to: to as u64,
+    };
+    let late = LATENCY as u64;
+    let takes = p
+        .loop_take(&looped, parts[1], "Sung", "Recorded", late, stretch, WAIT)
+        .map_err(text)?;
+    ensure(takes.len() == PASSES, "not a take for every pass")?;
+    let both = |song: &Song| -> Result<Vec<f32>, String> {
+        let (mut player, mut audio) = open(&bundle, song, 0)?;
+        let [left, _] = render(&mut player, &mut audio, 256)?;
+        Ok(left)
+    };
+    let mut alone = p.song().clone();
+    alone.clips.retain(|c| c.part == parts[1]);
+    // The last one is heard, until another is chosen.
+    for pass in [PASSES - 1, 0, 1] {
+        if pass != PASSES - 1 {
+            p.choose_take("Chosen", takes[pass], stretch)
+                .map_err(text)?;
+            alone = p.song().clone();
+            alone.clips.retain(|c| c.part == parts[1]);
+        }
+        let out = both(&alone)?;
+        let source = LATENCY + 24_000 + pass * long;
+        ensure(
+            out[from + 30..to - 600] == sung[source + 30..source + long - 600],
+            &format!("pass {} is not where it was played", pass + 1),
+        )?;
+    }
+    Ok(format!(
+        "{PASSES} passes, null in blocks of 64, 333 and 4096"
+    ))
+}
+
 pub fn run_playback_checks() -> Vec<GraphCheck> {
     vec![
         run("playback_one_clip_null", check_null),
         run("playback_placement", check_placement),
         run("playback_crossfade_power", check_crossfade),
         run("playback_punch_and_comp", check_punch),
+        run("playback_loop", check_loop),
         run("playback_block_and_workers", check_blocks),
         run("playback_locate", check_locate),
         run("playback_transport_fades", check_transport_fades),

@@ -166,7 +166,7 @@ final class AppModelTests: XCTestCase {
         for command in Command.all(parts: model.parts) {
             model.lens = .track
             model.settingUp = false
-            let before = (model.lens, model.reverb, model.toneFolded, model.settingUp)
+            let before = (model.lens, model.reverb, model.toneFolded != model.takesFolded, model.settingUp)
             model.run(command)
             switch command.action {
             case .newSong:
@@ -205,6 +205,8 @@ final class AppModelTests: XCTestCase {
                 XCTAssertEqual(model.message, "This song has no sections.")
             case .forgetBars:
                 XCTAssertEqual(model.message, "No bars are chosen.")
+            case .repeatBars:
+                XCTAssertTrue(model.message?.hasPrefix("Choose some bars") ?? false, model.message ?? "none")
             case .section, .choose:
                 XCTFail("this song has none")
             case .mute(let id, let on):
@@ -218,7 +220,7 @@ final class AppModelTests: XCTestCase {
             case .go(let lens):
                 XCTAssertEqual(model.lens, lens)
             default:
-                let after = (model.lens, model.reverb, model.toneFolded, model.settingUp)
+                let after = (model.lens, model.reverb, model.toneFolded != model.takesFolded, model.settingUp)
                 XCTAssertFalse(before == after, command.title)
             }
         }
@@ -972,6 +974,70 @@ final class AppModelTests: XCTestCase {
         XCTAssertTrue(model.press(.escape, typing: false))
         XCTAssertNil(model.stretch)
         XCTAssertFalse(model.press(.escape, typing: false))
+    }
+
+    func testBarsAreRepeatedAndEveryPassIsATake() async throws {
+        let model = try await studio("Loop")
+        model.run(.repeatBars)
+        XCTAssertFalse(model.repeats)
+        XCTAssertTrue(model.message?.hasPrefix("Choose some bars") ?? false)
+        model.setRunUp(1)
+        model.choose(bars: 3, to: 4)
+        model.run(.repeatBars)
+        XCTAssertTrue(model.repeats)
+        let before = model.song
+        model.recordOrStop()
+        var bars: [Int] = []
+        try await wait(model, "well into the third pass") {
+            guard model.recording == .on else { return false }
+            if bars.last != model.position.bar { bars.append(model.position.bar) }
+            XCTAssertEqual(model.isLive, model.position.bar >= 3)
+            XCTAssertEqual(model.pass != nil, model.isLive)
+            return model.pass == 3 && model.position == SongPosition(bar: 4, beat: 3)
+        }
+        XCTAssertEqual(bars, [2, 3, 4, 3, 4, 3, 4])
+        XCTAssertEqual(model.liveTitle, "● Recording, pass 3")
+        model.recordOrStop()
+        try await wait(model, "stopped") {
+            XCTAssertLessThan(model.position.bar, 5, "it stays in the bars")
+            return model.recording == .off
+        }
+        XCTAssertNil(model.pass)
+        XCTAssertNil(model.notice)
+        XCTAssertEqual(
+            model.message,
+            "3 passes of bars 3 to 4 are takes now. You hear Vocals 1, pass 2. Choose another in Sculpt.")
+        XCTAssertEqual(model.takes.map(\.name), ["Vocals 1, pass 3", "Vocals 1, pass 2", "Vocals 1"])
+        XCTAssertEqual(model.takeCount, "3 takes")
+        XCTAssertEqual(heard(model)["Vocals 1, pass 2"], [2...4])
+        XCTAssertEqual(heard(model)["Vocals 1"], [])
+        // They lie over each other, and one outline is read for all.
+        try await wait(model, "outlines") {
+            model.takes.allSatisfy { lane in
+                model.outline(of: lane, on: Timeline(width: 1200, height: 40)).filter { $0.frame.z == 1 }.count > 100
+            }
+        }
+        model.choose(take: model.takes[2].id)
+        XCTAssertEqual(heard(model)["Vocals 1"], [2...4])
+        XCTAssertEqual(heard(model)["Vocals 1, pass 2"], [])
+        model.undo()
+
+        // Again, stopped in the first pass: one take, over what was played.
+        XCTAssertTrue(model.canRetake)
+        model.retake()
+        try await wait(model, "once more") { model.pass == 1 && model.position.bar == 4 }
+        model.recordOrStop()
+        try await wait(model, "in the song") { model.recording == .off }
+        XCTAssertEqual(model.takes.count, 4)
+        XCTAssertEqual(model.takes.first?.name, "Vocals 2")
+        model.undo()
+        model.undo()
+        XCTAssertEqual(model.song, before)
+
+        // Playing goes on past the bars again.
+        model.playOrStop()
+        try await wait(model, "past them") { model.position.bar == 5 }
+        model.playOrStop()
     }
 
     func testStoppingBeforeTheChosenBarsChangesNothing() async throws {

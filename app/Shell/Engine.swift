@@ -199,13 +199,15 @@ public final class Engine {
 
     /// As `setSong`, but with nothing of a part's recordings in a stretch of
     /// transport frames: what to play along with while that is recorded anew.
+    /// If it `repeats`, it comes round without a gap, and the transport's
+    /// frames go on counting past its end.
     public func setSong(
-        _ song: SongFile, without part: BandPart.ID, in stretch: Range<UInt64>, sampleRate: Double,
-        done: Completion? = nil
+        _ song: SongFile, without part: BandPart.ID, in stretch: Range<UInt64>, repeats: Bool = false,
+        sampleRate: Double, done: Completion? = nil
     ) {
+        let give = repeats ? tonewood_set_song_looped : tonewood_set_song_without
         expect(
-            tonewood_set_song_without(
-                bridge, song.handle, part, UInt32(sampleRate), stretch.lowerBound, stretch.upperBound), done)
+            give(bridge, song.handle, part, UInt32(sampleRate), stretch.lowerBound, stretch.upperBound), done)
     }
 
     /// -1 is all "me", 1 all "band".

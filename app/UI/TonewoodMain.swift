@@ -194,6 +194,8 @@ private struct ShellCommands: Commands {
             Button(model.playing ? "Stop" : "Play") { model.playOrStop() }
             Button(model.recording == .off ? "Record" : "Stop Recording") { model.recordOrStop() }
             Button("Try Again") { model.retake() }.disabled(model.song == nil)
+            Toggle("Repeat the Chosen Bars", isOn: Binding { model.repeats } set: { model.setRepeats($0) })
+                .disabled(model.stretch == nil || model.recording != .off)
             Button("Forget the Chosen Bars") { model.forgetBars() }
                 .disabled(model.stretch == nil || model.recording != .off)
             Button("Keep What I Just Played") { model.keepWhatIPlayed() }

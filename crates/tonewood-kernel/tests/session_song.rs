@@ -22,6 +22,8 @@ struct Script {
     sounding: bool,
     tail: usize,
     position: u64,
+    /// Goes back to its start from this frame.
+    until: Option<u64>,
 }
 
 const TAIL: usize = 100;
@@ -41,6 +43,7 @@ impl Script {
             sounding: false,
             tail: 0,
             position: 0,
+            until: None,
         };
         (Box::new(song), ready, dropped)
     }
@@ -72,6 +75,12 @@ impl SongAudio for Script {
     }
     fn position(&self) -> u64 {
         self.position
+    }
+    fn place(&self, position: u64) -> (u64, u64) {
+        match self.until {
+            None => (position, u64::MAX),
+            Some(end) => (position % end, end - position % end),
+        }
     }
     fn is_silent(&self) -> bool {
         !self.sounding && self.tail == 0
@@ -435,4 +444,49 @@ fn a_count_in_can_be_called_off() {
     assert!(rig.ctl.service_capture().is_err());
     rig.ctl.disarm().expect("disarm");
     assert!(!path.exists());
+}
+
+/// In bars of three, so that the first beat comes round where the third would
+/// have been, and in the middle of a block.
+#[test]
+fn the_click_goes_round_with_the_song() {
+    const END: usize = 24_010;
+    let map = TempoMap::new(
+        SampleRate::Hz48000,
+        &[TempoChange {
+            tick: 0,
+            milli_bpm: 240_000,
+            bend: None,
+        }],
+        &[MeterChange {
+            tick: 0,
+            beats: 3,
+            unit: 4,
+        }],
+    )
+    .expect("map");
+    let clicks = |until: Option<usize>| -> Vec<f32> {
+        let mut rig = rig(true);
+        rig.ctl.set_tempo_map(Some(map.clone())).expect("map");
+        let (mut song, _, _) = Script::new(true);
+        song.until = until.map(|end| end as u64);
+        give(&mut rig, song);
+        rig.ctl.play().expect("play");
+        let heard = rig.silence(96_000);
+        // The song is given to both.
+        heard[2].iter().zip(&heard[0]).map(|(h, s)| h - s).collect()
+    };
+    let (straight, looped) = (clicks(None), clicks(Some(END)));
+    // The first block fades in.
+    for n in 512..90_000 {
+        let want = straight[if n < END + 512 { n } else { n % END }];
+        let near = n >= END && n % END < 512;
+        assert!(near || (looped[n] - want).abs() < 1e-5, "frame {n}");
+    }
+    let loudest = |from: usize| {
+        let beat = &looped[from..from + 6_000];
+        beat.iter().fold(0.0_f32, |most, s| most.max(s.abs()))
+    };
+    assert!(loudest(END) > 0.05, "a first beat at once");
+    assert!((loudest(END) - loudest(2 * END)).abs() < 1e-5);
 }

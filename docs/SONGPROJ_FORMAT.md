@@ -284,6 +284,11 @@ be chosen again later. It is set when a take is recorded and has the same
 position rules as a clip. A take without one, from before the field existed, is
 taken to lie where a clip of it does.
 
+Takes may share a file: when some bars are recorded over and over, each pass is
+a take with a `home` of its own in the one recording. Such takes give the same
+`frames`, `sample_rate` and `channels`, which are the file's. A version from
+before this refuses to open a song that has them.
+
 ## How a song plays
 
 `crates/tonewood-playback` plays the active arrangement.

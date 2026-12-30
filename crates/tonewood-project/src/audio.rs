@@ -27,7 +27,7 @@ pub(crate) fn layout(path: &Path) -> Result<WavLayout, ProjectError> {
 
 /// Takes without a usable file, and files without a take.
 pub(crate) fn survey(root: &Path, song: &Song) -> (Vec<String>, Vec<String>) {
-    let missing = song
+    let mut missing: Vec<String> = song
         .takes
         .iter()
         .filter(|t| layout(&root.join(&t.file)).map_or(true, |l| l.frames < t.frames))
@@ -44,6 +44,9 @@ pub(crate) fn survey(root: &Path, song: &Song) -> (Vec<String>, Vec<String>) {
         .filter(|f| song.takes.iter().all(|t| t.file != *f))
         .collect();
     unreferenced.sort();
+    // Takes may share a file.
+    missing.sort();
+    missing.dedup();
     (missing, unreferenced)
 }
 

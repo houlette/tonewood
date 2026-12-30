@@ -279,6 +279,15 @@ impl NoteTrack {
         self.phrases.last().map_or(self.start, |p| p.end)
     }
 
+    /// Whether something sounds just before `frame` and goes on after it.
+    pub fn sounds_across(&self, frame: i64) -> bool {
+        // It is told that much before it sounds.
+        let latency = self.phrases.first().map_or(0, |p| self.start - p.start);
+        self.phrases
+            .iter()
+            .any(|p| p.start + latency < frame && p.end > frame)
+    }
+
     /// The number of the event after `phrase`'s last.
     fn last_event(&self, phrase: usize) -> usize {
         let next = self.phrases.get(phrase + 1);

@@ -4,7 +4,7 @@ public struct Command: Equatable, Identifiable {
         case newSong, openSong, songSettings, undo, redo
         case go(Lens), playOrStop, record, retake, keepPlayed, toStart, reverb, setUp, foldTone, edit(BandPart.ID)
         case mute(BandPart.ID, Bool), solo(BandPart.ID, Bool), louder(BandPart.ID), quieter(BandPart.ID)
-        case section(SongSection.ID), choose(SongSection.ID), forgetBars, nextSection, previousSection, showPlayhead
+        case section(SongSection.ID), choose(SongSection.ID), forgetBars, repeatBars, foldTakes, nextSection, previousSection, showPlayhead
     }
 
     public var title: String
@@ -69,6 +69,9 @@ public struct Command: Equatable, Identifiable {
         Command(
             title: "Forget the chosen bars", key: "Esc", words: "punch clear range selection", action: .forgetBars,
             isCommon: false),
+        Command(
+            title: "Repeat the chosen bars while recording, or stop repeating",
+            words: "loop cycle over and over passes takes", action: .repeatBars, isCommon: false),
         Command(title: "Go to the start", words: "rewind beginning top back", action: .toStart),
         Command(title: "Go to the next section", key: "⌥⌘→", words: "jump forward", action: .nextSection),
         Command(title: "Go to the previous section", key: "⌥⌘←", words: "jump back", action: .previousSection),
@@ -78,6 +81,7 @@ public struct Command: Equatable, Identifiable {
             title: "Set up inputs and outputs", words: "interface speakers headphones motu audio device mic",
             action: .setUp),
         Command(title: "Fold or unfold Tone", words: "hide show strip", action: .foldTone),
+        Command(title: "Fold or unfold takes", words: "hide show lanes collapse", action: .foldTakes),
     ]
 
     /// The commands every typed word fits the start of a word of.

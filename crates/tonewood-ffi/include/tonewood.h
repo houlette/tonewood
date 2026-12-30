@@ -951,6 +951,24 @@ void tonewood_song_add_punched(const struct TonewoodSong *song,
                                uint64_t to_frame,
                                struct TonewoodSongResult *result);
 
+// As `tonewood_song_add_punched`, for a take that was recorded while the
+// stretch was repeated, with `tonewood_set_song_looped`: every pass becomes a
+// recording of its own, the first called `name` and the others after it, and
+// the last whole one is heard. One that was broken off in its first half is
+// left out, unless it is the only one. One undo step.
+//
+// # Safety
+// As for `tonewood_song_add_take`.
+void tonewood_song_add_looped(const struct TonewoodSong *song,
+                              const char *path,
+                              uint64_t part,
+                              const char *name,
+                              const char *label,
+                              uint32_t latency_frames,
+                              uint64_t from_frame,
+                              uint64_t to_frame,
+                              struct TonewoodSongResult *result);
+
 // Has the recording `take` heard from frame `from_frame` up to `to_frame` of
 // the song, counted at the recording's own sample rate, in place of what its
 // part has there, as one undo step called `label`. As far as the recording
@@ -1030,6 +1048,22 @@ uint64_t tonewood_set_song_without(const struct TonewoodBridge *bridge,
                                    uint32_t sample_rate_hz,
                                    uint64_t from_frame,
                                    uint64_t to_frame);
+
+// As `tonewood_set_song_without`, and with those frames repeated without a gap
+// once they are reached. The transport position goes on counting: at `to_frame`
+// and past it, it is the song at `from_frame` that is heard, then on from
+// there, again and again. A take is one file over all the passes, to be added
+// with `tonewood_song_add_looped`. Give it while stopped. Returns 0 if the
+// stretch is empty, too.
+//
+// # Safety
+// `bridge` must be null or live, `song` null or an open song.
+uint64_t tonewood_set_song_looped(const struct TonewoodBridge *bridge,
+                                  const struct TonewoodSong *song,
+                                  uint64_t part,
+                                  uint32_t sample_rate_hz,
+                                  uint64_t from_frame,
+                                  uint64_t to_frame);
 
 #ifdef __cplusplus
 }  // extern "C"

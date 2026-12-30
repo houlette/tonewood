@@ -342,3 +342,75 @@ fn a_punch_goes_into_the_hole_left_for_it() {
         TONEWOOD_SONG_REFUSED
     );
 }
+
+/// Bars played over and over while another part records them: the song comes
+/// round without a gap, and each pass is a take that lies where it was played.
+#[test]
+fn a_loop_comes_round_without_a_gap_and_leaves_a_take_a_pass() {
+    let s = studio("loop", 200_000);
+    let b = &s.bridge;
+    let (from, to) = (60_000_usize, 100_000_usize);
+    b.wait_event(TONEWOOD_EVENT_SONG);
+    // On a part of its own, along with the one that is there.
+    b.ok(b.give_looped(&s.song, s.parts[1], from as u64, to as u64));
+    let file = s.song.take_path("Looped");
+    b.ok(b.locate(20_000));
+    b.ok(b.arm(&file));
+    // At once: it waits for the song to be read.
+    b.ok(b.start_take(0));
+    s.play_on(130_000);
+    let position = b.status().transport_frame;
+    let (frames, start) = s.finish();
+    assert_eq!(start, 20_000);
+    // It counts on past the loop's end.
+    assert!(position > to as u64 && start + frames >= position);
+
+    // The device is a block late.
+    let heard = samples(&file).split_off(128);
+    let place = |n: usize| match (n + 20_000).checked_sub(to) {
+        None => n + 20_000,
+        Some(over) => from + over % (to - from),
+    };
+    for (n, &x) in heard.iter().enumerate().take(125_000).skip(SETTLED) {
+        // The recording goes on across both ends, so it is faded there.
+        let near = [from, to].iter().any(|&end| place(n).abs_diff(end) <= 96);
+        assert!(near || x == s.audio[place(n)], "frame {n}");
+    }
+
+    s.song
+        .add_looped(&file, s.parts[1], 128, from as u64, to as u64)
+        .expect("added");
+    let song = s.song.json();
+    let takes = song["song"]["takes"].as_array().unwrap();
+    let names: Vec<&str> = takes.iter().filter_map(|t| t["name"].as_str()).collect();
+    assert_eq!(names[1..3], ["Looped", "Looped, pass 2"]);
+    assert_eq!(s.clips(), 2);
+
+    // Alone, the pass that is heard is the song's own bars.
+    let first = &song["song"]["clips"][0]["id"];
+    s.song
+        .edit(
+            "Alone",
+            &format!(r#"[{{"remove_clip":{{"clip":{first}}}}}]"#),
+        )
+        .expect("edit");
+    b.ok(b.give(&s.song));
+    b.wait_event(TONEWOOD_EVENT_SONG);
+    let check = s.dir.join("check.wav");
+    b.ok(b.locate(0));
+    b.ok(b.arm(&check));
+    b.ok(b.start_take(0));
+    s.play_on(130_000);
+    s.finish();
+    let after = samples(&check).split_off(128);
+    let inside = from + 600..to - 600;
+    assert!(after[inside.clone()] == s.audio[inside]);
+    assert!(after[to + 600..125_000].iter().all(|&x| x == 0.0));
+
+    // One step.
+    s.song.undo(0).expect("undo");
+    s.song.undo(0).expect("undo");
+    assert_eq!(s.clips(), 1);
+    assert_eq!(b.give_looped(&s.song, s.parts[1], 5, 5), 0);
+    assert_eq!(b.give_looped(&s.song, 999, 0, 5), 0);
+}
