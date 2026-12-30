@@ -41,6 +41,8 @@ mod stream_checks;
 mod tempo_checks;
 mod transient_checks;
 mod transient_cmd;
+mod tune_checks;
+mod tune_cmd;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -414,7 +416,8 @@ fn run_verify(json: bool) -> bool {
     // 77-80. P4.3 convolution reverb: null, timing, files, automation
     // 81-84. P4.3 channel delay: timing, null, ducking, automation
     // 85-89. P4.3 chorus, phaser, tremolo: beat, depth, notches, null, automation
-    // 90-94. P6.1 automation: rule, block size and locate, sections, null, fade
+    // 90-92. P4.3 tuner: notes, strobe, silence and block size
+    // 93-97. P6.1 automation: rule, block size and locate, sections, null, fade
     // Last: P6.2 loudness and true-peak calibration, true-peak limiter
     for c in graph_checks::run_graph_checks()
         .into_iter()
@@ -437,6 +440,7 @@ fn run_verify(json: bool) -> bool {
         .chain(convolve_checks::run_convolve_checks())
         .chain(delay_checks::run_delay_checks())
         .chain(modulate_checks::run_modulate_checks())
+        .chain(tune_checks::run_tune_checks())
         .chain(automation_checks::run_automation_checks())
         .chain(loudness_checks::run_loudness_checks())
     {
@@ -634,6 +638,7 @@ fn print_usage() {
                       [--rate <HZ> | --note 1/8 --bpm 120] [--depth 0.5] [--width <0-1>]\n\
                       [--feedback 0.3 (phaser)] [--shape 0 (tremolo)] [--blend <0-1>]\n\
                       [--bit-depth 32f|24]\n\
+           daw-cli tune --input <PATH> [--a4 440]\n\
            daw-cli project new <NAME.songproj> [--title <TITLE>]\n\
            daw-cli project info|check <NAME.songproj>\n\
            daw-cli project click <NAME.songproj> --out <PATH> [--sample-rate 48000] [--cues]\n\
@@ -930,24 +935,24 @@ fn run_stream_bench_cmd(args: Vec<String>) -> Result<(), String> {
     let mib = s.resident_bytes as f64 / (1024.0 * 1024.0);
     if json {
         println!(
-            "{{\"streams\":{},\"buffer_size\":{},\"sample_rate_hz\":{},\"seconds_rendered\":{:.3},\"resident_bytes\":{},\"resident_mib\":{mib:.2},\"budget_bytes\":{STREAMING_MEMORY_BUDGET_BYTES},\"underrun_frames\":{},\"underrun_events\":{},\"disk_frames_read\":{},\"avg_block_us\":{:.2},\"max_block_us\":{:.2},\"dsp_load_percent\":{:.2}}}",
+            "{{\"streams\":{},\"buffer_size\":{},\"sample_rate_hz\":{},\"seconds_rendered\":{:.3},\"resident_bytes\":{},\"resident_mib\":{mib:.2},\"budget_bytes\":{STREAMING_MEMORY_BUDGET_BYTES},\"underrun_frames\":{},\"underrun_events\":{},\"disk_frames_read\":{},\"io_errors\":{},\"peak_open_files\":{},\"avg_block_us\":{:.2},\"max_block_us\":{:.2},\"dsp_load_percent\":{:.2}}}",
             s.streams, s.buffer_size, s.sample_rate_hz, s.seconds_rendered, s.resident_bytes,
-            s.underrun_frames, s.underrun_events, s.disk_frames_read, s.avg_block_us,
-            s.max_block_us, s.dsp_load_percent
+            s.underrun_frames, s.underrun_events, s.disk_frames_read, s.io_errors, s.peak_open_files,
+            s.avg_block_us, s.max_block_us, s.dsp_load_percent
         );
     } else {
         println!(
-            "Stream bench: {} stereo SSD streams, {} spl @ {} Hz for {:.2} s (real-time paced)\n  resident {mib:.1} MiB (budget 1536 MiB) | underruns {} frames / {} events | disk read {} frames\n  render avg {:.1} us, max {:.1} us per block => DSP load {:.2}%",
+            "Stream bench: {} stereo SSD streams, {} spl @ {} Hz for {:.2} s (real-time paced)\n  resident {mib:.1} MiB (budget 1536 MiB) | underruns {} frames / {} events | disk read {} frames, {} errors, at most {} files open\n  render avg {:.1} us, max {:.1} us per block => DSP load {:.2}%",
             s.streams, s.buffer_size, s.sample_rate_hz, s.seconds_rendered, s.underrun_frames,
-            s.underrun_events, s.disk_frames_read, s.avg_block_us, s.max_block_us,
-            s.dsp_load_percent
+            s.underrun_events, s.disk_frames_read, s.io_errors, s.peak_open_files,
+            s.avg_block_us, s.max_block_us, s.dsp_load_percent
         );
     }
     Ok(())
 }
 
 fn main() -> ExitCode {
-    // Streaming holds a file open per voice; see `open_files`.
+    // Room for more than the files that streaming holds; see `open_files`.
     if let Err(e) = tonewood_kernel::open_files::raise_open_file_limit() {
         eprintln!("warning: could not raise the open file limit: {e}");
     }
@@ -1100,6 +1105,13 @@ fn main() -> ExitCode {
             }
         },
         "modulate" => match modulate_cmd::run_modulate_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        "tune" => match tune_cmd::run_tune_cmd(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");

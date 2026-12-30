@@ -81,6 +81,6 @@ pub use seqlock::SeqCell;
 pub use spectrum::{spectrum_tap, SpectrumReader, SpectrumTap};
 pub use streaming::{
     open_stream, DiskStreamer, DiskThread, DiskVoice, StreamConfig, StreamError, StreamTelemetry,
-    StreamTelemetryHandle, StreamVoice, MAX_PRELOAD_BYTES, MIN_PRELOAD_BYTES,
-    STREAMING_MEMORY_BUDGET_BYTES,
+    StreamTelemetryHandle, StreamVoice, DEFAULT_MAX_OPEN_FILES, MAX_PRELOAD_BYTES,
+    MIN_PRELOAD_BYTES, STREAMING_MEMORY_BUDGET_BYTES,
 };
