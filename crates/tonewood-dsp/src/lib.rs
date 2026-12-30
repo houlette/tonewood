@@ -22,6 +22,7 @@ pub mod electric_piano;
 pub mod eq;
 pub mod export_resample;
 pub mod flac;
+pub mod gain;
 mod glide;
 pub mod imager;
 mod impulse;
@@ -98,6 +99,7 @@ pub use eq::{
 };
 pub use export_resample::ExportResampler;
 pub use flac::FlacWriter;
+pub use gain::{Gain, GainSettings, GAIN_DB, GAIN_TRIM_DB};
 pub use imager::{StereoImager, IMAGER_WIDTH};
 pub use keys::{KeyEvent, TimedKeyEvent};
 pub use limiter::{TruePeakLimiter, MAX_CEILING_DBTP, MIN_CEILING_DBTP};

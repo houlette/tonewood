@@ -24,6 +24,8 @@ mod eq_checks;
 mod eq_cmd;
 mod export_checks;
 mod export_cmd;
+mod gain_checks;
+mod gain_cmd;
 mod graph_checks;
 mod hardware;
 mod headphones;
@@ -431,9 +433,10 @@ fn run_verify(json: bool) -> bool {
     // 85-89. P4.3 chorus, phaser, tremolo: beat, depth, notches, null, automation
     // 90-92. P4.3 tuner: notes, strobe, silence and block size
     // 93-97. P6.1 automation: rule, block size and locate, sections, null, fade
-    // 98-102. P4.3 effects in songs: null, alignment, processors, block size, edits
-    // 103-107. P3.5 sampler: null, pitch, which regions play, block size, bad files
-    // 108-111. P6.2 export: dither, rate conversion, block size, stems
+    // 98-100. P4.3 gain, trim and polarity: levels, null, automation
+    // 101-105. P4.3 effects in songs: null, alignment, processors, block size, edits
+    // 106-110. P3.5 sampler: null, pitch, which regions play, block size, bad files
+    // 111-114. P6.2 export: dither, rate conversion, block size, stems
     // Last: P6.2 loudness and true-peak calibration, true-peak limiter
     for c in graph_checks::run_graph_checks()
         .into_iter()
@@ -458,6 +461,7 @@ fn run_verify(json: bool) -> bool {
         .chain(modulate_checks::run_modulate_checks())
         .chain(tune_checks::run_tune_checks())
         .chain(automation_checks::run_automation_checks())
+        .chain(gain_checks::run_gain_checks())
         .chain(effects_checks::run_effects_checks())
         .chain(sampler_checks::run_sampler_checks())
         .chain(export_checks::run_export_checks())
@@ -675,6 +679,8 @@ fn print_usage() {
                       [--duration-secs 4] [--sample-rate 48000] [--bit-depth 32f|24]\n\
            daw-cli rotary --input <PATH> --output <PATH> [--speed slow|fast|brake]\n\
                       [--change fast@2.0] [--bit-depth 32f|24]\n\
+           daw-cli gain --input <PATH> --output <PATH> [--gain 0.0] [--trim-left 0.0]\n\
+                      [--trim-right 0.0] [--invert left|right|both] [--bit-depth 32f|24]\n\
            daw-cli electric-piano --output <PATH> --notes C3[:<velocity>][@<start>[+<secs>]],...\n\
                       [--chords C,Am7,F [--chord-secs 2]] [--velocity 90] [--pedal 0-3.5]\n\
                       [--kind tine|reed] [--bark 0.5] [--bell 0.5]\n\
@@ -1209,6 +1215,13 @@ fn main() -> ExitCode {
             }
         },
         "tune" => match tune_cmd::run_tune_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        "gain" => match gain_cmd::run_gain_cmd(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");
