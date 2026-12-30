@@ -102,6 +102,8 @@ impl Rig {
             blend,
             voice: None,
             pan: None,
+            turned_over: false,
+            shift_frames: 0,
             instrument: None,
             effects: Vec::new(),
             extra: Extra::new(),
@@ -391,9 +393,12 @@ impl Reference {
                     .iter()
                     .filter(|c| c.part == part.id && c.lane == id)
                     .filter_map(|c| {
-                        let start = timeline.map().sample_of(timeline.tick_of(&c.at)?);
+                        let shift = lane.map_or(0, |l| i64::from(l.shift_frames));
+                        let start = timeline.map().sample_of(timeline.tick_of(&c.at)?) + shift;
                         let take = &self.takes[&c.take];
                         let gain = 10.0_f64.powf(f64::from(c.gain_centi_db) / 2000.0) as f32;
+                        let over = lane.is_some_and(|l| l.turned_over);
+                        let gain = if over { -gain } else { gain };
                         let length = c.length_frames as i64;
                         let audio = (0..length)
                             .map(|i| {

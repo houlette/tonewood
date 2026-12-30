@@ -8,8 +8,9 @@ use std::io;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 
-use tonewood_dsp::{decode_interleaved, PhaseMeter, PhaseReport};
-use tonewood_project::{Id, Song};
+use tonewood_dsp::{decode_interleaved, PhaseMeter, PhaseReport, PhaseVerdict};
+use tonewood_project::model::MAX_LANE_SHIFT;
+use tonewood_project::{Id, Op, Song};
 
 use crate::schedule::{
     schedule, AudioFile, PlaybackError, Problem, ProblemKind, Schedule, ScheduledClip,
@@ -33,6 +34,34 @@ pub struct PhasePair {
     pub report: Option<PhaseReport>,
 }
 
+impl PhasePair {
+    /// What puts it right: the second lane turned over, moved, or both. Empty
+    /// if there is nothing to do, or it is too far to move.
+    ///
+    /// It goes for all of the lane, so where its takes disagree it helps some
+    /// and harms others.
+    pub fn remedy(&self, song: &Song) -> Vec<Op> {
+        let id = self.lanes[1];
+        let mut lanes = song.parts.iter().flat_map(|p| &p.lanes);
+        let (Some(report), Some(lane)) = (self.report, lanes.find(|l| l.id == id)) else {
+            return Vec::new();
+        };
+        let turn = Op::SetLaneTurnedOver {
+            lane: id,
+            turned_over: !lane.turned_over,
+        };
+        let frames = lane.shift_frames - report.late.round() as i32;
+        let line_up = Op::SetLaneShift { lane: id, frames };
+        let near = frames.abs() <= MAX_LANE_SHIFT;
+        match report.verdict() {
+            PhaseVerdict::TurnOver => vec![turn],
+            PhaseVerdict::LineUp if near => vec![line_up],
+            PhaseVerdict::TurnOverAndLineUp if near => vec![turn, line_up],
+            _ => Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PhaseCheck {
     /// In the order of the song's parts and lanes, then in that of time.
@@ -44,8 +73,8 @@ pub struct PhaseCheck {
 /// Compares the takes of every two lanes of a part that play at the same time.
 /// The voices of a vocal stack are left out, as they are meant to differ.
 ///
-/// It is the recordings that are compared, where the song puts them: without
-/// clip gains, fades, effects, blends and pans. A stereo take counts as the sum
+/// It is the recordings that are compared, where the song puts them, with their
+/// lanes turned over and shifted as they are, but without clip gains, fades, effects, blends and pans. A stereo take counts as the sum
 /// of its sides. Two takes that meet more than once, as after a split, are one
 /// pair, unless one was moved against the other in between.
 pub fn phase_check(bundle: &Path, song: &Song) -> Result<PhaseCheck, PlaybackError> {
@@ -150,6 +179,10 @@ fn compare(meter: &mut PhaseMeter, meeting: &Meeting) -> Result<(), Failed> {
     }
     let open = |side: usize| Reader::open(audio[side], size).map_err(|e| (side, failed(e)));
     let mut readers = [open(0)?, open(1)?];
+    for (reader, clip) in readers.iter_mut().zip(meeting.clips) {
+        // The lane is turned over.
+        reader.gain = if clip.gain < 0.0 { -0.5 } else { 0.5 };
+    }
     // Whatever of the clip is heard, it is the same take at the same place.
     let origins = meeting.clips.map(origin);
     let starts = meeting
@@ -180,6 +213,8 @@ struct Reader<'a> {
     bytes: Vec<u8>,
     samples: Vec<f32>,
     mono: Vec<f32>,
+    /// Of each side in `mono`.
+    gain: f32,
 }
 
 impl<'a> Reader<'a> {
@@ -191,6 +226,7 @@ impl<'a> Reader<'a> {
             bytes: vec![0; samples * audio.bit_depth.bytes_per_sample()],
             samples: vec![0.0; samples],
             mono: vec![0.0; frames],
+            gain: 0.5,
         })
     }
 
@@ -204,7 +240,7 @@ impl<'a> Reader<'a> {
         let right = usize::from(self.audio.channels > 1);
         let frames = self.samples.chunks_exact(self.audio.channels);
         for (mono, frame) in self.mono.iter_mut().zip(frames) {
-            *mono = 0.5 * (frame[0] + frame[right]);
+            *mono = self.gain * (frame[0] + frame[right]);
         }
         Ok(())
     }

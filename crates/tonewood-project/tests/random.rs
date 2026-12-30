@@ -40,7 +40,7 @@ fn random_op(rng: &mut Rng, song: &Song) -> Option<Op> {
         Some(s) if rng.below(4) > 0 => Position::in_section(s, tick),
         _ => Position::in_song(tick),
     };
-    Some(match rng.below(61) {
+    Some(match rng.below(63) {
         57 => Op::SplitClip {
             clip: clip?,
             length_frames: n as u64,
@@ -146,6 +146,14 @@ fn random_op(rng: &mut Rng, song: &Song) -> Option<Op> {
         60 => Op::SetLanePan {
             lane: lane?,
             pan: (n % 4 > 0).then_some(n - 500),
+        },
+        61 => Op::SetLaneTurnedOver {
+            lane: lane?,
+            turned_over: n % 2 == 0,
+        },
+        62 => Op::SetLaneShift {
+            lane: lane?,
+            frames: n - 500,
         },
         18 | 19 => Op::AddClip {
             part,

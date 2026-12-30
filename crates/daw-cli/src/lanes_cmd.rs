@@ -32,8 +32,18 @@ pub fn print_lanes(song: &Song) -> bool {
                 Some(Err(name)) => format!(", {name:?}, which this version does not have"),
             };
             let by_hand = if lane.pan.is_some() { " (by hand)" } else { "" };
+            let over = if lane.turned_over {
+                ", turned over"
+            } else {
+                ""
+            };
+            let shift = match lane.shift_frames {
+                0 => String::new(),
+                n if n > 0 => format!(", {n} frames later"),
+                n => format!(", {} frames earlier", -n),
+            };
             println!(
-                "    {} (id {}){voice}: {}{by_hand}, blend {}%",
+                "    {} (id {}){voice}: {}{by_hand}, blend {}%{over}{shift}",
                 lane.name,
                 lane.id,
                 place(pan),
@@ -53,6 +63,8 @@ struct Args {
     voice: Option<Option<Voice>>,
     pan: Option<Option<i32>>,
     blend: Option<i32>,
+    turned_over: Option<bool>,
+    shift: Option<i32>,
 }
 
 impl Args {
@@ -60,7 +72,14 @@ impl Args {
         let voice = self.voice.map(|voice| Op::SetLaneVoice { lane, voice });
         let pan = self.pan.map(|pan| Op::SetLanePan { lane, pan });
         let blend = self.blend.map(|blend| Op::SetBlend { lane, blend });
-        [voice, pan, blend].into_iter().flatten().collect()
+        let over = self
+            .turned_over
+            .map(|turned_over| Op::SetLaneTurnedOver { lane, turned_over });
+        let shift = self.shift.map(|frames| Op::SetLaneShift { lane, frames });
+        [voice, pan, blend, over, shift]
+            .into_iter()
+            .flatten()
+            .collect()
     }
 }
 
@@ -103,6 +122,14 @@ pub fn run_lanes_cmd(mut args: impl Iterator<Item = String>) -> Result<(), Strin
                     pan => Some(pan.parse().map_err(bad)?),
                 });
             }
+            "--turned-over" => {
+                given.turned_over = Some(match value()?.as_str() {
+                    "yes" => true,
+                    "no" => false,
+                    _ => return Err("--turned-over takes yes or no".to_string()),
+                });
+            }
+            "--shift" => given.shift = Some(value()?.parse().map_err(bad)?),
             "--blend" => given.blend = Some(value()?.parse().map_err(bad)?),
             _ => return Err(format!("unexpected argument '{flag}'")),
         }

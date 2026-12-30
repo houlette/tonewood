@@ -71,7 +71,7 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # tempo map round trip, curves, odd bars, block size, cues off the mains,
 # song playback null, clip placement, crossfade power, locate,
 # click-free play/stop/locate, voices of a vocal stack in place and stepping back,
-# two microphones lined up and against each other, a song and a take through the app bridge, 1000 clips, studio room, making room,
+# two microphones against each other and lined up again, a song and a take through the app bridge, 1000 clips, studio room, making room,
 # EQ curves, null, dynamics and automation, spectrum levels and masking,
 # compressor curves, null, release and automation, saturation harmonics, null,
 # wrong notes and automation, cabinet null, timing, sample rates, files and
@@ -276,6 +276,8 @@ A guitar with a microphone at the neck and one at the body, or a bass with a DI 
 cargo run --release -p daw-cli -- project phase "River.songproj"
 #   Neck and Body, from 0:04.0 (Take 3 and Take 4):
 #     Body comes 0.92 ms (44 frames) after Neck. 3.4 dB is lost; lined up, 0.1 dB
+#     To put it right: lanes ... set --id 12 --shift -44
+cargo run -p daw-cli -- project lanes "River.songproj" set --id 12 --shift -44   # or --turned-over yes
 ```
 
 - **What it says:** in step, turn one over, line them up, or both, whichever is the least that helps. Two performances are told apart and left alone.
@@ -283,7 +285,9 @@ cargo run --release -p daw-cli -- project phase "River.songproj"
 - **What "lost" means:** how far the sum is below the same two sounds perfectly in step, both equally loud. A loss is left alone if putting it right would win less than 1 dB.
 - **Reach:** one may be up to 43 ms late. Voices of a vocal stack are not compared, nor are clips without a lane.
 
-It only tells: **nothing turns a lane over or moves it yet**, and the app does not show it. A single steady note leaves open how late one is. It was tested with made-up strings and noise, **not with real microphones**, and the limits of 1 dB and of what counts as one performance were set by judgment.
+A lane can be turned over and moved by up to 200 ms at 48 kHz, in whole frames. That is saved with the song, can be undone, and applies to all of the lane's recordings, before its effects; the notes of an instrument stay. If the microphone moved between takes, one setting cannot suit them all.
+
+**The app has none of this yet**, and its timeline draws a moved lane where its clips are. A single steady note leaves open how late one is. It was tested with made-up strings and noise, **not with real microphones**, and the limits of 1 dB and of what counts as one performance were set by judgment.
 
 ### Effects in songs (P4.3, headless)
 

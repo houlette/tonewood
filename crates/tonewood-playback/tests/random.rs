@@ -43,7 +43,7 @@ fn add_clip(rig: &mut Rig, random: &mut Random, lanes: &[Id], takes: &[Id], sect
 fn change(rig: &mut Rig, random: &mut Random, lanes: &[Id], takes: &[Id], section: Id) {
     let clips = rig.song.clips.len() as i64;
     let part = random.range(0, 2) as usize;
-    match random.range(0, 9) {
+    match random.range(0, 10) {
         0 => add_clip(rig, random, lanes, takes, section),
         1 if clips > 0 => {
             rig.song.clips.remove(random.range(0, clips - 1) as usize);
@@ -61,6 +61,12 @@ fn change(rig: &mut Rig, random: &mut Random, lanes: &[Id], takes: &[Id], sectio
             for lane in &mut rig.song.parts[part].lanes {
                 lane.blend = random.range(0, 1000) as i32;
                 lane.pan = (random.range(0, 2) > 0).then(|| random.range(-1000, 1000) as i32);
+            }
+        }
+        9 => {
+            for lane in &mut rig.song.parts[1].lanes {
+                lane.turned_over = random.range(0, 1) == 0;
+                lane.shift_frames = random.range(-300, 300) as i32;
             }
         }
         // Every clip in or after the section moves.

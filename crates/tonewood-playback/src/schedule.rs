@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use tonewood_dsp::{read_bwf_layout, SampleRate, StudioRoom, WavBitDepth};
 use tonewood_kernel::GraphError;
-use tonewood_project::model::{Clip, NoteClip, Take};
+use tonewood_project::model::{Clip, Lane, NoteClip, Take};
 use tonewood_project::{Id, Song, Timeline};
 
 use crate::automation;
@@ -121,6 +121,7 @@ pub(crate) struct ScheduledClip {
     pub offset: u64,
     pub fade_in: i64,
     pub fade_out: i64,
+    /// Negative in a lane that is turned over.
     pub gain: f32,
     /// `None` if the take's file cannot be played.
     pub audio: Option<Arc<AudioFile>>,
@@ -321,6 +322,8 @@ pub(crate) fn schedule(
         .iter()
         .map(|&t| (t.id, (t, check_file(bundle, t).map(Arc::new))))
         .collect();
+    let lanes = song.parts.iter().flat_map(|p| &p.lanes);
+    let lanes: BTreeMap<Id, &Lane> = lanes.map(|l| (l.id, l)).collect();
     let mut problems = BTreeSet::new();
     let mut clips: BTreeMap<SourceKey, Vec<ScheduledClip>> = BTreeMap::new();
     let mut start = 0;
@@ -340,18 +343,24 @@ pub(crate) fn schedule(
                 None
             }
         };
+        let lane = clip.lane.and_then(|id| lanes.get(&id));
+        let turned_over = lane.is_some_and(|l| l.turned_over);
+        let clip_start = map.sample_of(tick);
+        let gain = gain_from_centi_db(clip.gain_centi_db);
         let scheduled = ScheduledClip {
             id: clip.id,
             file: take.file.clone(),
-            start: map.sample_of(tick),
+            start: clip_start + lane.map_or(0, |l| i64::from(l.shift_frames)),
             length: clip.length_frames as i64,
             offset: clip.source_offset_frames,
             fade_in: clip.fade_in_frames as i64,
             fade_out: clip.fade_out_frames as i64,
-            gain: gain_from_centi_db(clip.gain_centi_db),
+            gain: if turned_over { -gain } else { gain },
             audio,
         };
-        start = start.min(scheduled.start);
+        // Lining lanes up does not move the start of the song, or of a file
+        // made from it.
+        start = start.min(clip_start);
         let key = SourceKey {
             part: clip.part,
             lane: clip.lane,

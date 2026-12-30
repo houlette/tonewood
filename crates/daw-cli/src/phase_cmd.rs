@@ -4,7 +4,7 @@ use std::path::Path;
 
 use tonewood_dsp::{PhaseReport, PhaseVerdict};
 use tonewood_playback::{phase_check, PhasePair};
-use tonewood_project::Song;
+use tonewood_project::{Op, Song};
 
 /// What to tell someone about `b` against `a`.
 fn advice(report: &PhaseReport, [a, b]: [&str; 2], hz: f64) -> String {
@@ -41,14 +41,14 @@ pub fn print_phase(path: &Path, song: &Song) -> Result<(), String> {
     let check = phase_check(path, song).map_err(|e| format!("{}: {e}", path.display()))?;
     let take = |id| song.takes.iter().find(|t| t.id == id);
     println!("{}", song.header.title);
-    for PhasePair {
-        part,
-        lanes,
-        takes,
-        from,
-        report,
-    } in &check.pairs
-    {
+    for pair in &check.pairs {
+        let PhasePair {
+            part,
+            lanes,
+            takes,
+            from,
+            report,
+        } = pair;
         let part = song.parts.iter().find(|p| p.id == *part);
         let name = |id| {
             let lane = part.and_then(|p| p.lanes.iter().find(|l| l.id == id));
@@ -68,6 +68,13 @@ pub fn print_phase(path: &Path, song: &Song) -> Result<(), String> {
                 None => "too little of both to tell".to_string(),
             }
         );
+        let flags: String = pair.remedy(song).iter().map(flag).collect();
+        if !flags.is_empty() {
+            println!(
+                "    To put it right: lanes ... set --id {}{flags}",
+                lanes[1]
+            );
+        }
     }
     for problem in &check.problems {
         println!("  {} {}; not compared", problem.file, problem.kind);
@@ -76,6 +83,17 @@ pub fn print_phase(path: &Path, song: &Song) -> Result<(), String> {
         println!("  No two lanes of a part play at the same time");
     }
     Ok(())
+}
+
+/// How `daw-cli project lanes` does it.
+fn flag(op: &Op) -> String {
+    match op {
+        Op::SetLaneTurnedOver { turned_over, .. } => {
+            format!(" --turned-over {}", if *turned_over { "yes" } else { "no" })
+        }
+        Op::SetLaneShift { frames, .. } => format!(" --shift {frames}"),
+        _ => String::new(),
+    }
 }
 
 /// Minutes and seconds, to a tenth.
