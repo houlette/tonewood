@@ -36,7 +36,8 @@ final class AppModelTests: XCTestCase {
             if condition() { return }
             try await Task.sleep(nanoseconds: 5_000_000)
         }
-        XCTFail("never: \(what). Message: \(model.message ?? "none")", line: line)
+        let state = "ready \(model.isReady), heard \(model.heard), bar \(model.position.bar)"
+        XCTFail("never: \(what). Message: \(model.message ?? "none"); \(state)", line: line)
         throw CancellationError()
     }
 
@@ -1250,15 +1251,17 @@ final class AppModelTests: XCTestCase {
             try await wait(model, "bar 2") { model.position.bar == 2 }
             model.playOrStop()
             try await wait(model, "stopped") { !model.playing }
+            // A slow machine may have played past bar 2 by now.
+            let stoppedIn = model.position.bar
             model.setRecordInputs([2, 3])
             try await wait(model, "opened again") {
-                model.isReady && model.heard == [5] && model.position.bar == 2
+                model.isReady && model.heard == [5] && model.position.bar == stoppedIn
             }
             model.setRecordInputs([99])
             XCTAssertEqual(model.recordInputs, [2, 3])
             model.recordOrStop()
             try await wait(model, "recording") { model.recording == .on }
-            XCTAssertEqual(model.position.bar, 2)
+            XCTAssertEqual(model.position.bar, stoppedIn)
             try await wait(model, "a beat on") { model.position.beat == 3 }
             // Quitting ends the take and saves it.
             var quit: String?? = nil
