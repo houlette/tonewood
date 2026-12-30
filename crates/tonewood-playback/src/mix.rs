@@ -3,6 +3,8 @@
 
 use rtsan_standalone::nonblocking;
 
+use crate::plan::STRIP;
+
 /// A level or gain in hundredths of a dB as a linear factor; 0 is exactly 1.
 pub fn gain_from_centi_db(centi_db: i32) -> f32 {
     10.0_f64.powf(f64::from(centi_db) / 2000.0) as f32
@@ -10,10 +12,17 @@ pub fn gain_from_centi_db(centi_db: i32) -> f32 {
 
 /// A part's level. The bottom of its range is silence.
 pub fn level_gain(centi_db: i32) -> f32 {
-    if centi_db <= -12_000 {
+    level(f64::from(centi_db))
+}
+
+/// [`level_gain`] on the way between two settings.
+#[inline]
+#[nonblocking]
+pub(crate) fn level(centi_db: f64) -> f32 {
+    if centi_db <= -12_000.0 {
         0.0
     } else {
-        gain_from_centi_db(centi_db)
+        10.0_f64.powf(centi_db / 2000.0) as f32
     }
 }
 
@@ -23,10 +32,24 @@ pub fn blend_gain(blend: i32) -> f32 {
     blend as f32 / 500.0
 }
 
+/// [`blend_gain`] on the way between two settings.
+#[inline]
+#[nonblocking]
+pub(crate) fn blend_at(blend: f64) -> f32 {
+    (blend / 500.0) as f32
+}
+
 /// Left and right gain of a part's pan, `-1000..=1000`: constant power,
 /// exactly 1 at the centre and +3 dB on the near side at either end.
 pub fn pan_gains(pan: i32) -> [f32; 2] {
-    let p = f64::from(pan) / 1000.0;
+    pan_sides(f64::from(pan))
+}
+
+/// [`pan_gains`] on the way between two settings.
+#[inline]
+#[nonblocking]
+pub(crate) fn pan_sides(pan: f64) -> [f32; 2] {
+    let p = pan / 1000.0;
     [(1.0 - p).sqrt() as f32, (1.0 + p).sqrt() as f32]
 }
 
@@ -34,8 +57,24 @@ pub fn pan_gains(pan: i32) -> [f32; 2] {
 /// distance, `0..=1000`. Close up is exactly the direct sound alone. Moving
 /// back takes up to 9 dB off it, evenly in dB, as the room comes up linearly.
 pub fn distance_gains(distance: i32) -> [f32; 2] {
-    let x = f64::from(distance) / 1000.0;
+    direct_and_send(f64::from(distance))
+}
+
+/// [`distance_gains`] on the way between two settings.
+#[inline]
+#[nonblocking]
+pub(crate) fn direct_and_send(distance: f64) -> [f32; 2] {
+    let x = distance / 1000.0;
     [10.0_f64.powf(-9.0 * x / 20.0) as f32, x as f32]
+}
+
+/// A part's gains together: left and right of its direct sound, then of what
+/// it sends to the room.
+#[inline]
+#[nonblocking]
+pub(crate) fn strip_gains(level: f32, pan: [f32; 2], [direct, send]: [f32; 2]) -> [f32; STRIP] {
+    let [left, right] = pan.map(|g| level * g);
+    [left * direct, right * direct, left * send, right * send]
 }
 
 /// The equal-power fade-in at `x` from 0 to 1. A fade-out is the same curve at
