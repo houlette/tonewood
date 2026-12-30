@@ -340,6 +340,14 @@ impl Song {
         answer(|r| unsafe { tonewood_song_drag(self.0, gesture, label, ops, r) })
     }
 
+    /// What the EQ of `part` does from 20 Hz to 20 kHz.
+    pub fn eq_curve(&self, part: u64) -> Result<[f32; 31], i32> {
+        let mut db = [f32::NAN; 31];
+        let code =
+            unsafe { tonewood_song_eq_curve(self.0, part, 20.0, 20_000.0, db.as_mut_ptr(), 31) };
+        (code == TONEWOOD_OK).then_some(db).ok_or(code)
+    }
+
     pub fn end_drag(&self) {
         unsafe { tonewood_song_end_drag(self.0) }
     }

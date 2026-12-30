@@ -798,7 +798,8 @@ public final class AppModel {
         edit(.solo(part, on))
     }
 
-    /// While a slider is held, everything it does is one undo step.
+    /// While a slider is held, of a level or of the tone, everything it does is
+    /// one undo step.
     public func holdLevel(_ held: Bool) {
         // Taken hold of again soon after the arrow keys moved it.
         if held != holdingLevel { endLevelChange() }
@@ -807,12 +808,16 @@ public final class AppModel {
 
     /// Takes where a slider was moved to, in dB.
     public func moveLevel(of part: BandPart, to level: Double) {
-        let (range, step) = (BandPart.levels, BandPart.levelStep)
-        var new = (level / step).rounded() * step
+        setLevel(of: part, to: moved(part.level, to: level, in: BandPart.levels, by: BandPart.levelStep))
+    }
+
+    /// Where a slider at `old` is after it was moved to `new`.
+    private func moved(_ old: Double, to new: Double, in range: ClosedRange<Double>, by step: Double) -> Double {
+        var to = (new / step).rounded() * step
         // An arrow key may move a slider by less than a step.
-        let shown = min(max(part.level, range.lowerBound), range.upperBound)
-        if !holdingLevel, new == part.level, level != shown { new += level > shown ? step : -step }
-        setLevel(of: part, to: min(max(new, range.lowerBound), range.upperBound))
+        let shown = min(max(old, range.lowerBound), range.upperBound)
+        if !holdingLevel, to == old, new != shown { to += new > shown ? step : -step }
+        return min(max(to, range.lowerBound), range.upperBound)
     }
 
     /// One dB up or down, as far as the slider goes.
@@ -831,6 +836,39 @@ public final class AppModel {
     private func endLevelChange() {
         levelRests = nil
         file?.endDrag()
+    }
+
+    // MARK: Tone
+
+    /// The Tone Strip's sliders for the part being edited; none without a song.
+    public var tone: [ToneControl] {
+        guard let parts = song?.parts, let part = parts.first(where: { $0.id == part.id }) else { return [] }
+        return ToneControl.all(of: part, in: parts)
+    }
+
+    /// What has been done to the part's tone, in a line.
+    public var toneSummary: String {
+        tone.filter { $0.value != 0 }.map { "\($0.name) \($0.text)" }.joined(separator: " · ")
+    }
+
+    /// Takes where a slider of the Tone Strip was moved to. `holdLevel` says
+    /// when it is held.
+    public func moveTone(_ goal: ToneGoal, to value: Double) {
+        guard let parts = song?.parts, let part = parts.first(where: { $0.id == part.id }),
+            let control = tone.first(where: { $0.id == goal })
+        else { return }
+        let new = moved(control.value, to: value, in: control.range, by: control.step)
+        guard new != control.value else { return }
+        levelRests = Self.levelRest
+        change { $0.edit(ToneEdit(part: part, parts: parts, control: control, value: new)) }
+    }
+
+    /// How far the EQ of the part being edited turns `count` pitches up or
+    /// down, low to high, in dB.
+    public func toneCurve(count: Int) -> [Double] {
+        // Drawn again whenever the song changes.
+        guard song != nil, let file else { return [] }
+        return file.toneCurve(of: part.id, count: count)
     }
 
     /// Whether anything is recorded for a part.

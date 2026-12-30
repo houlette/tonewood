@@ -48,6 +48,23 @@ pub(crate) struct Setting {
     values: [i32; MAX_EFFECT_VALUES],
 }
 
+/// How much the EQs among `effects` turn `hz` up or down, in dB, for drawing:
+/// what both sides hear of it while no band reacts to the level.
+pub fn eq_response_db(effects: &[Effect], hz: f64, rate: SampleRate) -> f64 {
+    let eqs = effects.iter().filter_map(Setting::of);
+    let eqs = eqs.filter(|e| e.kind == EffectKind::Eq && e.on);
+    eqs.map(|eq| {
+        let bands = (0..MAX_EQ_BANDS).map(|i| eq.band(i));
+        let bands = bands.filter(|b| b.placement != Placement::Side);
+        let db: f64 = bands.map(|b| b.response_db(hz, 0.0, rate)).sum();
+        // Near enough: the rest of the blend is taken to be in phase.
+        let share = eq.share();
+        let gain = 1.0 - share + share * 10f64.powf(db / 20.0);
+        20.0 * gain.max(1e-6).log10()
+    })
+    .sum()
+}
+
 const WORDS: usize = MAX_EFFECT_VALUES / 2 + 1;
 
 impl Setting {

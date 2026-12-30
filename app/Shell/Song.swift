@@ -40,7 +40,9 @@ public struct BandPart: Equatable, Identifiable {
         return solo ? "Solo" : nil
     }
 
-    public var levelText: String {
+    public var levelText: String { Self.text(ofLevel: level) }
+
+    static func text(ofLevel level: Double) -> String {
         let tenths = Int((level * 10).rounded())
         return "\(tenths > 0 ? "+" : tenths < 0 ? "−" : "")\(abs(tenths) / 10).\(abs(tenths) % 10) dB"
     }

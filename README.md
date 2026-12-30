@@ -5,7 +5,7 @@
 > **Status (2026-12-30):** The sound engine is well ahead of the app.
 >
 > - **Engine:** recording, monitoring, streaming, tempo, the song file, song playback, the studio effects, three instruments, a sampler, the master chain and export are built, and tested automatically without audio hardware. Not all of it can be used in a song yet; each section below says what is missing.
-> - **macOS app:** opens, saves and edits songs, plays their recordings and shows them on a timeline, and records takes into them. You can record over chosen bars, choose between takes, and mute, solo and set the level of each part. It can't move or trim recordings yet, or change the rest of a song's mix.
+> - **macOS app:** opens, saves and edits songs, plays their recordings and shows them on a timeline, and records takes into them. You can record over chosen bars, choose between takes, and mute, solo, and set the level and tone of each part. It can't move or trim recordings yet, or change the rest of a song's mix.
 > - **Not tested:** nothing has run on an audio interface or MIDI device yet (`#4`), and nobody has judged the sound by ear.
 
 ---
@@ -160,6 +160,8 @@ open target/Tonewood.app --args --simulated
 Recordings play as mixed in the song file, and edits are heard without stopping. They need to share one sample rate: the app opens the interface at that rate, and says so if it can't. One whose file is missing or damaged is amber on the timeline and says why. Those of a part that sound together, such as two mics, are drawn as one.
 
 Every change saves itself. The app opens the last song when it starts, and asks before quitting if changes could not be saved.
+
+**Tone:** the strip at the bottom of Sculpt shapes the selected part with a few sliders named for what they do, such as Body, Pick detail, Strum glue and Tape warmth, and “Make room for” the vocals and the kick. They are heard as they move, and one drag is one undo step. Each shows and sets a value the song has anyway: the gain of a band of the part's EQ, or how much there is of its compressor or its tape. So a slider also shows what was set elsewhere. The picture is what the part's EQ does (`tonewood_song_eq_curve`), not yet the sound itself. What each goal does to which part is in `app/Shell/Tone.swift`; it was chosen by judgment and **nobody has listened to it**. The other effects, their settings and the studio room have no controls yet.
 
 **Recording:** Record (`R`) counts one bar in and then records on the selected part, from the start of the bar the playhead is in, until Record, Stop or Space. The menu beside it chooses the part and the input, or a pair for stereo. The take is recorded straight into the song's folder and placed where it was played, moved earlier by the latency the interface reports. Undo takes it out of the song and never deletes the file. A take that is cut short by the interface or a full disk is kept up to there. While recording, the song and the interface can't be changed. A second take on the same part plays along with the first until you choose between them.
 

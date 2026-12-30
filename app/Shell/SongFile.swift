@@ -32,6 +32,45 @@ public struct Song: Decodable, Equatable {
         public var mute: Bool?
         public var solo: Bool?
         public var levelCentiDb = 0
+        /// Left out while empty, as is `makeRoom`.
+        public var effects: [Effect]?
+        public var makeRoom: [MakeRoom]?
+        public var lanes: [Named]?
+    }
+
+    /// Something a part's sound goes through.
+    public struct Effect: Decodable, Equatable {
+        public var id: UInt64
+        public var kind: String
+        /// Left out while false.
+        public var bypass: Bool?
+        /// How much of it there is, in thousandths.
+        public var blend: Int
+        /// Only an EQ has them.
+        public var bands: [EffectBand]?
+    }
+
+    /// Of a band of an EQ, what the app uses.
+    public struct EffectBand: Decodable, Equatable {
+        public var on: Bool?
+        public var shape: String?
+        public var placement: String?
+        public var frequencyCentiHz: Int?
+        public var gainCentiDb: Int?
+    }
+
+    /// What a part steps back for, while that is heard in a range.
+    public struct MakeRoom: Decodable, Equatable {
+        /// A part, or a lane of one.
+        public var key: UInt64
+        public var band: String
+        /// In thousandths.
+        public var amount: Int
+
+        enum CodingKeys: String, CodingKey {
+            case key = "for"
+            case band, amount
+        }
     }
 
     public struct Clip: Decodable, Equatable {
@@ -213,7 +252,7 @@ public final class SongFile: @unchecked Sendable {
         return .success(SongFile(url, handle))
     }
 
-    private static func problem(of call: (UnsafeMutablePointer<TonewoodSongResult>) -> Void) -> Problem? {
+    static func problem(of call: (UnsafeMutablePointer<TonewoodSongResult>) -> Void) -> Problem? {
         var result = TonewoodSongResult()
         call(&result)
         return result.code == TONEWOOD_SONG_OK ? nil : Problem(code: result.code, text: string(result.text))
