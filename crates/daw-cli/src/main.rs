@@ -932,24 +932,24 @@ fn run_stream_bench_cmd(args: Vec<String>) -> Result<(), String> {
     let mib = s.resident_bytes as f64 / (1024.0 * 1024.0);
     if json {
         println!(
-            "{{\"streams\":{},\"buffer_size\":{},\"sample_rate_hz\":{},\"seconds_rendered\":{:.3},\"resident_bytes\":{},\"resident_mib\":{mib:.2},\"budget_bytes\":{STREAMING_MEMORY_BUDGET_BYTES},\"underrun_frames\":{},\"underrun_events\":{},\"disk_frames_read\":{},\"avg_block_us\":{:.2},\"max_block_us\":{:.2},\"dsp_load_percent\":{:.2}}}",
+            "{{\"streams\":{},\"buffer_size\":{},\"sample_rate_hz\":{},\"seconds_rendered\":{:.3},\"resident_bytes\":{},\"resident_mib\":{mib:.2},\"budget_bytes\":{STREAMING_MEMORY_BUDGET_BYTES},\"underrun_frames\":{},\"underrun_events\":{},\"disk_frames_read\":{},\"io_errors\":{},\"peak_open_files\":{},\"avg_block_us\":{:.2},\"max_block_us\":{:.2},\"dsp_load_percent\":{:.2}}}",
             s.streams, s.buffer_size, s.sample_rate_hz, s.seconds_rendered, s.resident_bytes,
-            s.underrun_frames, s.underrun_events, s.disk_frames_read, s.avg_block_us,
-            s.max_block_us, s.dsp_load_percent
+            s.underrun_frames, s.underrun_events, s.disk_frames_read, s.io_errors, s.peak_open_files,
+            s.avg_block_us, s.max_block_us, s.dsp_load_percent
         );
     } else {
         println!(
-            "Stream bench: {} stereo SSD streams, {} spl @ {} Hz for {:.2} s (real-time paced)\n  resident {mib:.1} MiB (budget 1536 MiB) | underruns {} frames / {} events | disk read {} frames\n  render avg {:.1} us, max {:.1} us per block => DSP load {:.2}%",
+            "Stream bench: {} stereo SSD streams, {} spl @ {} Hz for {:.2} s (real-time paced)\n  resident {mib:.1} MiB (budget 1536 MiB) | underruns {} frames / {} events | disk read {} frames, {} errors, at most {} files open\n  render avg {:.1} us, max {:.1} us per block => DSP load {:.2}%",
             s.streams, s.buffer_size, s.sample_rate_hz, s.seconds_rendered, s.underrun_frames,
-            s.underrun_events, s.disk_frames_read, s.avg_block_us, s.max_block_us,
-            s.dsp_load_percent
+            s.underrun_events, s.disk_frames_read, s.io_errors, s.peak_open_files,
+            s.avg_block_us, s.max_block_us, s.dsp_load_percent
         );
     }
     Ok(())
 }
 
 fn main() -> ExitCode {
-    // Streaming holds a file open per voice; see `open_files`.
+    // Room for more than the files that streaming holds; see `open_files`.
     if let Err(e) = tonewood_kernel::open_files::raise_open_file_limit() {
         eprintln!("warning: could not raise the open file limit: {e}");
     }

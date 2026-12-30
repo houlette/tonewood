@@ -213,6 +213,56 @@ fn check_restart() -> GraphCheck {
     }
 }
 
+/// More clips than files may be open: every clip must still play bit-exactly.
+fn check_open_files() -> GraphCheck {
+    const CLIPS: usize = 24;
+    const LIMIT: usize = 4;
+    let name = "stream_bounded_open_files";
+    let frames = 48_000;
+    let (path, reference) =
+        match write_clip("files", SampleRate::Hz48000, WavBitDepth::Pcm24, frames) {
+            Ok(v) => v,
+            Err(e) => return fail(name, e),
+        };
+    let mut streamer = DiskStreamer::with_max_open_files(LIMIT);
+    let mut voices = Vec::with_capacity(CLIPS);
+    for _ in 0..CLIPS {
+        let (mut voice, disk) = match open_stream(&path, StreamConfig::default()) {
+            Ok(v) => v,
+            Err(e) => return fail(name, e.to_string()),
+        };
+        voice.play_from_start();
+        streamer.add(disk);
+        voices.push(voice);
+    }
+    let mut l = vec![0.0_f32; BLOCK];
+    let mut r = vec![0.0_f32; BLOCK];
+    let mut exact = true;
+    for pos in (0..frames).step_by(BLOCK) {
+        streamer.fill_all();
+        for voice in &mut voices {
+            render_into(voice, &mut l, &mut r);
+            exact &= l == reference[0][pos..pos + BLOCK] && r == reference[1][pos..pos + BLOCK];
+        }
+    }
+    let _ = std::fs::remove_file(&path);
+    let (mut underruns, mut errors) = (0, 0);
+    for voice in &voices {
+        let t = voice.telemetry().snapshot();
+        underruns += t.underrun_frames;
+        errors += t.io_errors;
+    }
+    let peak = streamer.peak_open_files();
+    GraphCheck {
+        name,
+        passed: exact && underruns == 0 && errors == 0 && peak == LIMIT,
+        detail: format!(
+            "{CLIPS} clips at once with at most {peak} files open: bit-exact={exact}, underruns={underruns}, disk errors={errors}"
+        ),
+        residual_dbfs: None,
+    }
+}
+
 fn capture_once(depth: WavBitDepth, punch: u64) -> Result<(f64, u64, u64), String> {
     let rate = SampleRate::Hz48000;
     let frames = 48_000 * 2 + 31;
@@ -440,6 +490,7 @@ pub fn run_stream_checks() -> Vec<GraphCheck> {
         check_stream_null(),
         check_underrun_telemetry(),
         check_restart(),
+        check_open_files(),
         check_capture(),
         check_click(),
         check_tap_tempo(),
@@ -456,6 +507,8 @@ pub struct StreamBenchSummary {
     pub underrun_frames: u64,
     pub underrun_events: u64,
     pub disk_frames_read: u64,
+    pub io_errors: u64,
+    pub peak_open_files: usize,
     pub avg_block_us: f64,
     pub max_block_us: f64,
     pub dsp_load_percent: f64,
@@ -522,17 +575,19 @@ pub fn run_stream_bench(
             std::thread::sleep(wait);
         }
     }
-    drop(thread.stop());
+    let peak_open_files = thread.stop().peak_open_files();
     let _ = std::fs::remove_file(&path);
 
     let mut underrun_frames = 0;
     let mut underrun_events = 0;
     let mut disk_frames_read = 0;
+    let mut io_errors = 0;
     for v in &voices {
         let t = v.telemetry().snapshot();
         underrun_frames += t.underrun_frames;
         underrun_events += t.underrun_events;
         disk_frames_read += t.disk_frames_read;
+        io_errors += t.io_errors;
     }
     let avg_us = busy.as_secs_f64() * 1e6 / blocks.max(1) as f64;
     Ok(StreamBenchSummary {
@@ -544,6 +599,8 @@ pub fn run_stream_bench(
         underrun_frames,
         underrun_events,
         disk_frames_read,
+        io_errors,
+        peak_open_files,
         avg_block_us: avg_us,
         max_block_us: max_block.as_secs_f64() * 1e6,
         dsp_load_percent: avg_us / (block_dur.as_secs_f64() * 1e6) * 100.0,
