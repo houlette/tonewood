@@ -24,21 +24,24 @@ struct Waveform {
     }
 }
 
-/// When the bars of a timeline's page go by. Places on it run from 0, its left
-/// edge, to 1.
+/// When the bars that show on the timeline go by. Bars count from 0, in parts
+/// of a bar.
 struct TimelinePage: Equatable {
     static let pointsPerBar = 8
 
+    var firstBar: Int
     /// `pointsPerBar` moments in each bar, evenly spaced, and the page's end.
     var frames: [Int64]
 
     var start: Double { Double(frames.first ?? 0) }
     var end: Double { Double(frames.last ?? 0) }
 
-    /// Before the page is 0, and after it 1.
-    func place(ofFrame frame: Double) -> Double {
-        guard frame > start else { return 0 }
-        guard frame < end else { return 1 }
+    private var lastBar: Double { Double(firstBar) + Double(frames.count - 1) / Double(Self.pointsPerBar) }
+
+    /// Before the page is its first bar, and after it the end of its last.
+    func bar(ofFrame frame: Double) -> Double {
+        guard frame > start else { return Double(firstBar) }
+        guard frame < end else { return lastBar }
         // The last point at or before it.
         var (low, high) = (0, frames.count - 1)
         while high - low > 1 {
@@ -46,11 +49,11 @@ struct TimelinePage: Equatable {
             if Double(frames[middle]) <= frame { low = middle } else { high = middle }
         }
         let (from, to) = (Double(frames[low]), Double(frames[high]))
-        return (Double(low) + (frame - from) / max(1, to - from)) / Double(frames.count - 1)
+        return Double(firstBar) + (Double(low) + (frame - from) / max(1, to - from)) / Double(Self.pointsPerBar)
     }
 
-    func frame(at place: Double) -> Double {
-        let point = min(max(place, 0), 1) * Double(frames.count - 1)
+    func frame(atBar bar: Double) -> Double {
+        let point = min(max((bar - Double(firstBar)) * Double(Self.pointsPerBar), 0), Double(frames.count - 1))
         let low = min(Int(point), frames.count - 2)
         let (from, to) = (Double(frames[low]), Double(frames[low + 1]))
         return from + (to - from) * (point - Double(low))
@@ -75,7 +78,7 @@ public struct RecordingBlock: Equatable, Identifiable {
 
     public var id: UInt64
     public var part: UInt64
-    /// Its edges on the page, from 0 to 1.
+    /// The bars it covers of those that show, from 0 and in parts of a bar.
     public var from: Double
     public var to: Double
     public var title: String
@@ -83,8 +86,8 @@ public struct RecordingBlock: Equatable, Identifiable {
     public var problem: String?
     var clips: [Clip]
 
-    private var start: Double { clips.map(\.start).min() ?? 0 }
-    private var end: Double { clips.map(\.end).max() ?? 0 }
+    var start: Double { clips.map(\.start).min() ?? 0 }
+    var end: Double { clips.map(\.end).max() ?? 0 }
 
     /// Clips that share most of their time belong together. A crossfade from
     /// one to the next does not make them one.
@@ -122,8 +125,8 @@ public struct RecordingBlock: Equatable, Identifiable {
             return blocks.compactMap { block in
                 guard block.end > page.start, block.start < page.end else { return nil }
                 var block = block
-                block.from = page.place(ofFrame: block.start)
-                block.to = page.place(ofFrame: block.end)
+                block.from = page.bar(ofFrame: block.start)
+                block.to = page.bar(ofFrame: block.end)
                 block.name(takes: takes, waveforms: waveforms)
                 return block
             }

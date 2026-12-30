@@ -62,21 +62,20 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(transport.frame(at: 1_010_000_000), 48_000)
     }
 
-    func testTheTimelineTurnsItsPageAndKeepsInside() {
+    func testTheTimelineTurnsItsPageAndKeepsInside() throws {
         func place(_ bar: Int, _ part: Double) -> SongPlace {
             SongPlace(position: SongPosition(bar: bar, beat: 1), barPart: part)
         }
-        let timeline = Timeline(width: 1200, height: 600)
-        XCTAssertEqual(Timeline.firstBar(at: SongPosition(bar: 12, beat: 4)), 0)
-        XCTAssertEqual(Timeline.firstBar(at: SongPosition(bar: 13, beat: 1)), 12)
-        XCTAssertEqual(timeline.x(of: place(6, 0.5), firstBar: 0), 550)
-        XCTAssertEqual(timeline.x(of: place(13, 0), firstBar: 12), 0)
-        let bars = [4, 4, 1, 6, 3, 4, 4, 4, 4, 4, 4, 32]
+        XCTAssertEqual(Timeline(width: 1200, height: 600).x(ofBar: 5.5), 550)
+        XCTAssertEqual(Timeline(width: 1200, height: 600, start: 12.5).x(ofBar: 13), 50)
+        // The last does not show yet.
+        let bars = [4, 4, 1, 6, 3, 4, 4, 4, 4, 4, 4, 32, 4]
         for (bar, part) in [(1, 0), (4, 0.42), (12, 0.999), (13, 0), (251, 0.1)] {
+            let timeline = Timeline(width: 1200, height: 600, start: Double((bar - 1) / 12 * 12))
             let quads =
                 timeline.background(beatsInBars: bars, parts: BandPart.ofNewSong, selected: 5)
-                + [timeline.playhead(at: place(bar, part), firstBar: (bar - 1) / 12 * 12)]
-            XCTAssertEqual(quads.count, 6 + 1 + bars.reduce(0, +) + 1)
+                + [try XCTUnwrap(timeline.playhead(at: place(bar, part)))]
+            XCTAssertEqual(quads.count, 6 + 1 + bars.dropLast().reduce(0, +) + 1)
             for quad in quads {
                 XCTAssertGreaterThanOrEqual(quad.frame.x, 0)
                 XCTAssertGreaterThanOrEqual(quad.frame.y, 0)
@@ -85,6 +84,8 @@ final class LogicTests: XCTestCase {
             }
             XCTAssertEqual(quads.last?.frame.w, 600, "the playhead is on top")
         }
+        XCTAssertNil(Timeline(width: 1200, height: 600, start: 2).playhead(at: place(2, 0.9)))
+        XCTAssertNil(Timeline(width: 1200, height: 600, start: 2).playhead(at: place(15, 0)))
         XCTAssertEqual(MemoryLayout<Quad>.stride, 32, "the shader's layout")
     }
 
@@ -94,7 +95,7 @@ final class LogicTests: XCTestCase {
         for point in 0..<12 * TimelinePage.pointsPerBar {
             frames.append(frames[point] + (point < 2 * TimelinePage.pointsPerBar ? 12_000 : 24_000))
         }
-        return TimelinePage(frames: frames)
+        return TimelinePage(firstBar: 0, frames: frames)
     }
 
     private func recordedSong(_ clips: [Song.Clip]) -> Song {
@@ -114,13 +115,14 @@ final class LogicTests: XCTestCase {
 
     func testPlacesOnAPageFollowTheTempo() {
         let page = slowingPage()
-        XCTAssertEqual(page.place(ofFrame: 96_000), 1.0 / 12, accuracy: 1e-9)
-        XCTAssertEqual(page.place(ofFrame: 192_000), 2.0 / 12, accuracy: 1e-9)
-        XCTAssertEqual(page.place(ofFrame: 192_000 + 96_000), 2.5 / 12, accuracy: 1e-9)
-        XCTAssertEqual(page.place(ofFrame: -1), 0)
-        XCTAssertEqual(page.place(ofFrame: 1e12), 1)
+        XCTAssertEqual(page.bar(ofFrame: 96_000), 1, accuracy: 1e-9)
+        XCTAssertEqual(page.bar(ofFrame: 192_000), 2, accuracy: 1e-9)
+        XCTAssertEqual(page.bar(ofFrame: 192_000 + 96_000), 2.5, accuracy: 1e-9)
+        XCTAssertEqual(page.bar(ofFrame: -1), 0)
+        XCTAssertEqual(page.bar(ofFrame: 1e12), 12)
+        XCTAssertEqual(TimelinePage(firstBar: 7, frames: page.frames).bar(ofFrame: 96_000), 8, accuracy: 1e-9)
         for frame in stride(from: 0.0, through: page.end, by: 7_777) {
-            XCTAssertEqual(page.frame(at: page.place(ofFrame: frame)), frame, accuracy: 1e-3)
+            XCTAssertEqual(page.frame(atBar: page.bar(ofFrame: frame)), frame, accuracy: 1e-3)
         }
     }
 
@@ -145,7 +147,7 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(blocks.map(\.title), ["Take 10 and 1 more", "Take 12: file is missing"])
         XCTAssertEqual(blocks.map(\.problem), [nil, "“Take 12” can't be played: its file is missing."])
         XCTAssertEqual(blocks[0].from, 0)
-        XCTAssertEqual(blocks[0].to, 97_000.0 / 96_000 / 12, accuracy: 1e-9)
+        XCTAssertEqual(blocks[0].to, 97_000.0 / 96_000, accuracy: 1e-9)
 
         waveforms = [UInt64(11): Waveform(take: song.takes[1], problem: missing)]
         let one = RecordingBlock.all(song: song, layout: layout, page: slowingPage(), waveforms: waveforms)
@@ -154,7 +156,7 @@ final class LogicTests: XCTestCase {
         let later = RecordingBlock.all(
             song: song, layout: .init(sections: [], clips: [.init(id: 20, start: 0, end: 1e9)]),
             page: slowingPage(from: 96_000), waveforms: [:])
-        XCTAssertEqual(later.map { [$0.from, $0.to] }, [[0, 1]])
+        XCTAssertEqual(later.map { [$0.from, $0.to] }, [[0, 12]])
     }
 
     func testRecordingsAreDrawnInTheirLaneAtTheirLoudness() throws {
@@ -186,6 +188,45 @@ final class LogicTests: XCTestCase {
         let half = Float((93.0 - 17) / 2 - 1)
         XCTAssertEqual(loud.frame.w, half * 0.75, accuracy: 0.05)
         XCTAssertEqual(quiet.frame.w, half * 0.1, accuracy: 0.05)
+    }
+
+    func testWaveformsKeepTheirShapeAsTheyScroll() {
+        let song = recordedSong([clip(20, take: 10)])
+        let layout = SongFile.Layout(sections: [], clips: [.init(id: 20, start: 0, end: 480_000)])
+        let read = (0..<1_875).map { SIMD2<Float>(0, Float($0 * 7_919 % 100) / 100) }
+        let waveforms = [UInt64(10): Waveform(take: song.takes[0], peaks: read)]
+        let page = slowingPage()
+        let blocks = RecordingBlock.all(song: song, layout: layout, page: page, waveforms: waveforms)
+        // An odd width: a bar is not a whole number of points.
+        func columns(start: Double) -> [Float: Float] {
+            let timeline = Timeline(width: 1_001, height: 200, start: start)
+            let quads = timeline.background(
+                beatsInBars: [], parts: BandPart.all(in: song.parts), selected: 2, page: page, blocks: blocks,
+                waveforms: waveforms)
+            let drawn = quads.filter { $0.frame.z == 1 && $0.color.w == 0.9 }
+            XCTAssertTrue(drawn.allSatisfy { $0.frame.x >= 0 && $0.frame.x < 1_001 })
+            return Dictionary(uniqueKeysWithValues: drawn.map { ($0.frame.x, $0.frame.w) })
+        }
+        let still = columns(start: 0)
+        for points in [1.0, 40, 83.4, 200] {
+            let moved = columns(start: points / 1_001 * 12)
+            XCTAssertGreaterThan(moved.count, 50)
+            for (x, height) in moved {
+                XCTAssertEqual(height, still[x + Float(points.rounded())] ?? -1, accuracy: 1e-3)
+            }
+        }
+    }
+
+    func testSectionsAreCommandsWhateverTheyAreCalled() {
+        let sections = ["Track", "Chorus", "Bridge", "Chorus"].enumerated().map {
+            SongSection(id: UInt64($0), name: $1, firstBar: 8 * $0 + 1, bars: 8)
+        }
+        let all = Command.all(parts: BandPart.ofNewSong, sections: sections)
+        XCTAssertEqual(Set(all.map(\.id)).count, all.count)
+        XCTAssertEqual(
+            Command.matching("go to chorus", in: all).map(\.title),
+            ["Go to Chorus at bar 9", "Go to Chorus at bar 25"])
+        XCTAssertEqual(Command.matching("bridge", in: all).map(\.action), [.section(2)])
     }
 
     func testTemposAreWrittenWithoutNeedlessDecimals() {

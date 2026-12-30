@@ -87,6 +87,11 @@ final class ShellPictures: XCTestCase {
         ] {
             try save(RootView(model: model), name, size: size)
         }
+        // The names stay in view, and there is a way back.
+        model.scroll(byPoints: 650, width: 1200)
+        XCTAssertFalse(model.following)
+        try save(RootView(model: model), "14-scrolled", size: CGSize(width: 1710, height: 1040))
+        model.showPlayhead()
         guard let renderer = TimelineRenderer() else { return }
         let pixels = try draw(
             model.background(of: Timeline(width: 1200, height: 480)), with: renderer, width: 1200, height: 480)
@@ -100,11 +105,11 @@ final class ShellPictures: XCTestCase {
         let timeline = Timeline(width: 1200, height: 480)
         let quads =
             timeline.background(
-                beatsInBars: [Int](repeating: 4, count: 12), parts: BandPart.ofNewSong,
+                beatsInBars: [Int](repeating: 4, count: 13), parts: BandPart.ofNewSong,
                 selected: BandPart.ofNewSong[5].id)
             + [
-                timeline.playhead(
-                    at: SongPlace(position: SongPosition(bar: 7, beat: 1), barPart: 0), firstBar: 0)
+                try XCTUnwrap(
+                    timeline.playhead(at: SongPlace(position: SongPosition(bar: 7, beat: 1), barPart: 0)))
             ]
         let pixels = try draw(quads, with: renderer, width: 1200, height: 480)
         XCTAssertEqual(pixels.blueGreenRed(at: 600, 40), [0xE6, 0xF4, 0xFF], "the playhead, half way")
