@@ -76,15 +76,18 @@ public struct Timeline: Equatable {
         guard let page else { return quads }
         for block in blocks {
             guard let index = parts.firstIndex(where: { $0.id == block.part }) else { continue }
-            draw(block, color: parts[index].color, top: lane * Double(index), lane: lane, page, waveforms, &quads)
+            draw(block, of: parts[index], top: lane * Double(index), lane: lane, page, waveforms, &quads)
         }
         return quads
     }
 
     private func draw(
-        _ block: RecordingBlock, color: UInt32, top: Double, lane: Double, _ page: TimelinePage,
+        _ block: RecordingBlock, of part: BandPart, top: Double, lane: Double, _ page: TimelinePage,
         _ waveforms: [UInt64: Waveform], _ quads: inout [Quad]
     ) {
+        let color = part.color
+        // What is not heard is faint.
+        let strength: Float = part.isSilent ? 0.27 : 0.9
         let (from, to) = (x(ofBar: block.from).rounded(), x(ofBar: block.to).rounded())
         let (left, right) = (max(0, from), min(width, max(from + 2, to)))
         guard left < right else { return }
@@ -127,7 +130,7 @@ public struct Timeline: Equatable {
                 quads.append(
                     Quad(
                         x: Double(column), y: middle - max(0.5, above), width: 1,
-                        height: max(0.5, above) + max(0.5, below), color: rgba(color, 0.9)))
+                        height: max(0.5, above) + max(0.5, below), color: rgba(color, strength)))
             }
         }
 

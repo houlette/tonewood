@@ -10,8 +10,15 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(titles("").count, all.filter(\.isCommon).count)
         XCTAssertEqual(titles("  please "), titles(""))
         XCTAssertEqual(titles("edit the drums"), ["Edit Drums"])
-        XCTAssertEqual(titles("drum"), ["Edit Drums"])
-        XCTAssertEqual(titles("organs"), ["Edit Keys / Organ"])
+        XCTAssertEqual(
+            titles("drum"),
+            [
+                "Edit Drums", "Mute Drums", "Unmute Drums", "Solo Drums", "Stop soloing Drums", "Turn up Drums",
+                "Turn down Drums",
+            ])
+        XCTAssertEqual(titles("mute the drums"), ["Mute Drums"])
+        XCTAssertEqual(titles("bass louder"), ["Turn up Bass"])
+        XCTAssertEqual(titles("edit organs"), ["Edit Keys / Organ"])
         XCTAssertEqual(titles("MOTU"), ["Set up inputs and outputs"])
         XCTAssertEqual(titles("lyrics"), ["Go to Write"])
         XCTAssertEqual(titles("bpm"), ["Change title, key or tempo"])
@@ -90,6 +97,24 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(MemoryLayout<Quad>.offset(of: \.shape), 32)
     }
 
+    func testPartsSayWhyTheyAreSilentAndHowLoudTheyAre() {
+        func parts(_ mix: [(mute: Bool, solo: Bool)]) -> [BandPart] {
+            BandPart.all(
+                in: mix.map { Song.Part(id: 1, name: "", mute: $0.mute ? true : nil, solo: $0.solo ? true : nil) })
+        }
+        let one = parts([(true, false), (false, false)])
+        XCTAssertEqual(one.map(\.soloOrMute), ["Muted", nil])
+        XCTAssertEqual(one.map(\.isSilent), [true, false])
+        let solo = parts([(true, false), (false, true), (false, false), (true, true)])
+        XCTAssertEqual(solo.map(\.soloOrMute), ["Muted", "Solo", "Silent: another part is solo", "Muted"])
+        XCTAssertEqual(solo.map(\.isSilent), [true, false, true, true])
+        for (level, text) in [(0, "0.0 dB"), (-0.04, "0.0 dB"), (-0.5, "−0.5 dB"), (5.96, "+6.0 dB"), (-120, "−120.0 dB")] {
+            var part = BandPart.ofNewSong[0]
+            part.level = level
+            XCTAssertEqual(part.levelText, text)
+        }
+    }
+
     /// Two bars of 4/4 at 120, then ten at 60.
     private func slowingPage(from frame: Int64 = 0) -> TimelinePage {
         var frames = [frame]
@@ -103,7 +128,7 @@ final class LogicTests: XCTestCase {
         Song(
             title: "", key: .init(tonic: "G", mode: "major"), tempoMilliBpm: 120_000,
             timeSignature: .init(beats: 4, unit: 4),
-            parts: [Song.Named(id: 1, name: "Vocals"), Song.Named(id: 2, name: "Bass")], sections: [],
+            parts: [Song.Part(id: 1, name: "Vocals"), Song.Part(id: 2, name: "Bass")], sections: [],
             clips: clips,
             takes: (10..<13).map {
                 Song.Take(id: $0, file: "Audio/\($0).wav", name: "Take \($0)", frames: 480_000, sampleRate: 48_000)

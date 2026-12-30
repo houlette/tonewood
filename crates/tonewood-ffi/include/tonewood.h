@@ -858,6 +858,24 @@ void tonewood_song_edit(const struct TonewoodSong *song,
                         const char *ops,
                         struct TonewoodSongResult *result);
 
+// As `tonewood_song_edit`, for a control being dragged: calls in a row with
+// the same `gesture`, a name for the control, make one undo step, until
+// `tonewood_song_end_drag` or any other edit, undo or redo.
+//
+// # Safety
+// As `tonewood_song_edit`; `gesture` must be null or a C string.
+void tonewood_song_drag(const struct TonewoodSong *song,
+                        const char *gesture,
+                        const char *label,
+                        const char *ops,
+                        struct TonewoodSongResult *result);
+
+// The control was let go: the next drag is an undo step of its own.
+//
+// # Safety
+// `song` must be null or an open song.
+void tonewood_song_end_drag(const struct TonewoodSong *song);
+
 // Takes back the latest step, or with `redo` = 1 makes the last one taken back
 // again. `TONEWOOD_SONG_NOTHING` if there is none.
 //

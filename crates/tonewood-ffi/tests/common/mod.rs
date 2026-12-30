@@ -331,6 +331,16 @@ impl Song {
         answer(|r| unsafe { tonewood_song_edit(self.0, label.as_ptr(), ops.as_ptr(), r) })
     }
 
+    pub fn drag(&self, gesture: &str, label: &str, ops: &str) -> Answer {
+        let (gesture, label, ops) = (cstr(gesture), cstr(label), cstr(ops));
+        let (gesture, label, ops) = (gesture.as_ptr(), label.as_ptr(), ops.as_ptr());
+        answer(|r| unsafe { tonewood_song_drag(self.0, gesture, label, ops, r) })
+    }
+
+    pub fn end_drag(&self) {
+        unsafe { tonewood_song_end_drag(self.0) }
+    }
+
     pub fn undo(&self, redo: u32) -> Answer {
         answer(|r| unsafe { tonewood_song_undo(self.0, redo, r) })
     }

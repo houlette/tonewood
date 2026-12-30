@@ -170,6 +170,22 @@ private struct ShellCommands: Commands {
             Button("Find a Command…") { model.togglePalette() }.keyboardShortcut("k")
             Divider()
         }
+        CommandMenu("Part") {
+            let part = model.part
+            Group {
+                Button("\(part.muted ? "Unmute" : "Mute") \(part.name)") { model.run(.mute(part.id, !part.muted)) }
+                    .keyboardShortcut("m", modifiers: [.command, .shift])
+                Button(part.solo ? "Stop Soloing \(part.name)" : "Solo \(part.name)") {
+                    model.run(.solo(part.id, !part.solo))
+                }
+                .keyboardShortcut("s", modifiers: [.command, .shift])
+                Button("Turn Up \(part.name)") { model.run(.louder(part.id)) }
+                    .keyboardShortcut(.upArrow, modifiers: [.command, .option])
+                Button("Turn Down \(part.name)") { model.run(.quieter(part.id)) }
+                    .keyboardShortcut(.downArrow, modifiers: [.command, .option])
+            }
+            .disabled(model.song == nil)
+        }
         CommandMenu("Transport") {
             Button(model.playing ? "Stop" : "Play") { model.playOrStop() }
             Button(model.recording == .off ? "Record" : "Stop Recording") { model.recordOrStop() }

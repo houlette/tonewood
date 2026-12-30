@@ -157,6 +157,12 @@ public final class AppModel {
     @ObservationIgnored private var openRate: UInt32?
     @ObservationIgnored private var labelsLoaded = false
     @ObservationIgnored private var triedSavedDevice = false
+    /// A level's slider is being dragged.
+    @ObservationIgnored private var holdingLevel = false
+    /// How long until a level left alone counts as set. Keys do not say when
+    /// they are done with it.
+    @ObservationIgnored private var levelRests: Double?
+    private static let levelRest = 1.0
 
     /// The reverb's level when it is on.
     private static let reverbLevel: Float = 0.35
@@ -204,6 +210,10 @@ public final class AppModel {
         if message != nil {
             messageLeft -= seconds
             if messageLeft <= 0 { message = nil }
+        }
+        if let rests = levelRests, !holdingLevel {
+            levelRests = rests - seconds
+            if rests <= seconds { endLevelChange() }
         }
         if let file { set(\.saveState, waitingForDisk ? .saving : file.saveState) }
         guard let engine else { return set(\.state, .failed) }
@@ -664,6 +674,51 @@ public final class AppModel {
     /// The part being edited.
     public var part: BandPart { parts.first { $0.id == selectedPart } ?? parts[0] }
 
+    // MARK: Mute, solo and level
+
+    public func setMuted(_ on: Bool, _ part: BandPart) {
+        edit(.mute(part, on))
+    }
+
+    public func setSolo(_ on: Bool, _ part: BandPart) {
+        edit(.solo(part, on))
+    }
+
+    /// While a slider is held, everything it does is one undo step.
+    public func holdLevel(_ held: Bool) {
+        // Taken hold of again soon after the arrow keys moved it.
+        if held != holdingLevel { endLevelChange() }
+        holdingLevel = held
+    }
+
+    /// Takes where a slider was moved to, in dB.
+    public func moveLevel(of part: BandPart, to level: Double) {
+        let (range, step) = (BandPart.levels, BandPart.levelStep)
+        var new = (level / step).rounded() * step
+        // An arrow key may move a slider by less than a step.
+        let shown = min(max(part.level, range.lowerBound), range.upperBound)
+        if !holdingLevel, new == part.level, level != shown { new += level > shown ? step : -step }
+        setLevel(of: part, to: min(max(new, range.lowerBound), range.upperBound))
+    }
+
+    /// One dB up or down, as far as the slider goes.
+    public func turn(_ part: BandPart, up: Bool) {
+        let range = BandPart.levels
+        guard up ? part.level < range.upperBound : part.level > range.lowerBound else { return }
+        setLevel(of: part, to: min(max(part.level + (up ? 1 : -1), range.lowerBound), range.upperBound))
+    }
+
+    private func setLevel(of part: BandPart, to level: Double) {
+        guard level != part.level else { return }
+        levelRests = Self.levelRest
+        edit(.level(part, centiDb: Int((level * 100).rounded())))
+    }
+
+    private func endLevelChange() {
+        levelRests = nil
+        file?.endDrag()
+    }
+
     /// Whether anything is recorded for a part.
     public func hasRecordings(_ part: BandPart) -> Bool {
         song?.clips.contains { $0.part == part.id } ?? false
@@ -750,6 +805,7 @@ public final class AppModel {
         engine?.stop()
         engine?.locate(0)
         file = new
+        (holdingLevel, levelRests) = (false, nil)
         songsOpened += 1
         waveforms = [:]
         (playhead, heading) = (0, (0, 1))
@@ -1270,9 +1326,11 @@ public final class AppModel {
         return true
     }
 
-    public func run(_ command: Command) {
+    public func run(_ command: Command) { run(command.action) }
+
+    public func run(_ action: Command.Action) {
         palette = nil
-        switch command.action {
+        switch action {
         case .newSong: ask?(.newSong)
         case .openSong: ask?(.openSong)
         case .songSettings:
@@ -1298,7 +1356,22 @@ public final class AppModel {
         case .edit(let part):
             selectedPart = part
             lens = .sculpt
+        case .mute(let id, let on):
+            mix(id, { setMuted(on, $0) }) { "\($0.name) \(on ? "muted" : "unmuted")" }
+        case .solo(let id, let on):
+            mix(id, { setSolo(on, $0) }) { on ? "Hearing \($0.name) on its own" : "\($0.name) is not solo any more" }
+        case .louder(let id): mix(id, { turn($0, up: true) }) { "\($0.name) at \($0.levelText)" }
+        case .quieter(let id): mix(id, { turn($0, up: false) }) { "\($0.name) at \($0.levelText)" }
         }
+    }
+
+    /// Changes a part and says how it is now, as it may be out of sight.
+    private func mix(_ id: BandPart.ID, _ change: (BandPart) -> Void, say text: (BandPart) -> String) {
+        guard let part = parts.first(where: { $0.id == id }) else { return }
+        message = nil
+        change(part)
+        // Unless it has already been said why nothing changed.
+        if message == nil, let now = parts.first(where: { $0.id == id }) { say(text(now)) }
     }
 
     private func report(_ outcome: Engine.Outcome, _ problem: String) {
