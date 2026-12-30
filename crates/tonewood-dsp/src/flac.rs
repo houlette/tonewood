@@ -256,8 +256,7 @@ impl FlacWriter {
     /// Appends whole frames of samples that fit in the bit depth.
     pub fn write(&mut self, mut interleaved: &[i32]) -> io::Result<()> {
         for &x in interleaved {
-            self.md5
-                .update(&x.to_le_bytes()[..self.bits as usize / 8]);
+            self.md5.update(&x.to_le_bytes()[..self.bits as usize / 8]);
         }
         let block = BLOCK * self.channels;
         while !interleaved.is_empty() {

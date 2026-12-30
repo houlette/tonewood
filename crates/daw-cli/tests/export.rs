@@ -5,9 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use tonewood_dsp::{
-    read_bwf_wav, write_bwf_wav, LoudnessMeter, SampleRate, WavBitDepth, WavSpec,
-};
+use tonewood_dsp::{read_bwf_wav, write_bwf_wav, LoudnessMeter, SampleRate, WavBitDepth, WavSpec};
 
 struct Temp(PathBuf);
 
@@ -171,10 +169,7 @@ fn the_limiter_holds_at_the_files_rate_and_overs_are_reported() {
     let out = dir.0.join("out.wav");
     let (_, said) = ok(&input, &out, &["--cd"]);
     assert!(said.contains("the file is clipped"), "{said}");
-    assert!(
-        said.contains("samples did not fit and were held"),
-        "{said}"
-    );
+    assert!(said.contains("samples did not fit and were held"), "{said}");
 
     let (file, said) = ok(&input, &out, &["--cd", "--limit", "-1"]);
     assert!(said.contains("limited to -1.00 dBTP"), "{said}");

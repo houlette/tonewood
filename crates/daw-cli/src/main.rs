@@ -644,9 +644,10 @@ fn print_usage() {
            daw-cli project new <NAME.songproj> [--title <TITLE>]\n\
            daw-cli project info|check <NAME.songproj>\n\
            daw-cli project click <NAME.songproj> --out <PATH> [--sample-rate 48000] [--cues]\n\
-           daw-cli project render <NAME.songproj> --out <PATH> [--sample-rate <HZ>]\n\
-                                  [--bit-depth 32f|24] [--allow-missing]\n\
-                                  [--gain-db 0.0] [--limit <CEILING dBTP>]",
+           daw-cli project render <NAME.songproj> --out <PATH.wav|.aif|.flac>\n\
+                                  [--allow-missing] [--gain-db 0.0] [--limit <CEILING dBTP>]\n\
+                                  [--stems [--format wav|aiff|flac], --out <FOLDER>]\n\
+                                  and the FILE options below",
         export_cmd::USAGE
     );
     eprintln!("\n{}", hardware::USAGE);

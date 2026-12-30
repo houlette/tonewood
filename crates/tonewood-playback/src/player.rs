@@ -48,6 +48,12 @@ pub struct PlayerConfig {
     /// Whether playback applies the song fade-out. Switch it off to apply
     /// [`Player::song_fade`] after a limiter, as it has to come last.
     pub song_fade: bool,
+    /// Play this Band Part's stem: its direct sound and what the studio room
+    /// makes of it, and nothing of the others. Everything else is as in the
+    /// mix, so room made for another part is still made, mute and solo still
+    /// apply, and a render covers the same frames. The stems of all parts add
+    /// up to the mix, to rounding.
+    pub stem: Option<Id>,
 }
 
 impl Default for PlayerConfig {
@@ -61,6 +67,7 @@ impl Default for PlayerConfig {
             workgroup: None,
             prime_timeout: Duration::from_secs(2),
             song_fade: true,
+            stem: None,
         }
     }
 }
@@ -476,6 +483,7 @@ impl Player {
                 parts.push(PlanStrip {
                     controls: strip,
                     curves,
+                    in_mix: self.config.stem.is_none() || self.config.stem == Some(key.part),
                 });
             }
             let blend_curve = key.lane.and_then(|l| moving.blends.get(&l).cloned());

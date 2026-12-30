@@ -43,12 +43,14 @@ impl FileKind {
             "wav" => Ok(Self::Wav),
             "aif" | "aiff" => Ok(Self::Aiff),
             "flac" => Ok(Self::Flac),
-            other => Err(format!("cannot write {other}: the formats are wav, aiff and flac")),
+            other => Err(format!(
+                "cannot write {other}: the formats are wav, aiff and flac"
+            )),
         }
     }
 
     /// From the file's extension; WAV for one that says nothing else.
-    fn of(path: &Path) -> Result<Self, String> {
+    pub fn of(path: &Path) -> Result<Self, String> {
         let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("");
         match extension.to_ascii_lowercase().as_str() {
             other @ ("mp3" | "m4a" | "aac" | "alac" | "ogg") => Self::from_name(other),
@@ -148,7 +150,12 @@ impl ExportOptions {
 
     /// The format of a `kind` file made from sound at `source`, or why there
     /// is none. Without a bit depth, WAV is `plain`.
-    pub fn format(&self, kind: FileKind, source: SampleRate, plain: Depth) -> Result<Format, String> {
+    pub fn format(
+        &self,
+        kind: FileKind,
+        source: SampleRate,
+        plain: Depth,
+    ) -> Result<Format, String> {
         if self.cd {
             if kind == FileKind::Flac {
                 return Err("--cd is WAV or AIFF".to_string());

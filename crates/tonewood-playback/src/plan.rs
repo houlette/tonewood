@@ -161,6 +161,9 @@ pub(crate) struct PlanStrip {
     pub controls: Strip,
     /// Set if any of it changes over the song.
     pub curves: Option<Arc<Moving<StripCurves>>>,
+    /// Whether its fader leads anywhere; false while another part's stem is
+    /// played. It can still be the key that room is made for.
+    pub in_mix: bool,
 }
 
 /// Where the sound that room is made for comes from: before that part's own
@@ -263,6 +266,9 @@ impl Plan {
             carved[c.part] = node;
         }
         for (i, sound) in carved.into_iter().enumerate() {
+            if !strips[i].in_mix {
+                continue;
+            }
             for (pair, to) in [master, studio].into_iter().enumerate() {
                 let ramp = spec.add_node(NodeKind::Input {
                     first_channel: 2 * sources.len() + STRIP * i + 2 * pair,

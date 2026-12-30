@@ -172,16 +172,7 @@ fn dither_is_repeatable_and_leaves_silence_silent() {
 fn what_does_not_fit_is_held_and_counted() {
     let mut q = Quantizer::new(16, 2, R44, Dither::None, 0).unwrap();
     let mut out = Vec::new();
-    let x = [
-        1.0,
-        -1.0,
-        2.0,
-        -2.0,
-        0.5,
-        f32::NAN,
-        f32::INFINITY,
-        -0.25,
-    ];
+    let x = [1.0, -1.0, 2.0, -2.0, 0.5, f32::NAN, f32::INFINITY, -0.25];
     q.process(&x, &mut out);
     assert_eq!(out, [32_767, -32_768, 32_767, -32_768, 16_384, 0, 0, -8192]);
     // 1.0 is one step past the top; -1.0 fits.
@@ -237,7 +228,9 @@ fn conversion_is_flat_in_time_and_leaves_no_images() {
     for (from, to) in [(R48, R44), (R44, R48), (R96, R44), (R44, R96), (R96, R48)] {
         let top = 0.907 * f64::from(from.as_hz().min(to.as_hz())) / 2.0;
         let (mut ripple, mut worst) = (0.0_f64, 0.0_f64);
-        for hz in [20.0, 100.0, 1000.0, 5000.0, 10_000.0, 15_000.0, 19_000.0, top] {
+        for hz in [
+            20.0, 100.0, 1000.0, 5000.0, 10_000.0, 15_000.0, 19_000.0, top,
+        ] {
             let x = sine(hz, from, 1.0, from.as_hz() as usize / 5);
             let y = convert(&x, from, to, 1000);
             assert_eq!(y.len(), to.as_hz() as usize / 5);
@@ -256,7 +249,11 @@ fn conversion_is_flat_in_time_and_leaves_no_images() {
 fn conversion_folds_nothing_back() {
     for (from, to, tones) in [
         (R48, R44, &[22_100.0, 23_000.0, 23_900.0][..]),
-        (R96, R44, &[22_100.0, 25_000.0, 30_000.0, 43_000.0, 47_000.0][..]),
+        (
+            R96,
+            R44,
+            &[22_100.0, 25_000.0, 30_000.0, 43_000.0, 47_000.0][..],
+        ),
         (R96, R48, &[24_100.0, 30_000.0, 47_000.0][..]),
     ] {
         let mut most = 0.0_f32;
@@ -298,7 +295,9 @@ fn noise(frames: usize, bits: u16, seed: u64) -> Vec<i32> {
     let mut state = seed;
     (0..frames)
         .map(|_| {
-            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
             (state >> 32) as i32 >> (32 - bits)
         })
         .collect()
@@ -343,7 +342,10 @@ fn flac_decodes_to_exactly_what_went_in() {
                 let samples: Vec<i32> = if channels == 1 {
                     left.clone()
                 } else {
-                    left.iter().zip(&right).flat_map(|(&l, &r)| [l, r]).collect()
+                    left.iter()
+                        .zip(&right)
+                        .flat_map(|(&l, &r)| [l, r])
+                        .collect()
                 };
                 let mut writer = FlacWriter::create(&path, R44, channels, bits).unwrap();
                 for piece in samples.chunks(1000) {

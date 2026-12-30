@@ -3,10 +3,11 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use tonewood_dsp::{SampleRate, WavBitDepth, MAX_CEILING_DBTP, MIN_CEILING_DBTP};
+use tonewood_dsp::SampleRate;
 use tonewood_project::model::Section;
 use tonewood_project::{inspect, Inspection, Project, Timeline};
 
+use crate::export_cmd::{ExportOptions, FileKind};
 use crate::headphones::Headphones;
 use crate::project_render::{output_folder, render_song, RenderOptions};
 
@@ -186,12 +187,15 @@ pub fn run_project_cmd(args: Vec<String>) -> Result<(), String> {
     let mut title: Option<String> = None;
     let mut out: Option<PathBuf> = None;
     let mut rate = None;
-    let mut depth = WavBitDepth::Float32;
+    let mut export = ExportOptions::default();
     let mut allow_missing = false;
     let mut cues = false;
-    let mut gain_db = 0.0;
-    let mut limit_dbtp = None;
+    let mut stems = false;
+    let mut stem_kind = None;
     while let Some(arg) = args.next() {
+        if action == "render" && export.flag(&arg, &mut args)? {
+            continue;
+        }
         match arg.as_str() {
             "--title" if action == "new" => {
                 title = Some(args.next().ok_or("missing value for --title")?);
@@ -199,34 +203,16 @@ pub fn run_project_cmd(args: Vec<String>) -> Result<(), String> {
             "--out" if action == "click" || action == "render" => {
                 out = Some(args.next().ok_or("missing value for --out")?.into());
             }
-            "--sample-rate" if action == "click" || action == "render" => {
+            "--sample-rate" if action == "click" => {
                 let hz = args.next().ok_or("missing value for --sample-rate")?;
                 let hz = hz.parse().map_err(|_| "invalid --sample-rate")?;
                 rate = Some(SampleRate::try_from_hz(hz).map_err(|e| e.to_string())?);
             }
             "--cues" if action == "click" => cues = true,
-            "--bit-depth" if action == "render" => {
-                depth = match args.next().as_deref() {
-                    Some("32f") => WavBitDepth::Float32,
-                    Some("24") => WavBitDepth::Pcm24,
-                    _ => return Err("--bit-depth is 32f or 24".to_string()),
-                };
-            }
-            "--gain-db" if action == "render" => {
-                let db = args.next().ok_or("missing value for --gain-db")?;
-                gain_db = db
-                    .parse()
-                    .ok()
-                    .filter(|db| (-60.0..=60.0).contains(db))
-                    .ok_or("--gain-db is from -60 to 60")?;
-            }
-            "--limit" if action == "render" => {
-                let db = args.next().ok_or("missing value for --limit")?;
-                let range = MIN_CEILING_DBTP..=MAX_CEILING_DBTP;
-                let db = db.parse().ok().filter(|db| range.contains(db));
-                limit_dbtp = Some(db.ok_or_else(|| {
-                    format!("--limit is from {MIN_CEILING_DBTP} to {MAX_CEILING_DBTP} dBTP")
-                })?);
+            "--stems" if action == "render" => stems = true,
+            "--format" if action == "render" => {
+                let name = args.next().ok_or("missing value for --format")?;
+                stem_kind = Some(FileKind::from_name(&name)?);
             }
             "--allow-missing" if action == "render" => allow_missing = true,
             flag if flag.starts_with('-') => return Err(format!("unknown flag '{flag}'")),
@@ -259,11 +245,10 @@ pub fn run_project_cmd(args: Vec<String>) -> Result<(), String> {
             &path,
             &out.ok_or("missing --out")?,
             RenderOptions {
-                rate,
-                depth,
+                export,
                 allow_missing,
-                gain_db,
-                limit_dbtp,
+                stems,
+                stem_kind,
             },
         )?,
         "info" => print_info(&inspect(&path).map_err(failed)?),
