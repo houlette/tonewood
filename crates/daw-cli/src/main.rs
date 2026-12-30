@@ -25,12 +25,15 @@ mod gain_cmd;
 mod graph_checks;
 mod hardware;
 mod headphones;
+mod keys_checks;
+mod keys_cmd;
 mod loudness_checks;
 mod master_checks;
 mod master_cmd;
 mod modulate_checks;
 mod modulate_cmd;
 mod monitor_checks;
+mod note_list;
 mod organ_checks;
 mod organ_cmd;
 mod playback_checks;
@@ -453,6 +456,7 @@ fn run_verify(json: bool) -> bool {
         .chain(loudness_checks::run_loudness_checks())
         .chain(master_checks::run_master_checks())
         .chain(organ_checks::run_organ_checks())
+        .chain(keys_checks::run_keys_checks())
     {
         results.push(GateResult {
             name: c.name.to_string(),
@@ -665,6 +669,17 @@ fn print_usage() {
                       [--change fast@2.0] [--bit-depth 32f|24]\n\
            daw-cli gain --input <PATH> --output <PATH> [--gain 0.0] [--trim-left 0.0]\n\
                       [--trim-right 0.0] [--invert left|right|both] [--bit-depth 32f|24]\n\
+           daw-cli electric-piano --output <PATH> --notes C3[:<velocity>][@<start>[+<secs>]],...\n\
+                      [--chords C,Am7,F [--chord-secs 2]] [--velocity 90] [--pedal 0-3.5]\n\
+                      [--kind tine|reed] [--bark 0.5] [--bell 0.5]\n\
+                      [--tremolo 0 [--tremolo-hz 5] [--pan on|off]]\n\
+                      [--duration-secs 4] [--sample-rate 48000] [--bit-depth 32f|24]\n\
+           daw-cli synth --output <PATH> --notes ... | --chords ... (as electric-piano)\n\
+                      [--preset saw|bass|pad|pluck|glass] [--wave analog|pulse|vocal|glass]\n\
+                      [--position <0-1>] [--second <0-1>] [--unison 1-5] [--detune <CENTS>]\n\
+                      [--filter low24|low12|band|high] [--cutoff <HZ>] [--resonance <0-1>]\n\
+                      [--filter-envelope <OCTAVES>] [--attack <SECS>] [--release <SECS>]\n\
+                      [--lfo-hz 5] [--vibrato <CENTS>] [--wobble <OCTAVES>]\n\
            daw-cli project new <NAME.songproj> [--title <TITLE>]\n\
            daw-cli project info|check <NAME.songproj>\n\
            daw-cli project click <NAME.songproj> --out <PATH> [--sample-rate 48000] [--cues]\n\
@@ -1137,7 +1152,21 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        "electric-piano" => match keys_cmd::run_electric_piano_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
         "rotary" => match organ_cmd::run_rotary_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        "synth" => match keys_cmd::run_synth_cmd(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");

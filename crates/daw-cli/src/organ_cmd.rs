@@ -10,6 +10,7 @@ use tonewood_dsp::{
 };
 
 use crate::compress_cmd::{print_peak, read_sides, write_sides};
+use crate::note_list::{depth, key, number};
 
 const BLOCK: usize = 256;
 /// Notes without a length are let go this long before the end.
@@ -36,37 +37,6 @@ struct Args {
     notes: Vec<Held>,
     rotary: Option<RotarySpeed>,
     changes: Vec<Change>,
-}
-
-fn number(flag: &str, value: &str, [low, high]: [f64; 2]) -> Result<f64, String> {
-    value
-        .parse()
-        .ok()
-        .filter(|x| (low..=high).contains(x))
-        .ok_or_else(|| format!("{flag} takes a number from {low} to {high}"))
-}
-
-/// The MIDI number of a name like `C3`, `F#2` or `Bb4`; C4 is middle C.
-fn key(name: &str) -> Option<u8> {
-    let mut letters = name.chars();
-    let mut key = match letters.next()?.to_ascii_uppercase() {
-        'C' => 0,
-        'D' => 2,
-        'E' => 4,
-        'F' => 5,
-        'G' => 7,
-        'A' => 9,
-        'B' => 11,
-        _ => return None,
-    };
-    let mut rest = letters.as_str();
-    if let Some(after) = rest.strip_prefix('#') {
-        (key, rest) = (key + 1, after);
-    } else if let Some(after) = rest.strip_prefix('b') {
-        (key, rest) = (key - 1, after);
-    }
-    let octave: i32 = rest.parse().ok().filter(|o| (-1..=9).contains(o))?;
-    u8::try_from(key + 12 * (octave + 1)).ok()
 }
 
 /// A list like `C3,E3@0.5,G3@1+0.25`: each note, when it starts and how long it
@@ -160,14 +130,6 @@ fn change(value: &str) -> Result<Change, String> {
         .split_once('@')
         .ok_or("a change of speed is written like fast@2.0")?;
     Ok((number("a change's time", at, [0.0, 600.0])?, speed(to)?))
-}
-
-fn depth(value: &str) -> Result<WavBitDepth, String> {
-    match value {
-        "32f" => Ok(WavBitDepth::Float32),
-        "24" => Ok(WavBitDepth::Pcm24),
-        other => Err(format!("unsupported bit depth '{other}'")),
-    }
 }
 
 fn parse(args: Vec<String>) -> Result<Args, String> {
