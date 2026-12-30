@@ -86,6 +86,7 @@ mod tests {
             sample_rate: 48_000,
             channels: 3,
             home: None,
+            more_homes: Vec::new(),
             extra: Default::default(),
         };
         let mut peaks = [[9.0; 2]; 10];

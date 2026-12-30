@@ -78,6 +78,9 @@ public struct SongSection: Decodable, Equatable, Identifiable {
     /// The song's first is 1.
     public var firstBar: Int
     public var bars: Int
+    /// Its words and chords, as they are typed.
+    public var words = ""
+    public var phrases: [Phrase] = []
 }
 
 /// A steady tempo in 4/4: what the engine's click plays while no song is open.

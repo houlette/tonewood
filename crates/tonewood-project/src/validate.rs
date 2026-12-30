@@ -112,6 +112,7 @@ pub(crate) fn validate(song: &Song) -> Check {
     name("the key", &h.key.tonic)?;
     name("the mode", &h.key.mode)?;
     tempo("tempo (milli-BPM)", h.tempo_milli_bpm)?;
+    range("capo", h.capo.unwrap_or(0).into(), 0, 24)?;
     signature(&h.time_signature)?;
     if let Some(room) = &h.studio_room {
         name("the studio room", room)?;
@@ -251,7 +252,7 @@ pub(crate) fn validate(song: &Song) -> Check {
         ensure(t.frames <= MAX_FRAMES, || "a take is too long".to_string())?;
         range("sample rate", t.sample_rate.into(), 8_000, 768_000)?;
         range("channels", t.channels.into(), 1, 64)?;
-        if let Some(home) = &t.home {
+        for home in t.homes() {
             let low = if home.at.section.is_some() {
                 -MAX_TICK
             } else {

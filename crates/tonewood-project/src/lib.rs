@@ -14,6 +14,7 @@
 //! # Ok::<(), tonewood_project::ProjectError>(())
 //! ```
 
+mod arrange;
 mod audio;
 mod comp;
 mod disk;
@@ -32,8 +33,9 @@ mod store;
 pub mod timeline;
 mod validate;
 pub mod voices;
+pub mod words;
 
-pub use comp::{home_of, without, Stretch};
+pub use comp::{homes_of, without, Stretch};
 pub use disk::{Hook, Step};
 pub use effects::EffectKind;
 pub use error::ProjectError;

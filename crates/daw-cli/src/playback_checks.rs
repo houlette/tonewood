@@ -781,6 +781,69 @@ fn check_loop(dir: &Path) -> Outcome {
     ))
 }
 
+/// Sections in another order play the very frames that were recorded in them,
+/// but for a short crossfade before each new neighbour; back in the first
+/// order, and in the other arrangement, the song is as it was.
+fn check_moved_sections(dir: &Path) -> Outcome {
+    /// 10 ms, and what a tick can be off.
+    const FADE: usize = 520;
+    const BARS: [usize; 3] = [1, 2, 1];
+    let (mut p, bundle) = new_song(dir)?;
+    let bar = 96_000;
+    let sound = noise(9, 4 * bar);
+    let part = p.song().parts[1].id;
+    let whole = take(&mut p, "Whole", std::slice::from_ref(&sound))?;
+    let clip = add_clip(part, whole, Position::in_song(0), sound.len() as u64);
+    p.apply("Clip", &[clip]).map_err(text)?;
+    let mut ids = Vec::new();
+    for (i, bars) in BARS.iter().enumerate() {
+        ids.push(section(&mut p, &format!("S{i}"), *bars as i64 * BAR)?);
+    }
+    let copy_of = p.song().header.active_arrangement;
+    let name = "B".to_string();
+    let other = p.apply("B", &[Op::AddArrangement { name, copy_of }]);
+    let other = other.map_err(text)?.created[0];
+    let play = |song: &Song| -> Result<Vec<f32>, String> {
+        let (mut player, mut audio) = open(&bundle, song, 0)?;
+        let [left, _] = render(&mut player, &mut audio, 256)?;
+        Ok(left)
+    };
+    let before = play(p.song())?;
+    let move_to = |p: &mut Project, section, to_index| {
+        let edit = Op::MoveSection {
+            arrangement: copy_of,
+            section,
+            to_index,
+        };
+        p.arrange("Moved", &[edit]).map(|_| ()).map_err(text)
+    };
+    // One of two bars to the front: 1, 0, 2.
+    move_to(&mut p, ids[1], 0)?;
+    let moved = play(p.song())?;
+    for (to, from, bars) in [(0, 1, 2), (2, 0, 1), (3, 3, 1)] {
+        let (to, from, long) = (to * bar, from * bar, bars * bar);
+        // The first frames of all fade in, as the song starts there.
+        let skip = if to == 0 { FADE } else { 0 };
+        ensure(
+            moved[to + skip..to + long - FADE] == sound[from + skip..from + long - FADE],
+            &format!("bar {} is not the one that was recorded", to / bar + 1),
+        )?;
+    }
+    for arrangement in [other, copy_of] {
+        let edit = Op::SetActiveArrangement { arrangement };
+        p.arrange("Switched", &[edit]).map_err(text)?;
+        let expected = if arrangement == other {
+            &before
+        } else {
+            &moved
+        };
+        ensure(play(p.song())? == *expected, "an arrangement has changed")?;
+    }
+    move_to(&mut p, ids[1], 1)?;
+    ensure(play(p.song())? == before, "moving it back is not the same")?;
+    Ok("null in every section, and once moved back".to_string())
+}
+
 pub fn run_playback_checks() -> Vec<GraphCheck> {
     vec![
         run("playback_one_clip_null", check_null),
@@ -788,6 +851,7 @@ pub fn run_playback_checks() -> Vec<GraphCheck> {
         run("playback_crossfade_power", check_crossfade),
         run("playback_punch_and_comp", check_punch),
         run("playback_loop", check_loop),
+        run("playback_moved_sections", check_moved_sections),
         run("playback_block_and_workers", check_blocks),
         run("playback_locate", check_locate),
         run("playback_transport_fades", check_transport_fades),
