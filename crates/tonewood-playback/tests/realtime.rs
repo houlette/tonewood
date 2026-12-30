@@ -7,6 +7,7 @@ use common::*;
 use tonewood_dsp::ClearBand;
 use tonewood_kernel::{assert_zero_allocations, CountingAllocator};
 use tonewood_playback::PlayerConfig;
+use tonewood_project::model::{Adjustment, Curve, CurvePoint, Extra, FadeOut, Target};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator::new();
@@ -70,5 +71,94 @@ fn the_audio_half_never_allocates() {
             });
         }
         assert!(spare[..3000].iter().all(|&x| x == 0.0));
+    }
+}
+
+/// The same with everything that can move moving, and edits swapping it.
+#[test]
+fn settings_that_change_over_the_song_never_allocate() {
+    for worker_threads in [0, 2] {
+        let mut rig = Rig::new("alloc_moving");
+        let take = rig.take(&[vec![0.25; 60_000], vec![0.125; 60_000]]);
+        let lane = rig.lane(1, 700);
+        rig.clip(0, None, take, 0);
+        rig.clip(1, Some(lane), take, 10);
+        let (vocals, guitar) = (rig.part(0), rig.part(1));
+        rig.make_room(1, vocals, ClearBand::Vocal, 600);
+        let sections: Vec<_> = (0..8).map(|_| rig.section(300)).collect();
+        let arrangement = rig.song.arrangements[0].id;
+        for (i, &section) in sections.iter().enumerate() {
+            let adjusted = [
+                (vocals, "mute", i as i64 % 2),
+                (vocals, "distance", 100 * i as i64),
+                (lane, "blend", -90 * i as i64),
+            ];
+            for (owner, control, value) in adjusted {
+                let id = rig.id();
+                rig.song.adjustments.push(Adjustment {
+                    id,
+                    arrangement,
+                    section,
+                    target: Target::new(Some(owner), control),
+                    value,
+                    extra: Extra::new(),
+                });
+            }
+        }
+        for control in ["level", "pan"] {
+            let id = rig.id();
+            let point = |i: i64| CurvePoint {
+                tick: 40 * i,
+                value: -700 * (i % 2),
+                extra: Extra::new(),
+            };
+            rig.song.curves.push(Curve {
+                id,
+                arrangement,
+                section: None,
+                target: Target::new(Some(guitar), control),
+                points: (0..60).map(point).collect(),
+                extra: Extra::new(),
+            });
+        }
+        let (mut player, mut audio) = rig.open(PlayerConfig {
+            worker_threads,
+            ..config()
+        });
+        let mut left = vec![0.0_f32; 3000];
+        let mut right = vec![0.0_f32; 3000];
+        let mut heard = 0.0_f32;
+        for turn in 0..60 {
+            if turn % 4 == 1 {
+                rig.song.arrangements[0].order.rotate_left(1);
+                rig.song.curves[0].points[turn as usize % 60].value += 50;
+                rig.song.arrangements[0].fade_out = (turn % 8 == 1).then(|| FadeOut {
+                    start_ticks_before_end: 1800,
+                    end_ticks_before_end: 200,
+                    shape: "exponential".into(),
+                    extra: Extra::new(),
+                });
+                player.update(&rig.song).unwrap();
+            }
+            if turn % 4 == 3 {
+                rig.song.parts[0].level_centi_db -= 10;
+                player.update_mix(&rig.song);
+            }
+            player.maintain();
+            player.fill();
+            assert_zero_allocations("automation", || {
+                audio.play();
+                if turn % 20 == 10 {
+                    audio.locate(turn * 700);
+                }
+                if turn % 20 == 15 {
+                    audio.stop();
+                }
+                let frames = [1, 64, 700, 1500][turn as usize % 4];
+                audio.process(&mut [&mut left[..], &mut right[..]], frames);
+            });
+            heard = left.iter().fold(heard, |p, x| p.max(x.abs()));
+        }
+        assert!(heard > 0.1, "nothing was played");
     }
 }

@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::Duration;
 
-use tonewood_dsp::{read_bwf_wav, write_bwf_wav, SampleRate, WavBitDepth, WavSpec};
-use tonewood_project::{Op, Position, Project, PPQ};
+use tonewood_dsp::{read_bwf_wav, write_bwf_wav, LoudnessMeter, SampleRate, WavBitDepth, WavSpec};
+use tonewood_project::model::{CurvePoint, Extra, FadeOut, Target};
+use tonewood_project::{Id, Op, Position, Project, PPQ};
 
 const WAIT: Duration = Duration::from_secs(60);
 
@@ -215,4 +216,159 @@ fn nothing_is_written_into_the_song() {
         assert!(output.status.success(), "{said}");
     }
     assert_eq!(fs::read(&take).unwrap(), before);
+}
+
+/// A 400 Hz tone on two bars of 4/4 at 120 BPM and 8 bars more.
+fn tone_song(dir: &Path) -> (PathBuf, Id, Id, [Id; 2]) {
+    let bundle = dir.join("Tone.songproj");
+    let mut p = Project::create(&bundle, "Tone").unwrap();
+    let frames = 10 * 96_000;
+    let step = std::f64::consts::TAU * 400.0 / 48_000.0;
+    let tone: Vec<f32> = (0..frames)
+        .map(|i| (0.5 * (step * f64::from(i)).sin()) as f32)
+        .collect();
+    let spec = WavSpec::new(SampleRate::Hz48000, 1, WavBitDepth::Float32);
+    write_bwf_wav(bundle.join("Audio/tone.wav"), &spec, &[&tone]).unwrap();
+    let arrangement = p.song().arrangements[0].id;
+    let part = p.song().parts[0].id;
+    let section = |name: &str, index, bars: i64| Op::AddSection {
+        arrangement,
+        index,
+        name: name.into(),
+        length_ticks: 4 * PPQ * bars,
+        time_signature: None,
+    };
+    let ops = [
+        Op::AddTake {
+            file: "Audio/tone.wav".into(),
+            name: "Tone".into(),
+            frames: frames as u64,
+            sample_rate: 48_000,
+            channels: 1,
+        },
+        section("Verse", 0, 2),
+        section("Chorus", 1, 8),
+    ];
+    let made = p.apply("Song", &ops).unwrap().created;
+    let clip = Op::AddClip {
+        part,
+        lane: None,
+        take: made[0],
+        at: Position::in_song(0),
+        source_offset_frames: 0,
+        length_frames: frames as u64,
+    };
+    p.apply("Clip", &[clip]).unwrap();
+    p.close(WAIT).unwrap();
+    (bundle, arrangement, part, [made[1], made[2]])
+}
+
+#[test]
+fn section_mixes_curves_and_the_fade_out_are_in_the_render() {
+    let dir = Temp::new("automation");
+    let (bundle, arrangement, part, [verse, chorus]) = tone_song(&dir.0);
+    let out = dir.0.join("mix.wav");
+    // Hot enough that the limiter works throughout.
+    let flags = ["--gain-db", "9", "--limit", "-1"];
+    let (_, said) = render(&bundle, &out, &flags);
+    assert!(said.contains("limited to"), "{said}");
+    let level = |wav: &Path| read_bwf_wav(wav).unwrap().channels[0].clone();
+    let whole = level(&out);
+
+    let apply = |ops: &[Op]| {
+        let mut p = Project::open(&bundle).unwrap();
+        p.apply("Mix", ops).unwrap();
+        p.close(WAIT).unwrap();
+    };
+    let fade_out = Some(FadeOut {
+        start_ticks_before_end: 16 * PPQ,
+        end_ticks_before_end: 4 * PPQ,
+        shape: "linear".into(),
+        extra: Extra::new(),
+    });
+    let fade = Op::SetFadeOut {
+        arrangement,
+        fade_out,
+    };
+    apply(&[fade]);
+    let (output, said) = render(&bundle, &out, &flags);
+    assert!(output.status.success(), "{said}");
+    assert!(!said.contains("note:"), "{said}");
+    let faded = level(&out);
+    let (start, end) = (6 * 96_000, 9 * 96_000);
+    assert_eq!(faded.len(), end, "nothing is rendered after the fade");
+    assert_eq!(faded[..start], whole[..start]);
+    for (frame, (&x, &before)) in faded.iter().zip(&whole).enumerate().skip(start) {
+        // After the limiter, or it would let go as the song gets quieter.
+        let gain = 1.0 - (frame - start) as f64 / (end - start) as f64;
+        let want = f64::from(before) * gain;
+        // The limiter does not see what follows the last frame, but still
+        // holds its ceiling of -1 dB.
+        if frame < end - 1000 {
+            assert!((f64::from(x) - want).abs() < 1e-6, "{frame}: {x} {want}");
+        } else {
+            assert!(f64::from(x.abs()) <= 0.8913 * gain, "{frame}: {x}");
+        }
+    }
+    // The loudness it says is that of the file, fade and all.
+    let measured = |audio: &[f32]| {
+        let mut meter = LoudnessMeter::new(SampleRate::Hz48000);
+        meter.process(audio, audio);
+        meter.finish().integrated
+    };
+    assert!(measured(&faded) < measured(&whole) - 0.5);
+    let words = format!("loudness {:.1} LUFS", measured(&faded));
+    assert!(said.contains(&words), "{words}: {said}");
+
+    // Two decibels down in the verse, a ride in the chorus, and something from
+    // a later version.
+    let target = |control: &str| Target::new(Some(part), control);
+    let point = |tick, value| CurvePoint {
+        tick,
+        value,
+        extra: Extra::new(),
+    };
+    apply(&[
+        Op::SetFadeOut {
+            arrangement,
+            fade_out: None,
+        },
+        Op::SetAdjustment {
+            arrangement,
+            section: verse,
+            target: target("level"),
+            value: Some(-200),
+        },
+        Op::SetCurve {
+            arrangement,
+            section: Some(chorus),
+            target: target("level"),
+            points: vec![point(0, 0), point(32 * PPQ, -1200)],
+        },
+        Op::SetAdjustment {
+            arrangement,
+            section: verse,
+            target: target("shimmer"),
+            value: Some(3),
+        },
+    ]);
+    let (output, said) = render(&bundle, &out, &[]);
+    assert!(output.status.success(), "{said}");
+    assert!(
+        said.contains("note: this version cannot change \"shimmer\""),
+        "{said}"
+    );
+    let mixed = level(&out);
+    // The tone peaks every 120 frames, from frame 30.
+    let peak_db = |frame: usize| 20.0 * f64::from(mixed[frame] / 0.5).log10();
+    for (frame, want) in [
+        (30, -2.0),
+        (189_510, -2.0),
+        (192_030, 0.0),
+        (576_030, -6.0),
+        (959_910, -12.0),
+    ] {
+        let got = peak_db(frame);
+        assert!((got - want).abs() < 0.01, "{frame}: {got} dB");
+    }
 }

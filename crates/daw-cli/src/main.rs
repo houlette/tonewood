@@ -4,6 +4,7 @@
 
 mod amp_checks;
 mod amp_cmd;
+mod automation_checks;
 mod bridge_checks;
 mod cabinet_checks;
 mod cabinet_cmd;
@@ -415,6 +416,7 @@ fn run_verify(json: bool) -> bool {
     // 77-80. P4.3 convolution reverb: null, timing, files, automation
     // 81-84. P4.3 channel delay: timing, null, ducking, automation
     // 85-89. P4.3 chorus, phaser, tremolo: beat, depth, notches, null, automation
+    // 90-94. P6.1 automation: rule, block size and locate, sections, null, fade
     // Last: P6.2 loudness and true-peak calibration, true-peak limiter
     for c in graph_checks::run_graph_checks()
         .into_iter()
@@ -437,6 +439,7 @@ fn run_verify(json: bool) -> bool {
         .chain(convolve_checks::run_convolve_checks())
         .chain(delay_checks::run_delay_checks())
         .chain(modulate_checks::run_modulate_checks())
+        .chain(automation_checks::run_automation_checks())
         .chain(loudness_checks::run_loudness_checks())
         .chain(master_checks::run_master_checks())
     {

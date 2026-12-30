@@ -7,8 +7,8 @@ use rtsan_standalone::nonblocking;
 use tonewood_kernel::session::SongAudio;
 use tonewood_kernel::{ParallelScheduler, SwapReceiver};
 
-use crate::mix::transport_gain;
-use crate::plan::{Plan, STRIP};
+use crate::mix::{blend_at, transport_gain};
+use crate::plan::{Control, Moving, Plan, STRIP};
 use crate::ring::{next_generation, Cursor, MAX_POSITION};
 use crate::room::SharedRoom;
 
@@ -41,6 +41,8 @@ pub struct PlayerAudio {
     pub(crate) scheduler: ParallelScheduler,
     pub(crate) cursor: Arc<Cursor>,
     pub(crate) room: Arc<SharedRoom>,
+    /// The song fade-out's gain; 1 without one.
+    pub(crate) song_fade: Control,
     pub(crate) underruns: Arc<Underruns>,
     pub(crate) generation: u32,
     pub(crate) position: i64,
@@ -170,6 +172,7 @@ impl PlayerAudio {
             if let Some(from) = self.tail {
                 let n = n.min(self.level);
                 self.block(outputs, done, n, from);
+                self.apply_song_fade(outputs, done, n, from);
                 self.apply_fade(outputs, done, n);
                 self.level -= n;
                 self.tail = (self.level > 0).then_some(from + n as i64);
@@ -182,6 +185,7 @@ impl PlayerAudio {
                 done += n;
             } else if self.playing && (self.level > 0 || self.sources_ready()) {
                 self.block(outputs, done, n, self.position);
+                self.apply_song_fade(outputs, done, n, self.position);
                 self.apply_fade(outputs, done, n);
                 self.level = (self.level + n).min(self.fade);
                 self.position = (self.position + n as i64).min(MAX_POSITION);
@@ -216,6 +220,39 @@ impl PlayerAudio {
         }
     }
 
+    /// The song fade-out over the `n` frames at `offset`, which are the song's
+    /// from `from` on. It ends in exact silence, whatever comes in.
+    #[nonblocking]
+    fn apply_song_fade(&mut self, outputs: &mut [&mut [f32]], offset: usize, n: usize, from: i64) {
+        // SAFETY: this is the audio thread.
+        if self.plan.fade.is_none() && unsafe { self.song_fade.is_idle_at(1.0) } {
+            return;
+        }
+        let mut gains = [0.0_f32; 64];
+        let mut done = 0;
+        while done < n {
+            let gains = &mut gains[..(n - done).min(64)];
+            match &self.plan.fade {
+                Some(fade) => {
+                    for (gain, frame) in gains.iter_mut().zip(from + done as i64..) {
+                        *gain = fade.curve.gain_at(frame);
+                    }
+                    // SAFETY: this is the audio thread.
+                    unsafe { self.song_fade.follow(fade.revision, gains) };
+                }
+                // SAFETY: this is the audio thread.
+                None => unsafe { self.song_fade.ramp(gains) },
+            }
+            let at = offset + done;
+            for output in outputs.iter_mut().take(2) {
+                for (x, &g) in output[at..].iter_mut().zip(gains.iter()) {
+                    *x = if g == 0.0 { 0.0 } else { *x * g };
+                }
+            }
+            done += gains.len();
+        }
+    }
+
     /// Empties whatever remembers sound: the studio room and the carves.
     #[nonblocking]
     fn clear_memory(&mut self) {
@@ -233,10 +270,22 @@ impl PlayerAudio {
     fn snap(&mut self) {
         self.clear_memory();
         let plan = &*self.plan;
-        let blends = plan.sources.iter().filter_map(|s| s.blend.as_ref());
-        for control in blends.chain(plan.strips.iter().flatten()) {
-            // SAFETY: this is the audio thread.
-            unsafe { control.snap() };
+        // SAFETY, here and below: this is the audio thread.
+        unsafe {
+            self.song_fade
+                .snap(plan.fade.as_ref().map_or(0, |f| f.revision))
+        };
+        for source in &plan.sources {
+            let curve = Moving::revision(source.blend_curve.as_ref());
+            if let Some(blend) = &source.blend {
+                unsafe { blend.snap(curve) };
+            }
+        }
+        for strip in &plan.strips {
+            let curves = Moving::revision(strip.curves.as_ref());
+            for control in &strip.controls {
+                unsafe { control.snap(curves) };
+            }
         }
     }
 
@@ -248,6 +297,7 @@ impl PlayerAudio {
         let max = plan.max_frames;
         let mut missing = 0;
         let (sources, faders) = plan.staging.split_at_mut(2 * max * plan.sources.len());
+        let (faders, heard) = faders.split_at_mut(STRIP * max * plan.strips.len());
         for (source, buffer) in plan.sources.iter().zip(sources.chunks_exact_mut(2 * max)) {
             let (left, right) = buffer.split_at_mut(max);
             let (left, right) = (&mut left[..n], &mut right[..n]);
@@ -257,10 +307,17 @@ impl PlayerAudio {
             if let Some(blend) = &source.blend {
                 // A short stack block at a time: no buffer per lane.
                 let mut gains = [0.0_f32; 64];
-                for (l, r) in left.chunks_mut(64).zip(right.chunks_mut(64)) {
+                let chunks = left.chunks_mut(64).zip(right.chunks_mut(64));
+                for ((l, r), at) in chunks.zip((from..).step_by(64)) {
                     let gains = &mut gains[..l.len()];
-                    // SAFETY: this is the audio thread.
-                    unsafe { blend.ramp(gains) };
+                    // SAFETY, both: this is the audio thread.
+                    match &source.blend_curve {
+                        Some(moving) => {
+                            moving.curve.fill(at, gains, blend_at);
+                            unsafe { blend.follow(moving.revision, gains) };
+                        }
+                        None => unsafe { blend.ramp(gains) },
+                    }
                     for ((l, r), &g) in l.iter_mut().zip(r.iter_mut()).zip(gains.iter()) {
                         *l *= g;
                         *r *= g;
@@ -269,10 +326,24 @@ impl PlayerAudio {
             }
         }
         for (strip, buffer) in plan.strips.iter().zip(faders.chunks_exact_mut(STRIP * max)) {
-            for (control, side) in strip.iter().zip(buffer.chunks_exact_mut(max)) {
-                // SAFETY: this is the audio thread.
-                unsafe { control.ramp(&mut side[..n]) };
+            let mut sides = buffer.chunks_exact_mut(max);
+            let mut sides: [&mut [f32]; STRIP] =
+                std::array::from_fn(|_| sides.next().map_or(&mut [][..], |side| &mut side[..n]));
+            if let Some(moving) = &strip.curves {
+                moving.curve.fill(from, &mut sides);
             }
+            for (control, side) in strip.controls.iter().zip(sides) {
+                // SAFETY, both: this is the audio thread.
+                match &strip.curves {
+                    Some(moving) => unsafe { control.follow(moving.revision, side) },
+                    None => unsafe { control.ramp(side) },
+                }
+            }
+        }
+        for (moving, buffer) in plan.heard.iter().zip(heard.chunks_exact_mut(2 * max)) {
+            let (left, right) = buffer.split_at_mut(max);
+            moving.curve.fill_heard(from, &mut left[..n]);
+            right[..n].copy_from_slice(&left[..n]);
         }
 
         plan.inputs.clear();
