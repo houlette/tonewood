@@ -40,7 +40,26 @@ fn random_op(rng: &mut Rng, song: &Song) -> Option<Op> {
         Some(s) if rng.below(4) > 0 => Position::in_section(s, tick),
         _ => Position::in_song(tick),
     };
-    Some(match rng.below(59) {
+    Some(match rng.below(61) {
+        57 => Op::SplitClip {
+            clip: clip?,
+            length_frames: n as u64,
+            at,
+            source_offset_frames: song
+                .clips
+                .iter()
+                .find(|c| Some(c.id) == clip)?
+                .source_offset_frames
+                + n as u64 / 2,
+            fade_frames: n as u64 / 4,
+        },
+        58 => Op::SetTakeHome {
+            take: take?,
+            part,
+            at,
+            source_offset_frames: 0,
+            length_frames: n as u64,
+        },
         36 => Op::SetSectionTempo {
             section: any_section?,
             points: (0..rng.below(3))
@@ -120,11 +139,11 @@ fn random_op(rng: &mut Rng, song: &Song) -> Option<Op> {
             blend: n,
         },
         17 => Op::RemoveLane { lane: lane? },
-        57 => Op::SetLaneVoice {
+        59 => Op::SetLaneVoice {
             lane: lane?,
             voice: rng.pick(&Voice::ALL).filter(|_| n % 4 > 0),
         },
-        58 => Op::SetLanePan {
+        60 => Op::SetLanePan {
             lane: lane?,
             pan: (n % 4 > 0).then_some(n - 500),
         },

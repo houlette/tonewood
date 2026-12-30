@@ -37,8 +37,10 @@ fn null_pointers() {
             tonewood_set_output_alias(none, null(), 0, null(), 0),
             tonewood_load_aliases(none, null()),
             tonewood_save_aliases(none, null()),
+            tonewood_set_song_without(none, null(), 0, 48_000, 0, 0),
         ];
-        assert_eq!(ids, [0; 22]);
+        assert_eq!(ids, [0; 23]);
+
         assert_eq!(tonewood_status(none, null_mut()), TONEWOOD_ERR_NULL);
         assert_eq!(tonewood_poll_event(none, null_mut()), TONEWOOD_ERR_NULL);
         assert_eq!(tonewood_snapshot(none, null_mut()), TONEWOOD_ERR_NULL);
@@ -64,6 +66,10 @@ fn null_pointers() {
         assert_eq!(tonewood_arm(b, null()), 0);
         assert_eq!(tonewood_set_input_alias(b, uid.as_ptr(), 0, null(), 0), 0);
         assert_eq!(tonewood_load_aliases(b, null()), 0);
+        assert_eq!(tonewood_set_song_without(b, null(), 0, 48_000, 0, 1), 0);
+        // No song, nor anywhere to say so.
+        tonewood_song_add_punched(null(), null(), 0, null(), null(), 0, 0, 1, null_mut());
+        tonewood_song_choose_take(null(), null(), 0, 0, 1, null_mut());
         assert_eq!(tonewood_status(b, null_mut()), TONEWOOD_ERR_NULL);
         assert_eq!(tonewood_poll_event(b, null_mut()), TONEWOOD_ERR_NULL);
         assert_eq!(tonewood_snapshot(b, null_mut()), TONEWOOD_ERR_NULL);

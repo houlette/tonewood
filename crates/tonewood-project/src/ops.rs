@@ -250,6 +250,14 @@ pub enum Op {
         take: Id,
         name: String,
     },
+    /// Says where a take was played.
+    SetTakeHome {
+        take: Id,
+        part: Id,
+        at: Position,
+        source_offset_frames: u64,
+        length_frames: u64,
+    },
     /// Drops a take no clip uses from the list. The file stays.
     RemoveTake {
         take: Id,
@@ -274,6 +282,18 @@ pub enum Op {
         at: Position,
         source_offset_frames: u64,
         length_frames: u64,
+    },
+    /// Ends a clip after its first `length_frames` and puts a copy at `at`,
+    /// which plays on from `source_offset_frames` to where the clip ended. With
+    /// `fade_frames` the first fades out and the copy fades in, for what is
+    /// between them.
+    SplitClip {
+        clip: Id,
+        length_frames: u64,
+        at: Position,
+        source_offset_frames: u64,
+        #[serde(default)]
+        fade_frames: u64,
     },
     SetClipFades {
         clip: Id,
@@ -995,8 +1015,24 @@ pub(crate) fn perform(
             frames,
             sample_rate,
             channels,
+            home: None,
             extra: Extra::new(),
         }),
+        Op::SetTakeHome {
+            take: t,
+            part,
+            at,
+            source_offset_frames,
+            length_frames,
+        } => {
+            take(song, t)?.home = Some(Home {
+                part,
+                at,
+                source_offset_frames,
+                length_frames,
+                extra: Extra::new(),
+            });
+        }
         Op::RenameTake { take: t, name } => take(song, t)?.name = name,
         Op::RemoveTake { take: t } => {
             if song.clips.iter().any(|c| c.take == t) {
@@ -1050,6 +1086,36 @@ pub(crate) fn perform(
             c.length_frames = length_frames;
             c.fade_in_frames = c.fade_in_frames.min(length_frames);
             c.fade_out_frames = c.fade_out_frames.min(length_frames - c.fade_in_frames);
+        }
+        Op::SplitClip {
+            clip: c,
+            length_frames,
+            at,
+            source_offset_frames,
+            fade_frames,
+        } => {
+            let first = clip(song, c)?;
+            let mut second = first.clone();
+            let end = first.source_offset_frames + first.length_frames;
+            if length_frames > first.length_frames
+                || !(first.source_offset_frames..end).contains(&source_offset_frames)
+            {
+                return Err("a clip can only be split inside it".to_string());
+            }
+            first.length_frames = length_frames;
+            first.fade_out_frames = fade_frames.min(length_frames);
+            first.fade_in_frames = first
+                .fade_in_frames
+                .min(length_frames - first.fade_out_frames);
+            second.id = ids.mint();
+            second.at = at;
+            second.source_offset_frames = source_offset_frames;
+            second.length_frames = end - source_offset_frames;
+            second.fade_in_frames = fade_frames.min(second.length_frames);
+            second.fade_out_frames = second
+                .fade_out_frames
+                .min(second.length_frames - second.fade_in_frames);
+            song.clips.push(second);
         }
         Op::SetClipFades {
             clip: c,

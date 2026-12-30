@@ -5,7 +5,7 @@
 > **Status (2026-12-30):** The sound engine is well ahead of the app.
 >
 > - **Engine:** recording, monitoring, streaming, tempo, the song file, song playback, the studio effects, three instruments, a sampler, the master chain and export are built, and tested automatically without audio hardware. Not all of it can be used in a song yet; each section below says what is missing.
-> - **macOS app:** opens, saves and edits songs, plays their recordings and shows them on a timeline, and records takes into them. It can't edit recordings or change a song's mix yet.
+> - **macOS app:** opens, saves and edits songs, plays their recordings and shows them on a timeline, and records takes into them. You can record over chosen bars and choose between takes. It can't move or trim recordings or change a song's mix yet.
 > - **Not tested:** nothing has run on an audio interface or MIDI device yet (`#4`), and nobody has judged the sound by ear.
 
 ---
@@ -161,11 +161,17 @@ Recordings play as mixed in the song file, and edits are heard without stopping.
 
 Every change saves itself. The app opens the last song when it starts, and asks before quitting if changes could not be saved.
 
-**Recording:** Record (`R`) counts one bar in and then records on the selected part, from the start of the bar the playhead is in, until Record, Stop or Space. The menu beside it chooses the part and the input, or a pair for stereo. The take is recorded straight into the song's folder and placed where it was played, moved earlier by the latency the interface reports. Undo takes it out of the song and never deletes the file. A take that is cut short by the interface or a full disk is kept up to there. While recording, the song and the interface can't be changed. A second take on the same part plays along with the first; choosing between takes is still to come (`#8`).
+**Recording:** Record (`R`) counts one bar in and then records on the selected part, from the start of the bar the playhead is in, until Record, Stop or Space. The menu beside it chooses the part and the input, or a pair for stereo. The take is recorded straight into the song's folder and placed where it was played, moved earlier by the latency the interface reports. Undo takes it out of the song and never deletes the file. A take that is cut short by the interface or a full disk is kept up to there. While recording, the song and the interface can't be changed. A second take on the same part plays along with the first until you choose between them.
+
+**Try again** (`Shift+R`, the ↺ beside Record, or `Cmd+K`) plays the same bars again with one press, while recording or after a take: it sets the last take on the selected part aside, goes back to the bar it started in, counts in and records the next. During the count-in it only starts the count over. A take set aside is off the timeline but stays in the song and its folder, and undo brings it back.
+
+**Only some bars:** drag across bars on Sculpt's ruler, pick "Record only Chorus" in `Cmd+K`, or name them in the menu beside Record. Record then goes to one to four bars before them, plays the part's old recording up to there, records those bars and stops by itself after playing on for as long. If there is no bar before them, one is counted in. The old recording gives way with a 10 ms equal-power crossfade at each end; nothing outside the bars changes. The screen is red only during the bars themselves. Stopping before them leaves the song as it was. `Esc` forgets the bars.
+
+**Choosing between takes:** under the timeline, Sculpt shows every take of the selected part in a lane of its own, dimmed where another is heard. Drag across one to use it there, to the nearest beat, or press "Use here" for the chosen bars and "Use all" without any. Each choice is one undo step, and no recording is ever deleted. A take of a punch can be used outside its bars too, as far as it was played. Recordings on a lane within a part, such as a harmony, are left alone, and recording in a loop is not there yet (`#8`).
 
 **Keeping what you just played:** while the interface is connected, the last two minutes of the input chosen for recording are held in memory, whether you record or not. "Keep what I just played" (in Write, the Transport menu and `Cmd+K`) puts the last stretch that holds a few seconds of sound on the selected part: where it was played, if that was along with the song, or else at the start of the bar the playhead is in. The file in the song's folder holds all of the two minutes. Choosing another input or connecting again starts afresh. Nothing reaches the disk unless you ask.
 
-**What does not:** editing recordings, zooming the timeline, and showing a song's words and chords. The layout follows the UI prototype.
+**What does not:** moving and trimming recordings, zooming the timeline, and showing a song's words and chords. The layout follows the UI prototype.
 
 The app has no logic for audio: `app/Shell` asks the Rust engine through the bridge below and holds what the windows show, `app/UI` draws it, `app/App` starts it. `app/Shell` has no UI in it and is also tested on Linux:
 

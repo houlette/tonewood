@@ -389,6 +389,23 @@ pub struct Take {
     pub frames: u64,
     pub sample_rate: u32,
     pub channels: u16,
+    /// Where it was played. It stays when no clip of the take is left, so that
+    /// the take can still be chosen there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<Home>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// Where a take lies as a whole. Like a note clip, it may name a part or a
+/// section that is gone, and then the take has no place.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Home {
+    pub part: Id,
+    pub at: Position,
+    /// Frame of the take at `at`.
+    pub source_offset_frames: u64,
+    pub length_frames: u64,
     #[serde(flatten)]
     pub extra: Extra,
 }

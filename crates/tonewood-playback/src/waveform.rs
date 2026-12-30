@@ -85,6 +85,7 @@ mod tests {
             frames: 1_000,
             sample_rate: 48_000,
             channels: 3,
+            home: None,
             extra: Default::default(),
         };
         let mut peaks = [[9.0; 2]; 10];

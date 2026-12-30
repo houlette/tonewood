@@ -108,6 +108,13 @@ final class ShellPictures: XCTestCase {
         XCTAssertFalse(model.following)
         try save(RootView(model: model), "14-scrolled", size: CGSize(width: 1710, height: 1040))
         model.showPlayhead()
+        // The lanes of a part with takes, and bars to record.
+        model.selectedPart = try XCTUnwrap(model.recordings.first { $0.problem == nil }).part
+        XCTAssertFalse(model.takes.isEmpty)
+        model.choose(bars: 3, to: 4)
+        try save(RootView(model: model), "16-takes", size: CGSize(width: 1710, height: 1040))
+        try save(RecordView(model: model), "17-record-some-bars", size: nil)
+        model.forgetBars()
         guard let renderer = TimelineRenderer() else { return }
         let pixels = try draw(
             model.background(of: Timeline(width: 1200, height: 480)), with: renderer, width: 1200, height: 480)

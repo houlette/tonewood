@@ -243,6 +243,7 @@ impl Rig {
             frames: channels[0].len() as u64,
             sample_rate: rate.as_hz(),
             channels: channels.len() as u16,
+            home: None,
             extra: Extra::new(),
         });
         id
