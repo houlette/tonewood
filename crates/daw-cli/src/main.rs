@@ -43,6 +43,8 @@ mod notes_checks;
 mod notes_cmd;
 mod organ_checks;
 mod organ_cmd;
+mod phase_checks;
+mod phase_cmd;
 mod playback_checks;
 mod project_checks;
 mod project_cmd;
@@ -455,6 +457,7 @@ fn run_verify(json: bool) -> bool {
         .chain(bridge_checks::run_bridge_checks())
         .chain(playback_checks::run_playback_checks())
         .chain(vocal_checks::run_vocal_checks())
+        .chain(phase_checks::run_phase_checks())
         .chain(eq_checks::run_eq_checks())
         .chain(spectrum_checks::run_spectrum_checks())
         .chain(compress_checks::run_compress_checks())
@@ -722,6 +725,7 @@ fn print_usage() {
                                   [add --part <NAME> --name <NAME>] [set --id <ID>]\n\
                                   [--voice lead|double|high|mid|low|none]\n\
                                   [--pan -1000..1000|auto] [--blend 0-1000]\n\
+           daw-cli project phase <NAME.songproj>\n\
            daw-cli project instrument --kinds\n\
            daw-cli project instrument <NAME.songproj>\n\
                                   [set --kind <KIND> [--preset <NAME>] | change | remove]\n\

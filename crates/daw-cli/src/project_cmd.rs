@@ -1,4 +1,4 @@
-//! `daw-cli project new|info|check|click|render|effects|lanes|instrument|notes`.
+//! `daw-cli project new|info|check|click|render|effects|lanes|phase|instrument|notes`.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -12,6 +12,7 @@ use crate::export_cmd::{ExportOptions, FileKind};
 use crate::headphones::Headphones;
 use crate::lanes_cmd::{print_lanes, run_lanes_cmd};
 use crate::notes_cmd::{print_instruments, print_notes, run_instrument_cmd, run_notes_cmd};
+use crate::phase_cmd::print_phase;
 use crate::project_render::{output_folder, render_song, RenderOptions};
 
 /// Minutes, seconds and milliseconds.
@@ -245,9 +246,9 @@ pub fn run_project_cmd(args: Vec<String>) -> Result<(), String> {
             _ => return Err(format!("unexpected argument '{arg}'")),
         }
     }
-    if !["new", "info", "check", "click", "render"].contains(&action.as_str()) {
+    if !["new", "info", "check", "click", "render", "phase"].contains(&action.as_str()) {
         return Err(
-            "project needs new, info, check, click, render, effects, lanes, instrument or notes"
+            "project needs new, info, check, click, render, effects, lanes, phase, instrument or notes"
                 .to_string(),
         );
     }
@@ -280,6 +281,7 @@ pub fn run_project_cmd(args: Vec<String>) -> Result<(), String> {
                 recording,
             },
         )?,
+        "phase" => print_phase(&path, &inspect(&path).map_err(failed)?.document.song)?,
         "info" => print_info(&inspect(&path).map_err(failed)?),
         _ => {
             if !print_check(&inspect(&path).map_err(failed)?) {
