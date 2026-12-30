@@ -61,9 +61,9 @@ All DSP processors and graph routing compilers must pass automated numerical ver
 
 ## 5. GitHub Issue & Milestone Coordination Protocol
 
-Antigravity sessions coordinate development through GitHub Milestones (`Phase 1` .. `Phase 8`), Issues, and the Project roadmap on `houlette/tonewood`:
+Antigravity sessions coordinate development through GitHub Milestones (`First real take`, then `Phase 1` .. `Phase 8`), Issues, and the Project roadmap on `houlette/tonewood`:
 
-1. **Discover Work:** Query active phase issues via `gh issue list -R houlette/tonewood --milestone "<Milestone Title>" --state open`.
+1. **Discover Work:** Take issues from the `First real take` milestone before those of a Phase (see [`AGENTS.md`](../AGENTS.md)). Query them via `gh issue list -R houlette/tonewood --milestone "<Milestone Title>" --state open`.
 2. **Respect Dependencies:** Implement issues in dependency order within each Phase (`[P1.1]` -> `[P1.2]` -> ...).
 3. **Branching & PRs:** Work on descriptive feature branches (`feat/issue-<N>-<short-slug>`). Never push unverified audio-thread or UI code directly to `main`.
-4. **Verification Evidence:** Every PR body must cite `Closes #<N>` and paste the passing test/verification commands (`RTSan`, `daw-cli`, DSP verification assertions, or `daw_prototype.html` UI contract checks).
+4. **Verification Evidence:** Every PR body must cite `Part of #<N>`, or `Closes #<N>` if it finishes the last of the issue, and paste the passing test/verification commands (`RTSan`, `daw-cli`, DSP verification assertions, or `daw_prototype.html` UI contract checks).

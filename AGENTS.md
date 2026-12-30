@@ -29,18 +29,25 @@ Before planning or writing code in this repository, read:
 
 ## Coordinating Work via GitHub Issues & Milestones
 
-All engineering work is tracked in GitHub Milestones (`Phase 1` through `Phase 8`) and Issues on `houlette/tonewood`:
+All engineering work is tracked in GitHub Milestones and Issues on `houlette/tonewood`. **`First real take` comes first:** record a take in the app, see it, balance it and hear it back. `Phase 1` through `Phase 8` hold everything else.
 
 ```bash
-# Inspect open issues for the current phase
+# What comes first
+gh issue list -R houlette/tonewood --state open --milestone "First real take"
+
+# All open issues
 gh issue list -R houlette/tonewood --state open --limit 30 --json number,title,milestone,labels
 
 # View full acceptance criteria & verification gates for a specific issue
 gh issue view <NUMBER> -R houlette/tonewood
 ```
 
-- Pick the next unblocked issue in the active Phase Milestone.
-- Create a dedicated branch `feat/issue-<NUMBER>-<slug>`, implement with tests passing every applicable gate (`gate:rtsan`, `gate:daw-cli`, `gate:ui-blueprint`), and open a PR referencing `Closes #<NUMBER>`.
+- Pick the next unblocked issue in `First real take`. Start on a Phase Milestone only when nothing there is left that an agent can do, or when asked to.
+- Prefer finishing something in the app (`needs:app`) to starting a new engine feature.
+- `needs:ears-or-hardware` marks work that includes a person listening, or testing on real audio hardware. Never tick those boxes from automated tests.
+- Create a dedicated branch `feat/issue-<NUMBER>-<slug>`, implement with tests passing every applicable gate (`gate:rtsan`, `gate:daw-cli`, `gate:ui-blueprint`), and open a PR.
+- Write `Part of #<NUMBER>` in the PR while anything in the issue is open, its app side and its checks by ear or on hardware included. Write `Closes #<NUMBER>` only when the PR finishes the last of it.
+- When the PR is merged, tick what it finished in the issue, and update the issue's status.
 
 ---
 
