@@ -11,7 +11,7 @@ use tonewood_kernel::session::{
     build_session, BlockTime, CallbackCell, Fault, FaultCell, HalBuffer, PeakMeters,
     SessionCallback, SessionConfig, SessionController, SessionError,
 };
-use tonewood_kernel::{IoAliases, MonitorSettings};
+use tonewood_kernel::{midi_input, IoAliases, MidiPortInput, MonitorSettings};
 
 pub(crate) const INPUTS: usize = 10;
 pub(crate) const OUTPUTS: usize = 14;
@@ -51,6 +51,8 @@ pub(crate) struct SimAudio {
     /// Leaked, as a real device's callback state is.
     cell: &'static CallbackCell<SessionCallback>,
     io: Mutex<Io>,
+    /// Its keyboard.
+    midi: Mutex<Option<MidiPortInput>>,
     loopback: bool,
     stop: AtomicBool,
     faults: Arc<FaultCell>,
@@ -105,6 +107,14 @@ impl SimAudio {
             .is_some()
     }
 
+    /// Receives MIDI 1.0 bytes from the keyboard, as of now.
+    pub(crate) fn receive(&self, bytes: &[u8]) {
+        let mut midi = self.midi.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(midi) = midi.as_mut() {
+            midi.push_bytes(host_time_ns(), bytes);
+        }
+    }
+
     pub(crate) fn raise(&self, fault: Fault) {
         self.faults.raise(fault);
     }
@@ -138,6 +148,7 @@ impl SimDevice {
             INPUTS,
             OUTPUTS,
         );
+        let (mut ports, merger) = midi_input(1, 1_024, 4_096, config.rate.as_hz());
         let session = SessionConfig {
             retrospective_seconds: crate::control::retrospective_seconds(&config.capture_inputs),
             capture_inputs: config.capture_inputs,
@@ -145,7 +156,7 @@ impl SimDevice {
             meters: config.meters,
             ..SessionConfig::new(config.rate, INPUTS, OUTPUTS)
         };
-        let (callback, controller) = build_session(session, settings, Vec::new(), None)?;
+        let (callback, controller) = build_session(session, settings, Vec::new(), Some(merger))?;
         let audio = Arc::new(SimAudio {
             cell: CallbackCell::leak(callback),
             io: Mutex::new(Io {
@@ -154,6 +165,7 @@ impl SimDevice {
                 frames,
                 position: 0,
             }),
+            midi: Mutex::new(ports.pop()),
             loopback: options.loopback,
             stop: AtomicBool::new(false),
             faults: controller.faults(),

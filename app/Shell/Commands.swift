@@ -80,6 +80,9 @@ public struct Command: Equatable, Identifiable {
         Command(
             title: "Set up inputs and outputs", words: "interface speakers headphones motu audio device mic",
             action: .setUp),
+        Command(
+            title: "Set up a keyboard's buttons and knobs", words: "midi learn oxygen controller transport",
+            action: .setUp, isCommon: false),
         Command(title: "Fold or unfold Tone", words: "hide show strip", action: .foldTone),
         Command(title: "Fold or unfold takes", words: "hide show lanes collapse", action: .foldTakes),
     ]

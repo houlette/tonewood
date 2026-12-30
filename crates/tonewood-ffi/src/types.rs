@@ -21,6 +21,8 @@ pub const TONEWOOD_PATH_MAX: usize = 1023;
 
 /// UID of the simulated device. It records nothing real.
 pub const TONEWOOD_SIMULATED_UID: &str = "tonewood-simulated";
+/// What the simulated device's MIDI keyboard is called.
+pub const TONEWOOD_SIMULATED_KEYBOARD: &str = "Oxygen 25 (simulated)";
 
 /// `tonewood_bridge_create` flag: list and allow the simulated device.
 pub const TONEWOOD_CREATE_SIMULATED: u32 = 1;
@@ -64,6 +66,12 @@ pub const TONEWOOD_EVENT_BRIDGE_FAILED: u32 = 7;
 /// them because their files are missing, and `text` says which. Else `code` and
 /// `text` say why none of it plays, or why an edit is not heard.
 pub const TONEWOOD_EVENT_SONG: u32 = 8;
+
+/// A button, knob or slider of a MIDI keyboard was moved to `value1`, 0 to 127:
+/// controller number `value0 % 256` on channel `value0 / 256`, counted from 0.
+/// `text` is what the system calls the keyboard. Of a knob that moves fast only
+/// the latest value may be told; a press and its release always are.
+pub const TONEWOOD_EVENT_CONTROL: u32 = 9;
 
 /// `TonewoodEvent.code`.
 pub const TONEWOOD_CODE_OK: i32 = 0;
@@ -401,6 +409,15 @@ pub(crate) fn fixed<const N: usize>(text: &str) -> [c_char; N] {
         *out = *byte as c_char;
     }
     out
+}
+
+/// What [`fixed`] made fixed.
+pub(crate) fn unfixed(chars: &[c_char]) -> String {
+    let bytes: Vec<u8> = (chars.iter())
+        .take_while(|&&c| c != 0)
+        .map(|&c| c as u8)
+        .collect();
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// A NUL-terminated UTF-8 string of at most `max` bytes. Never reads past the

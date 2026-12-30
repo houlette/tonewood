@@ -185,6 +185,14 @@ impl TonewoodBridge {
             .is_some_and(|audio| audio.render(host_ns, Some(&mut input)))
     }
 
+    /// Sends MIDI 1.0 bytes from the open simulated device's keyboard.
+    pub fn sim_midi(&self, bytes: &[u8]) -> bool {
+        self.sim_audio().is_some_and(|audio| {
+            audio.receive(bytes);
+            true
+        })
+    }
+
     /// Raises `fault` on the open simulated device.
     pub fn sim_fault(&self, fault: Fault) {
         if let Some(audio) = self.sim_audio() {
