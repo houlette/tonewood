@@ -36,6 +36,7 @@ pub mod studio_room;
 pub mod tempo_map;
 pub mod transient;
 mod true_peak;
+pub mod tuner;
 pub mod verify;
 pub mod wav;
 pub mod wav_stream;
@@ -103,6 +104,7 @@ pub use transient::{
     Shaping, TransientShaper, SHAPER_ATTACK_DB, SHAPER_ATTACK_MS, SHAPER_OUTPUT_DB,
     SHAPER_SUSTAIN_DB, SHAPER_SUSTAIN_MS,
 };
+pub use tuner::{Tuner, TunerReading, TUNER_A4_HZ, TUNER_HZ};
 pub use verify::{
     compute_null_report, compute_peak_dbfs, compute_rms_dbfs, NullReport, DEFAULT_NULL_GATE_DBFS,
 };
