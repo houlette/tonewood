@@ -184,7 +184,8 @@ fn what_makes_no_sense_is_refused() {
         },
         Op::RemoveEffect { effect: vocals },
     ] {
-        p.apply("Bad", &[op.clone()]).expect_err(&format!("{op:?}"));
+        p.apply("Bad", std::slice::from_ref(&op))
+            .expect_err(&format!("{op:?}"));
         assert_eq!(p.document(), &before);
     }
     let more = vec![add(vocals, EffectKind::Eq, set(&[])); MAX_EFFECTS - 2];

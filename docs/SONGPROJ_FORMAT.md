@@ -226,10 +226,10 @@ now.
 band, the part is turned down there, before its level, pan and distance: by
 `amount` at the centre of the band (600 is 8 dB) and less towards its edges
 (there 600 is 2.4 dB). The bands are 1 to 3.5 kHz for `vocal` and 50 to 110 Hz
-for `kick`. Left and right are turned down alike, with no delay. How far depends on the level of the other
-sound within the band, after its clip gain, fades, effects and blend but before
-its part's fader, so moving that fader does not change it; muted, not soloed or
-at -12000 it gets no room. Two parts may make room for each other, as each is
+for `kick`. Left and right are turned down alike, with no delay. How far
+depends on the level of the other sound within the band, after its clip gain,
+fades, effects and blend but before its part's fader, so moving that fader does
+not change it; muted, not soloed or at -12000 it gets no room. Two parts may make room for each other, as each is
 listened to before its own cuts. At 0, or once the other sound has been quiet
 for a while, the part is left exactly as is. The levels and times are defined
 by [`carve.rs`](../crates/tonewood-dsp/src/carve.rs) and may be retuned.
@@ -245,8 +245,8 @@ rooms and their exact sound are defined by
 retuned. Changing the room lets the old one ring out. The room goes on ringing
 through edits, but is empty after a stop or a locate. A render goes on after
 the last clip of a part with any distance, and what its effects add to it,
-until the room has died away. A room
-this version does not know is played as `barn`, and playback says so.
+until the room has died away. A room this version does not know is played as
+`barn`, and playback says so.
 
 **Play, stop and locate** fade over 10 ms, so they do not click. Play starts
 once the disk side is ready and fades in. Stop, and a locate while sounding,
