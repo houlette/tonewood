@@ -15,6 +15,7 @@ use tonewood_project::model::{Clip, Take};
 use tonewood_project::{Id, Song, Timeline};
 
 use crate::automation;
+use crate::effects;
 use crate::mix::{fade_gain, gain_from_centi_db};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -273,6 +274,7 @@ fn unevaluated(song: &Song) -> Vec<String> {
             ));
         }
     }
+    notes.extend(effects::notes(song));
     notes.extend(automation::notes(song));
     notes
 }

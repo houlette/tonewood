@@ -39,6 +39,8 @@ git, commit `project.json` and ignore `journal/` and `.lock`.
   thousandths. A pair of `for` and `band` appears once per part. An unknown
   band is kept. `for` may name something that is gone, as a version without
   this field can remove it; such an entry does nothing.
+- A part or lane may have `effects`, left out when empty; see
+  [Effects](#effects).
 - `tempo_milli_bpm` is thousandths of a **quarter note** per minute, whatever
   the time signature, from 20000 to 400000.
 - A position is `{ "section": id, "tick": n }`, or without `section` it counts
@@ -95,6 +97,79 @@ Audio time is worked out by
 [`tempo_map.rs`](../crates/tonewood-dsp/src/tempo_map.rs), which documents how
 curves are integrated.
 
+## Effects
+
+`effects` lists what the sound of the part or lane goes through, first to last,
+at most 16:
+
+```json
+"effects": [
+  { "id": 41, "kind": "compressor", "blend": 1000,
+    "settings": { "character": "opto", "threshold_centi_db": -2400 } },
+  { "id": 42, "kind": "eq", "blend": 1000,
+    "bands": [ { "on": true, "shape": "low_cut", "frequency_centi_hz": 8000 } ] }
+]
+```
+
+`blend` is how much of the effect there is, from 0 to 1000; the rest is the
+sound that went in. `bypass` is `true` for one that is switched off, and left
+out otherwise. An EQ has `bands`, up to 12, instead of `settings`.
+
+The kinds and their settings, with ranges and what each is when left out (new
+effects are written with all of them):
+
+| Kind | Setting | Range | Left out |
+| --- | --- | --- | --- |
+| `eq`, per band | `on` | `true`, `false` | `false` |
+| | `shape` | `bell`, `low_shelf`, `high_shelf`, `tilt`, `notch`, `low_cut`, `high_cut` | `bell` |
+| | `slope_db_per_octave` (cuts) | 12 to 96, used in steps of 12 | 12 |
+| | `placement` | `stereo`, `mid`, `side` | `stereo` |
+| | `frequency_centi_hz` | 1000 to 2000000 | 100000 |
+| | `gain_centi_db` | -3000 to 3000 | 0 |
+| | `q` | 100 to 40000 | 707 |
+| | `range_centi_db` (0 is not dynamic) | -3000 to 3000 | 0 |
+| | `threshold_centi_db` | -9000 to 1200 | 0 |
+| | `ratio` | 1000 to 100000 | 2000 |
+| | `attack_us` | 100 to 1000000 | 10000 |
+| | `release_us` | 1000 to 5000000 | 100000 |
+| `compressor` | `character` | `vca`, `fet`, `opto`, `bus_glue` | `vca` |
+| | `threshold_centi_db` | -6000 to 0 | -2000 |
+| | `ratio` | 1000 to 100000 | 4000 |
+| | `attack_us` | 20 to 300000 | 5000 |
+| | `release_us` | 5000 to 3000000 | 100000 |
+| | `makeup_centi_db` | -2400 to 2400 | 0 |
+| | `key_low_cut_centi_hz` | 1000 to 50000 | 1000 |
+| `de_esser` | `frequency_centi_hz` | 200000 to 1200000 | 500000 |
+| | `threshold_centi_db` | -4000 to 0 | -800 |
+| | `most_centi_db` | 0 to 2400 | 800 |
+| `saturation` | `character` | `tape`, `tube` | `tape` |
+| | `drive_centi_db` | 0 to 2400 | 600 |
+| | `output_centi_db` | -2400 to 2400 | 0 |
+| `delay` | `note` | `free`, `half`, `quarter`, `eighth`, `sixteenth` | `eighth` |
+| | `feel` | `straight`, `dotted`, `triplet` | `dotted` |
+| | `time_us` (`free` only) | 1000 to 2000000 | 500000 |
+| | `feedback` | 0 to 950 | 350 |
+| | `low_cut_centi_hz` | 2000 to 100000 | 15000 |
+| | `high_cut_centi_hz` | 100000 to 1600000 | 500000 |
+| | `ping_pong` | `true`, `false` | `false` |
+| | `duck_centi_db` | 0 to 2400 | 900 |
+| | `duck_threshold_centi_db` | -6000 to 0 | -3600 |
+| | `duck_release_us` | 20000 to 2000000 | 250000 |
+| `reverb` | `space` | `room`, `plate`, `hall`, `spring` | `plate` |
+| | `decay_ms` | 200 to 10000 | 1800 |
+| | `predelay_us` | 0 to 200000 | 10000 |
+| | `damping_centi_hz` | 100000 to 1600000 | 600000 |
+| | `low_cut_centi_hz` | 2000 to 100000 | 15000 |
+
+Numbers without a unit in their name are in thousandths, so a `ratio` of 4000
+is 4 to 1. A number outside its range is not valid. An unknown kind, setting or
+name of a choice is kept, and playback says so: the effect is left out, or the
+setting played as if it were not there.
+
+A version from before `effects` keeps the field like any other it does not
+know, and plays without it. It cannot use an id twice either, as `next_id` is
+in the file. So this field needed no new format version.
+
 ## How a song plays
 
 `crates/tonewood-playback` plays the active arrangement.
@@ -116,7 +191,9 @@ Clips of one source that overlap are added together.
 | --- | --- |
 | clip `gain_centi_db` | `10^(value / 2000)` |
 | clip fades | `sqrt(s)`, `s = x * x * (3 - 2x)` |
+| lane `effects` | not a gain: see below |
 | lane `blend` | `blend / 500` (500 unity, 0 silent, 1000 +6 dB) |
+| part `effects`, then making room | not a gain: see below |
 | part `level_centi_db` | `10^(value / 2000)`; -12000 is silence |
 | part `pan`, `p = pan / 1000` | left `sqrt(1 - p)`, right `sqrt(1 + p)` |
 | part `distance`, `d = distance / 1000` | direct `10^(-9d / 20)`, room `d` |
@@ -130,13 +207,28 @@ the near side at either end. Mute wins over solo, and with any part soloed the
 others are silent. Lanes are summed into their part and parts into the master,
 both at 64 bits; there is no limiter.
 
+**Effects.** A lane's effects work on the sum of its clips, before its blend; a
+part's on the sum of its lanes and other clips. Those that work late are fed
+early by as much, so nothing is moved. Each is defined by its processor in
+[`tonewood-dsp`](../crates/tonewood-dsp/src) and may be retuned. A delay set to
+a note takes the tempo from the song's tempo map, looked up every 64 frames.
+Effects go on sounding through edits, but are empty after a stop or a locate.
+A render goes on after the last clip of a part or lane with a delay or reverb
+until they have died away, muted or not; an echo with much feedback takes its
+time. A song in which every effect is bypassed, or has a blend of 0, plays bit
+for bit as without them.
+
+An effect that is added to, or removed from, something that is playing fades;
+one that is moved within its chain fades out where it was and in where it is
+now.
+
 **Making room.** While what an entry of `make_room` is for is heard in the
 band, the part is turned down there, before its level, pan and distance: by
 `amount` at the centre of the band (600 is 8 dB) and less towards its edges
 (there 600 is 2.4 dB). The bands are 1 to 3.5 kHz for `vocal` and 50 to 110 Hz
 for `kick`. Left and right are turned down alike, with no delay. How far depends on the level of the other
-sound within the band, after its clip gain, fades and blend but before its
-part's fader, so moving that fader does not change it; muted, not soloed or
+sound within the band, after its clip gain, fades, effects and blend but before
+its part's fader, so moving that fader does not change it; muted, not soloed or
 at -12000 it gets no room. Two parts may make room for each other, as each is
 listened to before its own cuts. At 0, or once the other sound has been quiet
 for a while, the part is left exactly as is. The levels and times are defined
@@ -152,7 +244,8 @@ rooms and their exact sound are defined by
 [`studio_room.rs`](../crates/tonewood-dsp/src/studio_room.rs) and may be
 retuned. Changing the room lets the old one ring out. The room goes on ringing
 through edits, but is empty after a stop or a locate. A render goes on after
-the last clip of a part with any distance until the room has died away. A room
+the last clip of a part with any distance, and what its effects add to it,
+until the room has died away. A room
 this version does not know is played as `barn`, and playback says so.
 
 **Play, stop and locate** fade over 10 ms, so they do not click. Play starts
@@ -181,7 +274,7 @@ These controls can change while the song plays, by the rule of spec Section
 
 Values outside a range are kept in the file and limited when played. Any other
 control, or one of the master, is kept and left out, and playback says so.
-That includes the studio room, solo and the amounts of `make_room`.
+That includes the studio room, solo, effects and the amounts of `make_room`.
 
 **The rule.** In each section a control starts from the value in the mix
 snapshot assigned to the section, or from the song's own where there is no

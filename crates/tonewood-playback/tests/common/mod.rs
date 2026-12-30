@@ -7,12 +7,14 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use serde_json::Value;
 use tonewood_dsp::{
     read_bwf_wav, write_bwf_wav, ClearBand, OnePoleSmoother, SampleRate, WavBitDepth, WavSpec,
 };
 use tonewood_playback::{Player, PlayerAudio, PlayerConfig};
-use tonewood_project::model::{Clip, Document, Extra, Lane, MakeRoom, Section, Take};
-use tonewood_project::{Id, Position, Song, Timeline, PPQ};
+use tonewood_project::effects::Settings;
+use tonewood_project::model::{Clip, Document, Effect, Extra, Lane, MakeRoom, Section, Take};
+use tonewood_project::{EffectKind, Id, Position, Song, Timeline, PPQ};
 
 /// Frames per tick at 48 kHz and the default 120 BPM.
 pub const TICK: i64 = 25;
@@ -95,12 +97,59 @@ impl Rig {
             id,
             name: format!("Lane {id}"),
             blend,
+            effects: Vec::new(),
             extra: Extra::new(),
         });
         id
     }
 
-    /// Adds a section to the active arrangement.
+    /// Puts an effect last on part or lane `owner`, with these settings and
+    /// the kind's own for the rest. For an EQ they are those of its one band.
+    pub fn effect(&mut self, owner: Id, kind: EffectKind, set: &[(&str, Value)]) -> Id {
+        let given: Settings = set
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect();
+        let mut settings = kind.starting_settings(&given);
+        let mut bands = Vec::new();
+        if kind.bands() > 0 {
+            settings.insert("on".into(), true.into());
+            bands.push(std::mem::take(&mut settings));
+        }
+        let id = self.id();
+        self.chain(owner).push(Effect {
+            id,
+            kind: kind.name().into(),
+            bypass: false,
+            blend: kind.starting_blend(),
+            settings,
+            bands,
+            extra: Extra::new(),
+        });
+        id
+    }
+
+    pub fn chain(&mut self, owner: Id) -> &mut Vec<Effect> {
+        let part = self.song.parts.iter_mut();
+        part.flat_map(|p| {
+            let lanes = p.lanes.iter_mut().map(|l| (l.id, &mut l.effects));
+            std::iter::once((p.id, &mut p.effects)).chain(lanes)
+        })
+        .find(|(id, _)| *id == owner)
+        .expect("owner")
+        .1
+    }
+
+    pub fn effect_mut(&mut self, id: Id) -> &mut Effect {
+        let part = self.song.parts.iter_mut();
+        part.flat_map(|p| {
+            let lanes = p.lanes.iter_mut().flat_map(|l| &mut l.effects);
+            p.effects.iter_mut().chain(lanes)
+        })
+        .find(|e| e.id == id)
+        .expect("effect")
+    }
+
     /// Has the part at `index` step back for part or lane `key`.
     pub fn make_room(&mut self, index: usize, key: Id, band: ClearBand, amount: i32) {
         self.song.parts[index].make_room.push(MakeRoom {
@@ -111,6 +160,7 @@ impl Rig {
         });
     }
 
+    /// Adds a section to the active arrangement.
     pub fn section(&mut self, length_ticks: i64) -> Id {
         let id = self.id();
         self.song.sections.push(Section {

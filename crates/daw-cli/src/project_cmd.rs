@@ -1,4 +1,4 @@
-//! `daw-cli project new|info|check|click|render`.
+//! `daw-cli project new|info|check|click|render|effects`.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -7,6 +7,7 @@ use tonewood_dsp::{SampleRate, WavBitDepth, MAX_CEILING_DBTP, MIN_CEILING_DBTP};
 use tonewood_project::model::Section;
 use tonewood_project::{inspect, Inspection, Project, Timeline};
 
+use crate::effects_cmd::{print_effects, run_effects_cmd};
 use crate::headphones::Headphones;
 use crate::project_render::{output_folder, render_song, RenderOptions};
 
@@ -127,6 +128,7 @@ fn print_info(found: &Inspection) {
             );
         }
     }
+    print_effects(song);
     println!(
         "  {} take(s), {} undo and {} redo step(s)",
         song.takes.len(),
@@ -182,6 +184,9 @@ fn render_click(song: &Path, out: &Path, rate: SampleRate, cues: bool) -> Result
 pub fn run_project_cmd(args: Vec<String>) -> Result<(), String> {
     let mut args = args.into_iter();
     let action = args.next().unwrap_or_default();
+    if action == "effects" {
+        return run_effects_cmd(args);
+    }
     let mut path: Option<PathBuf> = None;
     let mut title: Option<String> = None;
     let mut out: Option<PathBuf> = None;
@@ -235,7 +240,7 @@ pub fn run_project_cmd(args: Vec<String>) -> Result<(), String> {
         }
     }
     if !["new", "info", "check", "click", "render"].contains(&action.as_str()) {
-        return Err("project needs new, info, check, click or render".to_string());
+        return Err("project needs new, info, check, click, render or effects".to_string());
     }
     let path = path.ok_or("missing the path of a .songproj")?;
     let failed = |e: tonewood_project::ProjectError| format!("{}: {e}", path.display());

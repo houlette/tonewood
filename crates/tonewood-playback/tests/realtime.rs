@@ -8,6 +8,7 @@ use tonewood_dsp::ClearBand;
 use tonewood_kernel::{assert_zero_allocations, CountingAllocator};
 use tonewood_playback::PlayerConfig;
 use tonewood_project::model::{Adjustment, Curve, CurvePoint, Extra, FadeOut, Target};
+use tonewood_project::EffectKind;
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator::new();
@@ -155,6 +156,65 @@ fn settings_that_change_over_the_song_never_allocate() {
                     audio.stop();
                 }
                 let frames = [1, 64, 700, 1500][turn as usize % 4];
+                audio.process(&mut [&mut left[..], &mut right[..]], frames);
+            });
+            heard = left.iter().fold(heard, |p, x| p.max(x.abs()));
+        }
+        assert!(heard > 0.1, "nothing was played");
+    }
+}
+
+/// Every effect on lanes and parts, one listening to another, while they are
+/// put in, set, moved and taken out.
+#[test]
+fn effects_never_allocate() {
+    for worker_threads in [0, 2] {
+        let mut rig = Rig::new("alloc_effects");
+        let take = rig.take(&[vec![0.25; 90_000], vec![0.125; 90_000]]);
+        let lane = rig.lane(1, 700);
+        rig.clip(0, None, take, 0);
+        rig.clip(1, Some(lane), take, 10);
+        rig.song.parts[1].distance = 700;
+        rig.make_room(0, lane, ClearBand::Vocal, 600);
+        let owners = [rig.part(0), rig.part(1), lane];
+        for owner in owners {
+            for kind in EffectKind::ALL {
+                rig.effect(owner, kind, &[]);
+            }
+        }
+        let (mut player, mut audio) = rig.open(PlayerConfig {
+            worker_threads,
+            ..config()
+        });
+        let mut left = vec![0.0_f32; 3000];
+        let mut right = vec![0.0_f32; 3000];
+        let mut heard = 0.0_f32;
+        for turn in 0..80_usize {
+            let owner = owners[turn % 3];
+            match turn % 8 {
+                1 => {
+                    let kind = EffectKind::ALL[turn / 8 % 6];
+                    rig.effect(owner, kind, &[]);
+                }
+                2 => rig.chain(owner).rotate_left(1),
+                3 => rig.chain(owner)[0].bypass ^= true,
+                4 => rig.chain(owner)[1].blend = 10 * turn as i32,
+                5 => drop(rig.chain(owner).remove(2)),
+                6 => rig.song.header.tempo_milli_bpm += 1000,
+                _ => {}
+            }
+            player.update(&rig.song).unwrap();
+            player.maintain();
+            player.fill();
+            assert_zero_allocations("effects", || {
+                audio.play();
+                if turn % 20 == 10 {
+                    audio.locate(turn as i64 * 700);
+                }
+                if turn % 20 == 15 {
+                    audio.stop();
+                }
+                let frames = [1, 64, 700, 1500][turn / 3 % 4];
                 audio.process(&mut [&mut left[..], &mut right[..]], frames);
             });
             heard = left.iter().fold(heard, |p, x| p.max(x.abs()));

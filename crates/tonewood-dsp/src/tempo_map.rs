@@ -109,7 +109,7 @@ impl fmt::Display for TempoMapError {
 impl std::error::Error for TempoMapError {}
 
 /// A curve or a constant tempo, in milli-BPM.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Ramp {
     tick: i64,
     len: f64,
@@ -128,7 +128,7 @@ impl Ramp {
 }
 
 /// From `tick` to the next span, `x` ticks in: `pos + c1 x + c2 x² + c3 x³`.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Span {
     tick: i64,
     pos: f64,
@@ -155,7 +155,7 @@ impl Span {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Meter {
     tick: i64,
     /// Number of the bar starting at `tick`.
@@ -181,7 +181,7 @@ impl Meter {
 /// An immutable tempo and time-signature map at one sample rate. Queries are
 /// allocation-free and cost a binary search; dropping it frees memory, so do
 /// that off the audio thread.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TempoMap {
     sample_rate: SampleRate,
     /// Never empty; the first is at tick 0, the last holds its tempo.

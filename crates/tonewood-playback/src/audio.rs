@@ -1,14 +1,15 @@
 //! The audio thread's half. Nothing here allocates, frees, locks or does I/O.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use rtsan_standalone::nonblocking;
 use tonewood_kernel::session::SongAudio;
 use tonewood_kernel::{ParallelScheduler, SwapReceiver};
 
+use crate::effects::Chain;
 use crate::mix::{blend_at, transport_gain};
-use crate::plan::{Control, Moving, Plan, STRIP};
+use crate::plan::{Control, Moving, Plan, PlanSource, STRIP};
 use crate::ring::{next_generation, Cursor, MAX_POSITION};
 use crate::room::SharedRoom;
 
@@ -28,8 +29,8 @@ pub(crate) struct Underruns {
 /// Each takes [`FADE_MS`](crate::FADE_MS), or less if the one before it was cut
 /// short, and needs [`Self::process`] to go on being called.
 ///
-/// The studio room fades with everything else and is empty again once a
-/// fade-out is over, so nothing rings on from the place before.
+/// The studio room and the effects fade with everything else and are empty
+/// again once a fade-out is over, so nothing rings on from the place before.
 ///
 /// [`Self::position`] is the next frame to be played as part of the song. It
 /// moves only while the song plays, including during a fade-in. Stop freezes
@@ -55,6 +56,8 @@ pub struct PlayerAudio {
     pub(crate) tail: Option<i64>,
     /// `position` was set during a fade-out that still reads from the old one.
     pub(crate) moved: bool,
+    /// Whether anything may be sounding, for the player to see.
+    pub(crate) sounding: Arc<AtomicBool>,
 }
 
 impl PlayerAudio {
@@ -198,6 +201,7 @@ impl PlayerAudio {
                 break;
             }
         }
+        self.sounding.store(self.level > 0, Ordering::Relaxed);
     }
 
     /// Fades the `n` frames at `offset`: down from `level` during a fade-out,
@@ -253,7 +257,8 @@ impl PlayerAudio {
         }
     }
 
-    /// Empties whatever remembers sound: the studio room and the carves.
+    /// Empties whatever remembers sound: the studio room, the effects and the
+    /// carves.
     #[nonblocking]
     fn clear_memory(&mut self) {
         // SAFETY: this is the audio thread, and no block is being processed.
@@ -261,6 +266,12 @@ impl PlayerAudio {
             self.room.clear();
             for carve in &self.plan.carves {
                 carve.clear();
+            }
+            for chain in self.plan.chains() {
+                chain.clear();
+            }
+            for late in &self.plan.lates {
+                late.clear();
             }
         }
     }
@@ -289,40 +300,113 @@ impl PlayerAudio {
         }
     }
 
+    /// Gives effects that have not sounded yet the frames that they work late,
+    /// from `from` on, so that everything after them goes on without a gap.
+    #[nonblocking]
+    fn prime(&mut self, from: i64) {
+        /// At a time.
+        const STEP: usize = 64;
+        let plan = &*self.plan;
+        let generation = self.generation;
+        // SAFETY, throughout: this is the audio thread, between blocks, and
+        // nothing is read from before the cursor.
+        for (index, strip) in plan.strips.iter().enumerate() {
+            let own = strip.chain.as_deref();
+            let sources = || plan.sources.iter().filter(|s| s.part == index);
+            let ahead = own.map_or(0, |c| unsafe { c.ahead() }) as i64;
+            for source in sources() {
+                let Some(chain) = source.chain.as_deref() else {
+                    continue;
+                };
+                while let Some((at, frames)) = unsafe { chain.unprimed() } {
+                    let start = from + ahead + unsafe { chain.ahead() } as i64;
+                    let (mut left, mut right) = ([0.0; STEP], [0.0; STEP]);
+                    unsafe { chain.start_at(start) };
+                    for done in (0..frames).step_by(STEP) {
+                        let n = STEP.min(frames - done);
+                        let (left, right) = (&mut left[..n], &mut right[..n]);
+                        unsafe {
+                            let ring = &source.ring;
+                            ring.read(generation, start + done as i64, left, right);
+                            chain.run(at + 1, left, right);
+                        }
+                    }
+                    unsafe { chain.set_primed(at) };
+                }
+            }
+            let Some(own) = own else { continue };
+            while let Some((at, frames)) = unsafe { own.unprimed() } {
+                let start = from + unsafe { own.ahead() } as i64;
+                unsafe { own.start_at(start) };
+                for done in (0..frames).step_by(STEP) {
+                    let n = STEP.min(frames - done);
+                    let mut sum = [[0.0_f64; STEP]; 2];
+                    let (mut left, mut right) = ([0.0; STEP], [0.0; STEP]);
+                    let (left, right) = (&mut left[..n], &mut right[..n]);
+                    for source in sources() {
+                        let out = start + done as i64;
+                        unsafe {
+                            source.read(generation, out, left, right);
+                            if let Some(chain) = &source.chain {
+                                chain.run(usize::MAX, left, right);
+                            }
+                            source.apply_blend(out, left, right);
+                        }
+                        for (sum, x) in sum.iter_mut().zip([&*left, &*right]) {
+                            for (sum, &x) in sum.iter_mut().zip(x) {
+                                *sum += f64::from(x);
+                            }
+                        }
+                    }
+                    for (x, sum) in [&mut *left, &mut *right].into_iter().zip(sum) {
+                        for (x, sum) in x.iter_mut().zip(sum) {
+                            *x = sum as f32;
+                        }
+                    }
+                    unsafe { own.run(at + 1, left, right) };
+                }
+                unsafe { own.set_primed(at) };
+            }
+        }
+    }
+
     /// At most one graph block of the song from frame `from`, written at
     /// `offset`.
     #[nonblocking]
     fn block(&mut self, outputs: &mut [&mut [f32]], offset: usize, n: usize, from: i64) {
+        self.prime(from);
         let plan = &mut *self.plan;
         let max = plan.max_frames;
         let mut missing = 0;
-        let (sources, faders) = plan.staging.split_at_mut(2 * max * plan.sources.len());
-        let (faders, heard) = faders.split_at_mut(STRIP * max * plan.strips.len());
+        let [faders, blends, heard] = plan.sections().map(|channel| channel * max);
+        let (rest, heard) = plan.staging.split_at_mut(heard);
+        let (rest, blends) = rest.split_at_mut(blends);
+        let (sources, faders) = rest.split_at_mut(faders);
+        let mut blends = blends.chunks_exact_mut(2 * max);
         for (source, buffer) in plan.sources.iter().zip(sources.chunks_exact_mut(2 * max)) {
             let (left, right) = buffer.split_at_mut(max);
             let (left, right) = (&mut left[..n], &mut right[..n]);
-            // SAFETY: the one consumer, reading at the stored cursor or, in a
-            // fade-out, after it.
-            missing += unsafe { source.ring.read(self.generation, from, left, right) };
-            if let Some(blend) = &source.blend {
-                // A short stack block at a time: no buffer per lane.
-                let mut gains = [0.0_f32; 64];
-                let chunks = left.chunks_mut(64).zip(right.chunks_mut(64));
-                for ((l, r), at) in chunks.zip((from..).step_by(64)) {
-                    let gains = &mut gains[..l.len()];
-                    // SAFETY, both: this is the audio thread.
-                    match &source.blend_curve {
-                        Some(moving) => {
-                            moving.curve.fill(at, gains, blend_at);
-                            unsafe { blend.follow(moving.revision, gains) };
-                        }
-                        None => unsafe { blend.ramp(gains) },
-                    }
-                    for ((l, r), &g) in l.iter_mut().zip(r.iter_mut()).zip(gains.iter()) {
-                        *l *= g;
-                        *r *= g;
-                    }
-                }
+            // What the lane gives out goes into its part's effects.
+            let part = &plan.strips[source.part];
+            let out = from + latency(part.chain.as_deref());
+            // SAFETY: the one consumer, reading at the stored cursor or after.
+            missing += unsafe { source.read(self.generation, out, left, right) };
+            // With effects the graph applies the blend, after them.
+            let ramp = source.chain.as_ref().and_then(|_| blends.next());
+            if let Some(ramp) = ramp {
+                let (left, right) = ramp.split_at_mut(max);
+                // SAFETY: this is the audio thread.
+                unsafe { source.fill_blend(out, &mut left[..n]) };
+                right[..n].copy_from_slice(&left[..n]);
+            } else if source.blend.is_some() {
+                // SAFETY: this is the audio thread.
+                unsafe { source.apply_blend(out, left, right) };
+            }
+        }
+        for strip in &plan.strips {
+            if let Some(chain) = &strip.chain {
+                // SAFETY: this is the audio thread, between blocks.
+                unsafe { chain.start_at(from + chain.latency as i64) };
             }
         }
         for (strip, buffer) in plan.strips.iter().zip(faders.chunks_exact_mut(STRIP * max)) {
@@ -373,6 +457,68 @@ impl PlayerAudio {
             self.underruns
                 .frames
                 .fetch_add(missing as u64, Ordering::Relaxed);
+        }
+    }
+}
+
+/// How far ahead of what it gives out a chain is read.
+#[inline]
+#[nonblocking]
+fn latency(chain: Option<&Chain>) -> i64 {
+    chain.map_or(0, |c| c.latency as i64)
+}
+
+/// The audio thread's use of a source. None of it is safe from another thread,
+/// or for a frame before the cursor.
+impl PlanSource {
+    /// Reads what the source's effects need to give out the frames from `out`
+    /// on, and tells them which those are. Returns how many were not ready.
+    #[nonblocking]
+    unsafe fn read(&self, generation: u32, out: i64, left: &mut [f32], right: &mut [f32]) -> usize {
+        let chain = self.chain.as_deref();
+        let start = out + latency(chain);
+        if let Some(chain) = chain {
+            // SAFETY: as the caller promises.
+            unsafe { chain.start_at(start) };
+        }
+        // SAFETY: as the caller promises.
+        unsafe { self.ring.read(generation, start, left, right) }
+    }
+
+    /// The blend's gain for each of the frames from `from` on.
+    #[inline]
+    #[nonblocking]
+    unsafe fn fill_blend(&self, from: i64, gains: &mut [f32]) {
+        let Some(blend) = &self.blend else {
+            gains.fill(1.0);
+            return;
+        };
+        // SAFETY, both: as the caller promises.
+        match &self.blend_curve {
+            Some(moving) => {
+                moving.curve.fill(from, gains, blend_at);
+                unsafe { blend.follow(moving.revision, gains) };
+            }
+            None => unsafe { blend.ramp(gains) },
+        }
+    }
+
+    #[nonblocking]
+    unsafe fn apply_blend(&self, from: i64, left: &mut [f32], right: &mut [f32]) {
+        if self.blend.is_none() {
+            return;
+        }
+        // A short stack block at a time: no buffer per lane.
+        let mut gains = [0.0_f32; 64];
+        let chunks = left.chunks_mut(64).zip(right.chunks_mut(64));
+        for ((l, r), at) in chunks.zip((from..).step_by(64)) {
+            let gains = &mut gains[..l.len()];
+            // SAFETY: as the caller promises.
+            unsafe { self.fill_blend(at, gains) };
+            for ((l, r), &g) in l.iter_mut().zip(r.iter_mut()).zip(gains.iter()) {
+                *l *= g;
+                *r *= g;
+            }
         }
     }
 }
