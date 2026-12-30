@@ -18,6 +18,8 @@ mod delay_checks;
 mod delay_cmd;
 mod drum_gate_checks;
 mod drum_gate_cmd;
+mod effects_checks;
+mod effects_cmd;
 mod eq_checks;
 mod eq_cmd;
 mod graph_checks;
@@ -427,7 +429,8 @@ fn run_verify(json: bool) -> bool {
     // 85-89. P4.3 chorus, phaser, tremolo: beat, depth, notches, null, automation
     // 90-92. P4.3 tuner: notes, strobe, silence and block size
     // 93-97. P6.1 automation: rule, block size and locate, sections, null, fade
-    // 98-102. P3.5 sampler: null, pitch, which regions play, block size, bad files
+    // 98-102. P4.3 effects in songs: null, alignment, processors, block size, edits
+    // 103-107. P3.5 sampler: null, pitch, which regions play, block size, bad files
     // Last: P6.2 loudness and true-peak calibration, true-peak limiter
     for c in graph_checks::run_graph_checks()
         .into_iter()
@@ -452,6 +455,7 @@ fn run_verify(json: bool) -> bool {
         .chain(modulate_checks::run_modulate_checks())
         .chain(tune_checks::run_tune_checks())
         .chain(automation_checks::run_automation_checks())
+        .chain(effects_checks::run_effects_checks())
         .chain(sampler_checks::run_sampler_checks())
         .chain(loudness_checks::run_loudness_checks())
         .chain(master_checks::run_master_checks())
@@ -689,7 +693,13 @@ fn print_usage() {
            daw-cli project click <NAME.songproj> --out <PATH> [--sample-rate 48000] [--cues]\n\
            daw-cli project render <NAME.songproj> --out <PATH> [--sample-rate <HZ>]\n\
                                   [--bit-depth 32f|24] [--allow-missing]\n\
-                                  [--gain-db 0.0] [--limit <CEILING dBTP>]"
+                                  [--gain-db 0.0] [--limit <CEILING dBTP>]\n\
+           daw-cli project effects --kinds\n\
+           daw-cli project effects <NAME.songproj>\n\
+                                  [add --part <NAME> [--lane <NAME>] --kind <KIND> [--at <N>]]\n\
+                                  [set --id <ID>] [move --id <ID> --at <N>] [remove --id <ID>]\n\
+                                  [--set <NAME>=<VALUE>].. [--band <N>] [--blend 0-1000]\n\
+                                  [--on | --off]"
     );
     eprintln!("\n{}", hardware::USAGE);
 }

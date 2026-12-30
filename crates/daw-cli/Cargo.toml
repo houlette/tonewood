@@ -12,6 +12,7 @@ name = "daw-cli"
 path = "src/main.rs"
 
 [dependencies]
+serde_json = { workspace = true }
 tonewood-dsp = { workspace = true }
 tonewood-ffi = { workspace = true }
 tonewood-kernel = { workspace = true }

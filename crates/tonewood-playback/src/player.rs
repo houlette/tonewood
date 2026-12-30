@@ -8,18 +8,19 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use tonewood_dsp::{ClearBand, SampleRate, StudioRoom};
+use tonewood_dsp::{ClearBand, SampleRate, StudioRoom, TempoMap};
 use tonewood_kernel::{
     swap_channel, ParallelScheduler, SchedulerConfig, SwapPublisher, WorkgroupHandle,
     DEFAULT_SWAP_CAPACITY,
 };
 use tonewood_project::model::Part;
-use tonewood_project::{Id, Song};
+use tonewood_project::{Id, Song, Timeline};
 
 use crate::audio::{PlayerAudio, Underruns};
 use crate::automation::{Automation, SongFade, StripCurves};
 use crate::carve::SharedCarve;
 use crate::disk::{Disk, DiskShared, Producer};
+use crate::effects::{merge, Chain, Late, Setting, Stage, MAX_AHEAD};
 use crate::envelope::Envelope;
 use crate::mix::{blend_gain, distance_gains, level_gain, pan_gains, strip_gains, FADE_MS};
 use crate::plan::{Control, Moving, Plan, PlanCarve, PlanSource, PlanStrip, Strip, Tap, STRIP};
@@ -34,7 +35,7 @@ pub struct PlayerConfig {
     /// Largest block mixed at once; longer ones are split.
     pub max_frames: usize,
     /// Frames buffered per source, raised to four blocks or four transport
-    /// fades if smaller.
+    /// fades if smaller, or to what effects may be read ahead.
     pub ring_frames: usize,
     /// Audio files the disk side may hold open. The default leaves room under
     /// the macOS limit of 256.
@@ -98,24 +99,35 @@ pub struct Player {
     /// Every carve of a part in the latest plan, and what it listens to. One
     /// that the song no longer asks for stays, at amount 0, so that it can let
     /// go without a click; it then costs a copy.
-    carves: BTreeMap<CarveKey, (Tap, Arc<SharedCarve>)>,
+    carves: BTreeMap<CarveKey, PlayerCarve>,
+    /// The effects of each part and lane in the latest plan.
+    chains: HashMap<Id, Vec<Stage>>,
+    /// The tempo that the latest plan's effects follow, if any does.
+    tempo: Option<Arc<TempoMap>>,
+    /// Whether the audio half may be sounding.
+    sounding: Arc<AtomicBool>,
     room: Arc<SharedRoom>,
     moving: MovingParts,
     /// The last number given to something that moves.
     revision: u64,
     start: i64,
     end: i64,
-    /// When the room has died away after the last part in it.
-    room_end: i64,
+    /// When the effects, and the room, have died away after the last clip.
+    ring_end: i64,
     problems: BTreeSet<Problem>,
     notes: Vec<String>,
 }
+
+/// What a carve listens to, how late if at all, and the carve.
+type PlayerCarve = (Tap, Option<Arc<Late>>, Arc<SharedCarve>);
 
 /// The controls of a plan, which the next one takes over.
 struct Assembled {
     blends: HashMap<Id, Arc<Control>>,
     strips: HashMap<Id, Strip>,
-    carves: BTreeMap<CarveKey, (Tap, Arc<SharedCarve>)>,
+    carves: BTreeMap<CarveKey, PlayerCarve>,
+    chains: HashMap<Id, Vec<Stage>>,
+    tempo: Option<Arc<TempoMap>>,
     moving: MovingParts,
 }
 
@@ -171,7 +183,25 @@ struct Mix {
     room: StudioRoom,
     /// Parts that are ever heard in the room, muted or not.
     distant: BTreeSet<Id>,
+    /// The effects of each part and lane that has any this version knows.
+    effects: HashMap<Id, Vec<(Id, Setting)>>,
+    /// How many frames the effects of each part and lane go on sounding.
+    tails: HashMap<Id, i64>,
+    /// Set if an effect follows the tempo.
+    tempo: Option<TempoMap>,
     automation: Automation,
+}
+
+/// The slowest tempo of the active arrangement, in quarter notes per minute.
+fn slowest_bpm(song: &Song) -> f64 {
+    let order = song.arrangement(song.header.active_arrangement);
+    let sections = order.map_or(&[][..], |a| &a.order).iter();
+    let sections = sections.filter_map(|&id| song.section(id));
+    let of_song = song.header.tempo_milli_bpm;
+    let slowest = sections
+        .map(|s| s.tempo.iter().map(|p| p.milli_bpm).min().unwrap_or(of_song))
+        .min();
+    f64::from(slowest.unwrap_or(of_song)) / 1000.0
 }
 
 impl Mix {
@@ -223,7 +253,31 @@ impl Mix {
             Some(curves) => curves.is_ever_distant(),
             None => p.distance > 0,
         };
+        let effects: HashMap<Id, Vec<(Id, Setting)>> = song
+            .effect_chains()
+            .map(|(owner, chain)| {
+                let known = chain.iter().filter_map(|e| Some((e.id, Setting::of(e)?)));
+                (owner, known.collect::<Vec<_>>())
+            })
+            .filter(|(_, chain)| !chain.is_empty())
+            .collect();
+        let slowest = slowest_bpm(song);
+        let tails = effects.iter().map(|(&owner, chain)| {
+            let secs: f64 = chain.iter().map(|(_, s)| s.tail_secs(slowest)).sum();
+            (owner, (secs * rate.as_f64()).ceil() as i64)
+        });
+        let tails = tails.collect();
+        let mut all = effects.values().flatten();
+        let tempo = if all.any(|(_, s)| s.follows_tempo()) {
+            let timeline = Timeline::new(song, song.header.active_arrangement, rate);
+            Some(timeline.map_err(PlaybackError::Timeline)?.map().clone())
+        } else {
+            None
+        };
         Ok(Self {
+            effects,
+            tails,
+            tempo,
             blends: lanes.map(|l| (l.id, blend_gain(l.blend))).collect(),
             strips: strips.collect(),
             carves,
@@ -259,6 +313,7 @@ impl Player {
             .ring_frames
             .max(4 * max_frames)
             .max(4 * fade)
+            .max(2 * (MAX_AHEAD + 2 * fade))
             .next_power_of_two();
         let cursor = Arc::new(Cursor::new());
         let underruns = Arc::new(Underruns::default());
@@ -289,12 +344,15 @@ impl Player {
             blends: HashMap::new(),
             strips: HashMap::new(),
             carves: BTreeMap::new(),
+            chains: HashMap::new(),
+            tempo: None,
+            sounding: Arc::new(AtomicBool::new(false)),
             room: Arc::clone(&room),
             moving: MovingParts::default(),
             revision: 0,
             start: 0,
             end: 0,
-            room_end: 0,
+            ring_end: 0,
             problems: BTreeSet::new(),
             notes: Vec::new(),
         };
@@ -321,14 +379,15 @@ impl Player {
             level: 0,
             tail: None,
             moved: false,
+            sounding: Arc::clone(&player.sounding),
         };
         Ok((player, audio))
     }
 
-    /// Takes in level, pan, distance, blend, mute, solo, the studio room and
-    /// the amounts of room made, which the audio thread ramps to, and what
-    /// changes any of them over the song. Cheap enough to call while a control
-    /// is dragged. Other edits take [`Self::update`].
+    /// Takes in level, pan, distance, blend, mute, solo, the studio room, the
+    /// amounts of room made and the effects, which the audio thread ramps to,
+    /// and what changes any of the mix over the song. Cheap enough to call
+    /// while a control is dragged. Other edits take [`Self::update`].
     pub fn update_mix(&mut self, song: &Song) {
         // Neither fails for a valid song; if one did, playback goes on as is.
         let Ok(mut mix) = Mix::of(song, self.rate) else {
@@ -350,19 +409,29 @@ impl Player {
         self.blends = new.blends;
         self.strips = new.strips;
         self.carves = new.carves;
+        self.chains = new.chains;
+        self.tempo = new.tempo;
         self.moving = new.moving;
     }
 
     fn set_mix(&mut self, mix: &Mix) {
         self.room.select(mix.room);
-        let distant = self.sources.iter().filter_map(|(key, (schedule, _))| {
-            let heard = mix.distant.contains(&key.part);
-            heard.then(|| schedule.end()).flatten()
+        let room = mix.room.tail_frames(self.rate) as i64;
+        let ends = self.sources.iter().filter_map(|(key, (schedule, _))| {
+            let tail = |owner| mix.tails.get(&owner).copied().unwrap_or(0);
+            let effects = tail(key.part) + key.lane.map_or(0, tail);
+            let room = match mix.distant.contains(&key.part) {
+                true => room,
+                false => 0,
+            };
+            (effects + room > 0).then(|| schedule.end().map(|end| end + effects + room))?
         });
-        let tail = mix.room.tail_frames(self.rate) as i64;
-        self.room_end = distant.max().map_or(i64::MIN, |end| end + tail);
-        for (key, (_, carve)) in &self.carves {
+        self.ring_end = ends.max().unwrap_or(i64::MIN);
+        for (key, (_, _, carve)) in &self.carves {
             carve.set(mix.carves.get(key).copied().unwrap_or(0.0));
+        }
+        for stage in self.chains.values().flatten() {
+            stage.effect.set(&stage.setting);
         }
         for (id, control) in &self.blends {
             if let Some(&gain) = mix.blends.get(id) {
@@ -454,6 +523,27 @@ impl Player {
             blends: renew(&old.blends, automation.lanes, revision, &mut changed),
             fade,
         };
+        let tempo = match (&self.tempo, mix.tempo.take()) {
+            (Some(old), Some(new)) if **old == new => Some(Arc::clone(old)),
+            (old, new) => {
+                changed |= old.is_some() || new.is_some();
+                new.map(Arc::new)
+            }
+        };
+        let at_rest = !self.sounding.load(Ordering::Relaxed);
+        let mut chains: HashMap<Id, Vec<Stage>> = HashMap::new();
+        let mut chain = |owner: Id, sounding: bool, changed: &mut bool| {
+            let old = self.chains.get(&owner).map_or(&[][..], Vec::as_slice);
+            let wanted = mix.effects.get(&owner).map_or(&[][..], Vec::as_slice);
+            let (stages, new) = merge(old, wanted, sounding, at_rest, self.rate);
+            *changed |= new;
+            if stages.is_empty() {
+                return None;
+            }
+            let effects = stages.iter().map(|s| Arc::clone(&s.effect)).collect();
+            chains.insert(owner, stages);
+            Some(Arc::new(Chain::new(effects, tempo.clone())))
+        };
         // Only what the plan uses has controls, so a source that appears
         // later starts at its settings instead of ramping to them.
         let mut blends = HashMap::new();
@@ -472,10 +562,13 @@ impl Player {
                     let new = |g| Arc::new(Control::new(g, revision, self.rate));
                     mix.strips[&key.part].map(new)
                 });
+                let sounding = self.strips.contains_key(&key.part);
+                let chain = chain(key.part, sounding, &mut changed);
                 strips.insert(key.part, strip.clone());
                 parts.push(PlanStrip {
                     controls: strip,
                     curves,
+                    chain,
                 });
             }
             let blend_curve = key.lane.and_then(|l| moving.blends.get(&l).cloned());
@@ -487,7 +580,12 @@ impl Player {
                 blends.insert(lane, Arc::clone(&control));
                 control
             });
+            let chain = key.lane.and_then(|lane| {
+                let sounding = self.blends.contains_key(&lane);
+                chain(lane, sounding, &mut changed)
+            });
             planned.push(PlanSource {
+                chain,
                 ring: Arc::clone(&sources[key].1),
                 blend,
                 blend_curve,
@@ -506,8 +604,17 @@ impl Player {
                 (None, Some(&part)) => Tap::Part(part),
                 (None, None) => Tap::Silent,
             };
-            let carve = match self.carves.get(key) {
-                Some((old, carve)) => {
+            // A part is on time after its effects, but its lanes are early.
+            let early = source.map_or(0, |s| {
+                let chain = parts[planned[s].part].chain.as_ref();
+                chain.map_or(0, |c| c.latency)
+            });
+            let old = self.carves.get(key);
+            let late = old.and_then(|(_, late, _)| late.clone());
+            let late = late.filter(|late| late.frames == early);
+            let late = late.or_else(|| (early > 0).then(|| Arc::new(Late::new(early))));
+            let carve = match old {
+                Some((old, _, carve)) => {
                     changed |= *old != tap;
                     Arc::clone(carve)
                 }
@@ -519,13 +626,14 @@ impl Player {
                     Arc::new(SharedCarve::new(key.band, amount, self.rate))
                 }
             };
-            carves.insert(*key, (tap, carve));
+            carves.insert(*key, (tap, late, carve));
         }
-        for (key, (tap, carve)) in &carves {
+        for (key, (tap, late, carve)) in &carves {
             carved.push(PlanCarve {
                 carve: Arc::clone(carve),
                 part: part_index[&key.part],
                 tap: *tap,
+                late: late.clone(),
                 heard: mix
                     .at_times
                     .get(key)
@@ -545,6 +653,8 @@ impl Player {
             blends,
             strips,
             carves,
+            chains,
+            tempo,
             moving,
         };
         Ok((plan, assembled))
@@ -679,10 +789,11 @@ impl Player {
 
     /// The frames a render of the whole song covers: from the earlier of 0 and
     /// the first clip to the latest of the arrangement's end, the last clip's
-    /// end and, after the last clip of a part with any distance, the time the
-    /// studio room takes to die away, but no further than the song fade-out.
+    /// end and, after the last clip of a part or lane, the time its echoes and
+    /// reverbs take to die away, and then the studio room if the part has any
+    /// distance, but no further than the song fade-out.
     pub fn extent(&self) -> (i64, i64) {
-        let end = self.end.max(self.room_end);
+        let end = self.end.max(self.ring_end);
         let faded = self.song_fade().map_or(end, |fade| fade.end().min(end));
         (self.start, faded.max(self.start))
     }

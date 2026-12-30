@@ -16,6 +16,7 @@
 
 mod audio;
 mod disk;
+pub mod effects;
 mod error;
 mod history;
 mod lock;
@@ -29,6 +30,7 @@ pub mod timeline;
 mod validate;
 
 pub use disk::{Hook, Step};
+pub use effects::EffectKind;
 pub use error::ProjectError;
 pub use history::DEFAULT_HISTORY_LIMIT;
 pub use model::{Document, Id, Position, Song, Target, FORMAT_VERSION, PPQ};
