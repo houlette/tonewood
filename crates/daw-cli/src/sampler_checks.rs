@@ -1,4 +1,4 @@
-//! P3.4 headless checks of the streaming multi-sampler.
+//! P3.5 headless checks of the streaming multi-sampler.
 
 use std::f64::consts::TAU;
 use std::path::Path;
