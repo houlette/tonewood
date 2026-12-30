@@ -165,6 +165,8 @@ fn null_songs_and_arguments_are_refused() {
             answer(|r| tonewood_song_edit(null(), null(), null(), r)),
             answer(|r| tonewood_song_drag(null(), null(), null(), null(), r)),
             answer(|r| tonewood_song_undo(null(), 0, r)),
+            answer(|r| tonewood_song_add_take(null(), null(), 1, null(), null(), 0, r)),
+            answer(|r| assert!(tonewood_song_take_path(null(), null(), r).is_null())),
             answer(|r| tonewood_song_waveform(null(), 1, 0, 1, null_mut(), 1, r)),
         ] {
             assert_eq!(said.expect_err("no song").0, TONEWOOD_SONG_BAD_ARGUMENT);

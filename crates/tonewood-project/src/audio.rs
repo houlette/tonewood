@@ -48,7 +48,7 @@ pub(crate) fn survey(root: &Path, song: &Song) -> (Vec<String>, Vec<String>) {
 }
 
 /// A name in `Audio/` that neither a file nor a take uses.
-fn free_name(root: &Path, song: &Song, wanted: &str) -> Result<String, ProjectError> {
+pub(crate) fn free_name(root: &Path, song: &Song, wanted: &str) -> Result<String, ProjectError> {
     let (stem, extension) = wanted.rsplit_once('.').unwrap_or((wanted, "wav"));
     let mut stem: String = stem
         .chars()

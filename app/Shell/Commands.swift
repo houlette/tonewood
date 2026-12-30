@@ -2,7 +2,7 @@
 public struct Command: Equatable, Identifiable {
     public enum Action: Equatable {
         case newSong, openSong, songSettings, undo, redo
-        case go(Lens), playOrStop, toStart, reverb, setUp, foldTone, edit(BandPart.ID)
+        case go(Lens), playOrStop, record, toStart, reverb, setUp, foldTone, edit(BandPart.ID)
         case mute(BandPart.ID, Bool), solo(BandPart.ID, Bool), louder(BandPart.ID), quieter(BandPart.ID)
         case section(SongSection.ID), nextSection, previousSection, showPlayhead
     }
@@ -56,6 +56,7 @@ public struct Command: Equatable, Identifiable {
         Command(title: "Go to Sculpt", key: "⌘3", words: "edit timeline tone", action: .go(.sculpt)),
         Command(title: "Go to Stage & Master", key: "⌘4", words: "mix pan faders loudness", action: .go(.stage)),
         Command(title: "Play or stop", key: "Space", words: "start pause", action: .playOrStop),
+        Command(title: "Record a take", key: "R", words: "stop punch in mic", action: .record),
         Command(title: "Go to the start", words: "rewind beginning top back", action: .toStart),
         Command(title: "Go to the next section", key: "⌥⌘→", words: "jump forward", action: .nextSection),
         Command(title: "Go to the previous section", key: "⌥⌘←", words: "jump back", action: .previousSection),

@@ -243,6 +243,12 @@ impl Bridge {
     pub fn punch_in(&self) -> u64 {
         unsafe { tonewood_punch_in(self.ptr) }
     }
+    pub fn start_take(&self, count_in: u32) -> u64 {
+        unsafe { tonewood_start_take(self.ptr, count_in) }
+    }
+    pub fn give(&self, song: &Song) -> u64 {
+        unsafe { tonewood_set_song(self.ptr, song.0) }
+    }
     pub fn punch_out(&self) -> u64 {
         unsafe { tonewood_punch_out(self.ptr) }
     }
@@ -333,6 +339,35 @@ impl Song {
 
     pub fn undo(&self, redo: u32) -> Answer {
         answer(|r| unsafe { tonewood_song_undo(self.0, redo, r) })
+    }
+
+    /// A new file for a take.
+    pub fn take_path(&self, name: &str) -> PathBuf {
+        let name = cstr(name);
+        let mut file = null_mut();
+        answer(|r| unsafe { file = tonewood_song_take_path(self.0, name.as_ptr(), r) })
+            .expect("a free name");
+        // SAFETY: live until freed.
+        unsafe {
+            let path = CStr::from_ptr(file).to_str().expect("UTF-8").into();
+            tonewood_string_free(file);
+            path
+        }
+    }
+
+    pub fn add_take(&self, file: &Path, part: u64, latency: u32) -> Answer {
+        let (file, name, label) = (path(file), cstr("Take"), cstr("Recorded"));
+        answer(|r| unsafe {
+            tonewood_song_add_take(
+                self.0,
+                file.as_ptr(),
+                part,
+                name.as_ptr(),
+                label.as_ptr(),
+                latency,
+                r,
+            );
+        })
     }
 
     pub fn save(&self) -> Answer {

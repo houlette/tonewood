@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use tonewood_dsp::{Beat, SampleRate, TempoMap, MAX_MAP_TICK};
-use tonewood_project::{Applied, Op, Project, ProjectError, SaveStatus, Song, Timeline};
+use tonewood_project::{Op, Project, ProjectError, SaveStatus, Song, Timeline};
 
 use crate::bridge::{Command, TonewoodBridge};
 use crate::player::SongRef;
@@ -109,17 +109,20 @@ impl TonewoodSong {
         &self.bundle
     }
 
-    fn change(
+    /// Shows the app what `f` made of the song; `None` if there was nothing to
+    /// do.
+    fn change<T>(
         &self,
-        f: impl FnOnce(&mut Project) -> Result<Option<Applied>, ProjectError>,
+        f: impl FnOnce(&mut Project) -> Result<Option<T>, ProjectError>,
     ) -> Result<(), Failure> {
         let mut project = lock(&self.project);
-        let changed = f(&mut project).map_err(|e| failure(&e))?;
+        // An edit can stand although saving it failed.
+        let changed = f(&mut project);
         *lock(&self.shown) = Shown {
             song: Arc::new(project.song().clone()),
             timeline: None,
         };
-        match changed {
+        match changed.map_err(|e| failure(&e))? {
             Some(_) => Ok(()),
             None => Err((TONEWOOD_SONG_NOTHING, String::new())),
         }
@@ -351,8 +354,11 @@ pub unsafe extern "C" fn tonewood_song_json(song: *const TonewoodSong) -> *mut c
     })
 }
 
+/// Frees a string returned by `tonewood_song_json` or
+/// `tonewood_song_take_path`.
+///
 /// # Safety
-/// `text` must be null or from `tonewood_song_json`, not freed before.
+/// `text` must be null or such a string, not freed before.
 #[no_mangle]
 pub unsafe extern "C" fn tonewood_string_free(text: *mut c_char) {
     if !text.is_null() {
@@ -455,6 +461,74 @@ pub unsafe extern "C" fn tonewood_song_undo(
             song.change(|project| match redo {
                 0 => project.undo(),
                 _ => project.redo(),
+            })
+        });
+    }
+}
+
+/// A new file in the song's folder to record a take called `name` into, to be
+/// freed with `tonewood_string_free`. Recording there means that nothing has to
+/// be moved afterwards, and that a crash leaves the take with its song. Null if
+/// there is no room for one; `result` says why.
+///
+/// # Safety
+/// `song` must be null or an open song, `name` null or a C string, `result`
+/// null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_song_take_path(
+    song: *const TonewoodSong,
+    name: *const c_char,
+    result: *mut TonewoodSongResult,
+) -> *mut c_char {
+    // SAFETY: per the caller.
+    unsafe {
+        report(result, || {
+            let song = song.as_ref().ok_or_else(|| bad("no song"))?;
+            let name = input(name, TONEWOOD_NAME_MAX).ok_or_else(|| bad("bad name"))?;
+            let path = lock(&song.project)
+                .take_path(&name)
+                .map_err(|e| failure(&e))?;
+            path.into_os_string()
+                .into_string()
+                .ok()
+                .and_then(|p| CString::new(p).ok())
+                .ok_or_else(|| bad("the song's folder has a name that is not text"))
+        })
+        .map_or(std::ptr::null_mut(), CString::into_raw)
+    }
+}
+
+/// Puts the finished take at `path` into the song as `name`, on part `part`,
+/// where it was played, as one undo step called `label`. `latency_frames` is
+/// `TonewoodStatus.latency_frames` of the device it was recorded on: the take
+/// is moved earlier by that much, so that it lies with what was heard. Undo
+/// takes it out of the song and leaves the file. Waits for the disk.
+///
+/// # Safety
+/// `song` must be null or an open song, `path`, `name` and `label` null or C
+/// strings, and `result` null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_song_add_take(
+    song: *const TonewoodSong,
+    path: *const c_char,
+    part: u64,
+    name: *const c_char,
+    label: *const c_char,
+    latency_frames: u32,
+    result: *mut TonewoodSongResult,
+) {
+    // SAFETY: per the caller.
+    unsafe {
+        report(result, || {
+            let song = song.as_ref().ok_or_else(|| bad("no song"))?;
+            let path = input(path, TONEWOOD_PATH_MAX).ok_or_else(|| bad("the path is too long"))?;
+            let name = input(name, TONEWOOD_NAME_MAX).ok_or_else(|| bad("bad name"))?;
+            let label = input(label, TONEWOOD_NAME_MAX).ok_or_else(|| bad("bad label"))?;
+            song.change(|project| {
+                let latency = u64::from(latency_frames);
+                project
+                    .place_take(path, part, &name, &label, latency, DISK_WAIT)
+                    .map(|_| Some(()))
             })
         });
     }

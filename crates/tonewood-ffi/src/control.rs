@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
-use tonewood_dsp::{ClickRouting, SampleRate, WavBitDepth, WavError, WavSpec};
+use tonewood_dsp::{ClickRouting, SampleRate, TempoMap, WavBitDepth, WavError, WavSpec};
 use tonewood_kernel::session::{
     Fault, RecordError, SessionController, SessionError, SessionSong, TransportClock,
 };
@@ -70,6 +70,16 @@ fn labels_differ(aliases: &IoAliases, uid: &str, in_force: &MonitorSettings) -> 
     let mut outputs = (0..).zip(&in_force.outputs);
     inputs.any(|(ch, input)| aliases.input_kind(uid, ch) != input.kind)
         || outputs.any(|(ch, &role)| aliases.output_role(uid, ch) != role)
+}
+
+/// The tempo of `song`'s active arrangement.
+fn map_of(song: Option<&SongRef>, rate_hz: u32) -> Result<Option<TempoMap>, String> {
+    let Some(SongRef { song, .. }) = song else {
+        return Ok(None);
+    };
+    let rate = SampleRate::try_from_hz(rate_hz).map_err(|e| e.to_string())?;
+    let timeline = Timeline::new(song, song.header.active_arrangement, rate)?;
+    Ok(Some(timeline.map().clone()))
 }
 
 fn monitor_code(error: MonitorError) -> i32 {
@@ -192,6 +202,42 @@ struct Punch {
     deadline: Instant,
     /// The session accepted it; the audio thread has not confirmed it.
     sent: bool,
+    /// Beats to count before starting the transport with the take; `None`
+    /// leaves the transport alone.
+    count_in: Option<u32>,
+}
+
+/// Where a take starts, and the beats counted before it.
+struct CountIn {
+    from: u64,
+    frames: u64,
+    /// Frames left when each beat is over.
+    ends: Vec<u64>,
+}
+
+/// `beats` before the bar line at or before `position`; without any, there.
+fn count_in(map: &TempoMap, position: u64, beats: u32) -> CountIn {
+    if beats == 0 {
+        return CountIn {
+            from: position,
+            frames: 0,
+            ends: Vec::new(),
+        };
+    }
+    let position = i64::try_from(position).unwrap_or(i64::MAX);
+    let mut tick = map.beat_at(map.tick_at(position)).bar_tick;
+    let from = map.sample_of(tick).max(0);
+    let left = |tick| u64::try_from(from - map.sample_of(tick)).unwrap_or(0);
+    let mut ends = Vec::with_capacity(beats as usize);
+    for _ in 0..beats {
+        ends.push(left(tick));
+        tick = map.beat_at(tick - 1).tick;
+    }
+    CountIn {
+        from: from as u64,
+        frames: left(tick),
+        ends,
+    }
 }
 
 struct Open {
@@ -209,6 +255,10 @@ struct Open {
     /// The audio thread was seen recording this take.
     recording_seen: bool,
     punch: Option<Punch>,
+    /// Of the take that starts with the transport: see [`CountIn::ends`].
+    count_in_ends: Vec<u64>,
+    /// Round trip of the device, in frames.
+    latency_frames: u32,
     /// Frames and start of the last finished take; `None` if writing it
     /// failed.
     finished: Option<[u64; 2]>,
@@ -233,6 +283,8 @@ pub(crate) struct Control {
     playing: Option<Key>,
     /// What the session has not had room for yet.
     song_due: Option<SessionSong>,
+    /// The song is being read for the first time.
+    loading: bool,
     /// Counts the devices opened.
     sessions: u64,
     /// The open session has not been given the song's tempo yet.
@@ -256,6 +308,7 @@ impl Control {
             loader: Loader::new(),
             playing: None,
             song_due: None,
+            loading: false,
             sessions: 0,
             tempo_due: false,
             aliases: IoAliases::new(),
@@ -349,7 +402,11 @@ impl Control {
                 outcome
             }
             Command::Arm(path) => self.arm(path),
-            Command::PunchIn => match self.punch_in(id) {
+            Command::PunchIn => match self.punch_in(id, None) {
+                Some(outcome) => outcome,
+                None => return,
+            },
+            Command::StartTake(beats) => match self.punch_in(id, Some(beats)) {
                 Some(outcome) => outcome,
                 None => return,
             },
@@ -449,17 +506,9 @@ impl Control {
         if !std::mem::take(&mut self.tempo_due) {
             return ok();
         }
-        let map = match &self.song {
-            None => None,
-            Some(SongRef { song, .. }) => {
-                let timeline = SampleRate::try_from_hz(open.rate_hz)
-                    .map_err(|e| e.to_string())
-                    .and_then(|rate| Timeline::new(song, song.header.active_arrangement, rate));
-                match timeline {
-                    Ok(timeline) => Some(timeline.map().clone()),
-                    Err(e) => return refused(TONEWOOD_CODE_SESSION_ERROR, e),
-                }
-            }
+        let map = match map_of(self.song.as_ref(), open.rate_hz) {
+            Ok(map) => map,
+            Err(e) => return refused(TONEWOOD_CODE_SESSION_ERROR, e),
         };
         match open.device.controller().set_tempo_map(map) {
             Ok(()) => ok(),
@@ -482,6 +531,7 @@ impl Control {
         let Some(song) = self.song.clone() else {
             if self.playing.take().is_some() {
                 self.loader.unload();
+                self.loading = false;
                 self.hand_over(None);
             }
             return;
@@ -492,6 +542,7 @@ impl Control {
         };
         if self.playing != Some(key) {
             self.playing = Some(key);
+            self.loading = true;
             self.hand_over(Some(Box::new(Opening(0))));
         }
         if !self.loader.load(key, song, rate) {
@@ -508,6 +559,7 @@ impl Control {
         if self.playing != Some(news.key) {
             return;
         }
+        self.loading = false;
         match news.audio {
             Audio::Same => {}
             Audio::New(audio) => self.hand_over(Some(audio)),
@@ -591,63 +643,68 @@ impl Control {
         let meters = Arc::clone(&self.shared.meters);
         let mut midi = None;
         let mut midi_note = String::new();
-        let (device, buffer_frames, inputs, outputs) = if uid == TONEWOOD_SIMULATED_UID {
-            let Some(options) = self.options.simulated else {
-                return Err(open_error(&Error::NoSuchDevice(uid)));
-            };
-            let config = SimConfig {
-                rate,
-                buffer_frames,
-                capture_inputs,
-                aliases: &self.aliases,
-                meters,
-            };
-            let (device, buffer) =
-                SimDevice::open(config, options).map_err(|e| session_error(&e))?;
-            *self
-                .shared
-                .sim
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&device.audio));
-            (
-                Device::Simulated(Box::new(device)),
-                buffer,
-                sim::INPUTS as u32,
-                sim::OUTPUTS as u32,
-            )
-        } else {
-            let (ports, merger) = midi_input(MAX_MIDI_PORTS, 1_024, 4_096, rate.as_hz());
-            let mut config = HardwareConfig {
-                sample_rate: rate,
-                buffer_frames,
-                capture_inputs,
-                aliases: self.aliases.clone(),
-                meters,
-                ..HardwareConfig::new(uid.clone())
-            };
-            // Audio is still worth having if MIDI cannot start.
-            match MidiHub::start(ports) {
-                Ok(hub) => {
-                    midi = Some(hub);
-                    config.midi = Some(merger);
+        let (device, buffer_frames, inputs, outputs, latency_frames) =
+            if uid == TONEWOOD_SIMULATED_UID {
+                let Some(options) = self.options.simulated else {
+                    return Err(open_error(&Error::NoSuchDevice(uid)));
+                };
+                let config = SimConfig {
+                    rate,
+                    buffer_frames,
+                    capture_inputs,
+                    aliases: &self.aliases,
+                    meters,
+                };
+                let (device, buffer) =
+                    SimDevice::open(config, options).map_err(|e| session_error(&e))?;
+                *self
+                    .shared
+                    .sim
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&device.audio));
+                (
+                    Device::Simulated(Box::new(device)),
+                    buffer,
+                    sim::INPUTS as u32,
+                    sim::OUTPUTS as u32,
+                    // The inputs carry the outputs of the block before.
+                    buffer,
+                )
+            } else {
+                let (ports, merger) = midi_input(MAX_MIDI_PORTS, 1_024, 4_096, rate.as_hz());
+                let mut config = HardwareConfig {
+                    sample_rate: rate,
+                    buffer_frames,
+                    capture_inputs,
+                    aliases: self.aliases.clone(),
+                    meters,
+                    ..HardwareConfig::new(uid.clone())
+                };
+                // Audio is still worth having if MIDI cannot start.
+                match MidiHub::start(ports) {
+                    Ok(hub) => {
+                        midi = Some(hub);
+                        config.midi = Some(merger);
+                    }
+                    Err(Error::Unsupported) => {}
+                    Err(e) => midi_note = format!("opened without MIDI: {e}"),
                 }
-                Err(Error::Unsupported) => {}
-                Err(e) => midi_note = format!("opened without MIDI: {e}"),
-            }
-            let device = HardwareSession::open(config).map_err(|e| open_error(&e))?;
-            let info = device.info();
-            let shape = (
-                info.buffer_frames,
-                info.input_channels,
-                info.output_channels,
-            );
-            (
-                Device::Hardware(Box::new(device)),
-                shape.0,
-                shape.1,
-                shape.2,
-            )
-        };
+                let device = HardwareSession::open(config).map_err(|e| open_error(&e))?;
+                let info = device.info();
+                let shape = (
+                    info.buffer_frames,
+                    info.input_channels,
+                    info.output_channels,
+                    info.reported_round_trip(info.buffer_frames),
+                );
+                (
+                    Device::Hardware(Box::new(device)),
+                    shape.0,
+                    shape.1,
+                    shape.2,
+                    shape.3,
+                )
+            };
         let open = Open {
             device,
             midi,
@@ -661,6 +718,8 @@ impl Control {
             take_path: None,
             recording_seen: false,
             punch: None,
+            count_in_ends: Vec::new(),
+            latency_frames,
             finished: None,
             clock: TransportClock::default(),
             aliases_pending: false,
@@ -686,7 +745,7 @@ impl Control {
                 if controller.punched_in() {
                     let _ = controller.punch_out();
                 }
-                self.wait(CLOSE_WAIT, |c| c.take_path().is_none());
+                self.wait(CLOSE_WAIT, Self::take_settled);
             }
         }
         self.end_audio();
@@ -724,6 +783,7 @@ impl Control {
         }
         open.device.stop();
         self.playing = None;
+        self.loading = false;
         self.song_due = None;
         self.loader.unload();
         self.service();
@@ -733,8 +793,15 @@ impl Control {
         self.open.as_ref()?.take_path.as_deref()
     }
 
+    /// Whether a punch-out is over: the take is finished, or never began.
+    fn take_settled(&mut self) -> bool {
+        self.open.as_mut().map_or(true, |o| {
+            o.take_path.is_none() || o.device.controller().awaiting_punch_in()
+        })
+    }
+
     /// Keeps the take moving until `done` or the time is up.
-    fn wait(&mut self, limit: Duration, done: impl Fn(&Self) -> bool) -> bool {
+    fn wait(&mut self, limit: Duration, done: impl Fn(&mut Self) -> bool) -> bool {
         let start = Instant::now();
         loop {
             self.service();
@@ -807,6 +874,7 @@ impl Control {
             Ok(()) => {
                 open.take_path = Some(path);
                 open.recording_seen = false;
+                open.finished = None;
                 ok()
             }
             Err(e) => record_error(&e),
@@ -814,7 +882,7 @@ impl Control {
     }
 
     /// `None` when the answer will come later.
-    fn punch_in(&mut self, id: u64) -> Option<Outcome> {
+    fn punch_in(&mut self, id: u64, count_in: Option<u32>) -> Option<Outcome> {
         if self.aliases_pending() {
             return Some(reopen_first());
         }
@@ -828,6 +896,7 @@ impl Control {
             id,
             deadline: Instant::now() + PUNCH_WAIT,
             sent: false,
+            count_in,
         });
         self.progress_punch();
         None
@@ -836,16 +905,56 @@ impl Control {
     /// Retries a punch-in until the arm and the mute are in force, then waits
     /// for the audio thread to start the take.
     fn progress_punch(&mut self) {
+        let song_due = self.loading || self.song_due.is_some() || self.tempo_due;
         let Some(open) = self.open.as_mut() else {
             return;
         };
         let Some(punch) = open.punch.as_mut() else {
             return;
         };
+        if song_due && punch.count_in.is_some() && !punch.sent {
+            // However long the disk takes.
+            punch.deadline = Instant::now() + PUNCH_WAIT;
+            return;
+        }
         let late = Instant::now() > punch.deadline;
         let controller = open.device.controller();
         let outcome = if !punch.sent {
-            match controller.punch_in() {
+            let sent = match punch.count_in {
+                None => controller.punch_in(),
+                // The position is not known before that.
+                Some(_) if !controller.settled() => Err(RecordError::NotApplied),
+                Some(_) if controller.status().playing => {
+                    return self.answer_punch(refused(
+                        TONEWOOD_CODE_NOT_APPLIED,
+                        "stop the transport first",
+                    ));
+                }
+                Some(beats) => {
+                    let position = controller.status().position;
+                    let start = match map_of(self.song.as_ref(), open.rate_hz) {
+                        Ok(Some(map)) => count_in(&map, position, beats),
+                        Ok(None) if beats == 0 => CountIn {
+                            from: position,
+                            frames: 0,
+                            ends: Vec::new(),
+                        },
+                        Ok(None) => {
+                            return self.answer_punch(refused(
+                                TONEWOOD_CODE_SONG_ERROR,
+                                "there is no song to count in by",
+                            ))
+                        }
+                        Err(e) => return self.answer_punch(refused(TONEWOOD_CODE_SONG_ERROR, e)),
+                    };
+                    controller.start_take(start.from, start.frames).map(|()| {
+                        let seconds = start.frames as f64 / f64::from(open.rate_hz);
+                        punch.deadline += Duration::from_secs_f64(seconds);
+                        open.count_in_ends = start.ends;
+                    })
+                }
+            };
+            match sent {
                 Ok(()) => {
                     punch.sent = true;
                     None
@@ -867,10 +976,15 @@ impl Control {
             None
         };
         if let Some(outcome) = outcome {
-            let id = punch.id;
-            open.punch = None;
+            self.answer_punch(outcome);
+        }
+    }
+
+    fn answer_punch(&mut self, outcome: Outcome) {
+        let punch = self.open.as_mut().and_then(|o| o.punch.take());
+        if let Some(punch) = punch {
             self.publish();
-            self.reply(id, outcome);
+            self.reply(punch.id, outcome);
         }
     }
 
@@ -904,8 +1018,12 @@ impl Control {
         if !sent {
             return ok();
         }
-        if !self.wait(PUNCH_WAIT, |c| c.take_path().is_none()) {
+        if !self.wait(PUNCH_WAIT, Self::take_settled) {
             return refused(TONEWOOD_CODE_TIMEOUT, "the take is not finalized yet");
+        }
+        if self.take_path().is_some() {
+            // It was called off before it began.
+            return ok();
         }
         match self.open.as_ref().and_then(|o| o.finished) {
             Some(values) => Outcome { values, ..ok() },
@@ -916,7 +1034,7 @@ impl Control {
     fn disarm(&mut self) -> Outcome {
         let cancelled = self.cancel_punch_in(TONEWOOD_CODE_CANCELLED, "disarmed");
         if cancelled == Some(true) {
-            self.wait(PUNCH_WAIT, |c| c.take_path().is_none());
+            self.wait(PUNCH_WAIT, Self::take_settled);
         }
         let Some(open) = self.open.as_mut() else {
             return not_open();
@@ -1095,6 +1213,11 @@ impl Control {
                 open.clock = clock;
             }
             let faulted = open.fault.is_some();
+            let left = if faulted {
+                0
+            } else {
+                controller.count_in_frames()
+            };
             status.state = if faulted {
                 TONEWOOD_STATE_FAULTED
             } else {
@@ -1126,6 +1249,8 @@ impl Control {
             status.simulated = u8::from(matches!(open.device, Device::Simulated(_)));
             status.punch_in_pending = u8::from(punch_pending);
             status.aliases_pending = u8::from(open.aliases_pending);
+            status.latency_frames = open.latency_frames;
+            status.count_in = open.count_in_ends.iter().filter(|&&e| e < left).count() as u32;
         }
         if let Some(state) = self.passing {
             status.state = state;

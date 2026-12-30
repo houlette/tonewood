@@ -237,6 +237,26 @@ public final class SongFile: @unchecked Sendable {
     func undo() -> Problem? { Self.problem { tonewood_song_undo(handle, 0, $0) } }
     func redo() -> Problem? { Self.problem { tonewood_song_undo(handle, 1, $0) } }
 
+    /// A new file in the song's folder to record a take called `name` into.
+    func takePath(named name: String) -> Result<String, Problem> {
+        var path: String?
+        let problem = Self.problem { result in
+            guard let text = tonewood_song_take_path(handle, name, result) else { return }
+            path = String(cString: text)
+            tonewood_string_free(text)
+        }
+        guard let path else { return .failure(problem ?? Problem(code: TONEWOOD_SONG_INTERNAL, text: "")) }
+        return .success(path)
+    }
+
+    /// Puts a finished take on `part`, where it was played, `latency` frames
+    /// earlier than it was recorded. Waits for the disk.
+    func addTake(at path: String, to part: BandPart.ID, name: String, latency: UInt32) -> Problem? {
+        Self.problem {
+            tonewood_song_add_take(handle, path, part, name, "Recorded \(name)", latency, $0)
+        }
+    }
+
     /// Writes the whole song and waits for the disk. A problem only if a change
     /// is not on disk in any form.
     func save() -> Problem? {

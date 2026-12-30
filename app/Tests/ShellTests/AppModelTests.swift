@@ -183,6 +183,13 @@ final class AppModelTests: XCTestCase {
                 XCTAssertEqual(model.selectedPart, part)
             case .playOrStop:
                 try await wait(model, "playing") { model.playing }
+            case .record:
+                try await wait(model, "recording") {
+                    model.recording == .on && model.position != SongPosition(bar: 1, beat: 1)
+                }
+                model.run(command)
+                try await wait(model, "recorded") { model.recording == .off }
+                XCTAssertEqual(model.song?.takes.count, 1)
             case .toStart:
                 try await wait(model, "bar 1") { model.position.bar == 1 }
             case .nextSection, .previousSection:
@@ -542,6 +549,223 @@ final class AppModelTests: XCTestCase {
         model.run(.louder(drums.id))
         XCTAssertEqual(drums.level, -24)
     }
+
+    // MARK: Recording
+
+    /// A new song at a quick tempo, with the first output, which the first input
+    /// hears, going to headphones so that the click is on it.
+    private func studio(_ name: String) async throws -> AppModel {
+        let model = try makeModel()
+        try await openSimulated(model)
+        model.setUse(.output(.headphones), channel: 0)
+        model.setUse(.input(.line), channel: 0)
+        try await wait(model, "labelled") { model.hasHeadphones && model.inputKind(0) == .line && model.isReady }
+        model.newSong(at: try songURL(name))
+        try await wait(model, "a song") { model.song != nil }
+        model.setTempo("240")
+        return model
+    }
+
+    private func files(of model: AppModel) throws -> [String] {
+        let pool = try XCTUnwrap(model.songURL).appendingPathComponent("Audio")
+        return try FileManager.default.contentsOfDirectory(atPath: pool.path).sorted()
+    }
+
+    func testATakeIsCountedInRecordedAndPlayedBack() async throws {
+        let model = try await studio("Take")
+        model.selectedPart = model.parts[4].id
+        XCTAssertEqual(model.takeName, "Bass 1")
+        XCTAssertTrue(model.press(.record, typing: false))
+        XCTAssertEqual(model.lens, .track)
+        var counted: [Int] = []
+        try await wait(model, "recording") {
+            if case .countIn(let left) = model.recording, left > 0, counted.last != left { counted.append(left) }
+            return model.recording == .on
+        }
+        XCTAssertEqual(counted, [4, 3, 2, 1])
+        XCTAssertNil(model.message)
+
+        // Nothing else may touch the song or the interface meanwhile.
+        model.setTempo("90")
+        XCTAssertEqual(model.message, "Stop recording first.")
+        XCTAssertEqual(model.song?.tempo, "240")
+        model.run(.mute(model.parts[0].id, true))
+        XCTAssertEqual(model.message, "Stop recording first.")
+        XCTAssertFalse(model.parts[0].muted)
+        model.undo()
+        model.setUp()
+        XCTAssertFalse(model.settingUp)
+        model.goToStart()
+        model.go(toBar: 20)
+        XCTAssertEqual(model.viewStart, 0)
+        model.openSong(at: try songURL("Other"))
+        model.setRecordInputs([1])
+        XCTAssertEqual(model.recordInputs, [0])
+        // Looking around is fine, and does not move the take.
+        model.selectedPart = model.parts[0].id
+        model.go(to: .write)
+        XCTAssertEqual(model.takeName, "Bass 1")
+        XCTAssertEqual(model.recordingPart.name, "Bass")
+
+        try await wait(model, "bar 2") { model.position.bar == 2 }
+        XCTAssertTrue(model.press(.space, typing: false))
+        try await wait(model, "in the song") { model.recording == .off }
+        XCTAssertEqual(model.song?.takes.map(\.name), ["Bass 1"])
+        XCTAssertTrue(model.hasRecordings(model.parts[4]))
+        XCTAssertEqual(try files(of: model), ["Bass 1.wav"])
+        XCTAssertEqual(model.undoLabel, "Recorded Bass 1")
+        XCTAssertEqual(model.recordings.map(\.title), ["Bass 1"])
+        XCTAssertEqual(model.recordings.first?.part, model.parts[4].id)
+        try await wait(model, "its outline") { model.outlinesRead == 1 }
+        XCTAssertNil(model.notice)
+        try await wait(model, "back at its start") {
+            !model.playing && model.position == SongPosition(bar: 1, beat: 1)
+        }
+
+        // It recorded the click, which now also comes from the other outputs.
+        model.setRecordInputs([1])
+        try await wait(model, "the other input") { model.isReady }
+        model.playOrStop()
+        try await wait(model, "played back") { model.position.bar == 1 && model.level.verdict == .good }
+        model.playOrStop()
+
+        model.undo()
+        XCTAssertFalse(model.hasRecordings(model.parts[4]))
+        XCTAssertEqual(try files(of: model), ["Bass 1.wav"], "undo deleted a recording")
+        model.redo()
+        XCTAssertTrue(model.hasRecordings(model.parts[4]))
+    }
+
+    func testACountInCanBeCancelled() async throws {
+        let model = try await studio("Cancel")
+        for early in [true, false] {
+            model.recordOrStop()
+            if !early { try await wait(model, "counting") { model.recording == .countIn(3) } }
+            model.recordOrStop()
+            try await wait(model, "cancelled") { model.recording == .off }
+            XCTAssertEqual(model.message, "Count-in cancelled. Nothing was recorded.")
+            XCTAssertEqual(try files(of: model), [])
+            XCTAssertEqual(model.song?.takes, [])
+            try await wait(model, "stopped") { !model.playing }
+        }
+    }
+
+    func testWhyATakeCannotStart() async throws {
+        let model = try makeModel()
+        model.recordOrStop()
+        XCTAssertEqual(model.message, "Open a song first, so that the take has somewhere to go.")
+        let url = try await recordedSong("Slow", rates: [44_100, 48_000])
+        model.openSong(at: url)
+        try await wait(model, "opened") { model.song != nil }
+        model.recordOrStop()
+        XCTAssertEqual(model.message, "Can't record: Tonewood isn't connected to your audio interface.")
+        try await openSimulated(model)
+        model.recordOrStop()
+        XCTAssertTrue(model.message?.contains("44.1 kHz") ?? false, model.message ?? "none")
+        model.newSong(at: try songURL("New"))
+        try await wait(model, "a new song") { model.song?.title == "New" }
+        model.mayRecord = { false }
+        model.recordOrStop()
+        XCTAssertTrue(model.message?.contains("System Settings") ?? false, model.message ?? "none")
+        model.mayRecord = { true }
+        XCTAssertEqual(model.recording, .off)
+        // Its folder is gone, as if the disk had been taken out.
+        let pool = try XCTUnwrap(model.songURL).appendingPathComponent("Audio")
+        try FileManager.default.removeItem(at: pool)
+        model.recordOrStop()
+        try await wait(model, "refused") { model.recording == .off }
+        XCTAssertTrue(model.message?.hasPrefix("Can't record") ?? false, model.message ?? "none")
+    }
+
+    /// As when the interface is unplugged: nobody asked the take to end.
+    func testATakeCutShortIsKept() async throws {
+        let engine = try XCTUnwrap(Engine(simulated: true, loopback: true))
+        let model = AppModel(
+            engine: engine, settings: try XCTUnwrap(UserDefaults(suiteName: suite)), labelFile: labelFile)
+        try await openSimulated(model)
+        model.newSong(at: try songURL("Cut"))
+        try await wait(model, "a song") { model.song != nil }
+        model.setTempo("240")
+        model.recordOrStop()
+        try await wait(model, "recording") { model.recording == .on && model.position.beat == 3 }
+        engine.close()
+        try await wait(model, "kept") { model.recording == .off }
+        XCTAssertEqual(model.song?.takes.map(\.name), ["Vocals 1"])
+        // First that nothing is connected, then what became of the take.
+        XCTAssertEqual(model.notice?.fix, .setUp)
+        model.use(try XCTUnwrap(model.device))
+        try await wait(model, "connected") { model.isReady }
+        XCTAssertEqual(model.notice?.title, "Vocals 1 ended early, because the interface stopped.")
+        model.fix(.dismiss)
+        XCTAssertNil(model.notice)
+    }
+
+    func testAFullDiskEndsTheTakeAndKeepsWhatFit() async throws {
+        let model = try await studio("Full")
+        // No file may grow past a third of a second of the take, which is told
+        // in place of a signal that would end the tests.
+        signal(SIGXFSZ, SIG_IGN)
+        var limit = rlimit()
+        XCTAssertEqual(getrlimit(fileSize, &limit), 0)
+        let usual = limit
+        defer {
+            var usual = usual
+            _ = setrlimit(fileSize, &usual)
+        }
+        limit.rlim_cur = 64 << 10
+        XCTAssertEqual(setrlimit(fileSize, &limit), 0)
+        model.recordOrStop()
+        try await wait(model, "recording") { model.recording == .on }
+        try await wait(model, "ended by itself") { model.recording == .off }
+        XCTAssertTrue(model.notice?.title.hasPrefix("Vocals 1 ended early: the disk") ?? false, "\(model.notice as Any)")
+        XCTAssertEqual(model.song?.takes.map(\.name), ["Vocals 1"])
+        try await wait(model, "stopped") { !model.playing }
+    }
+
+    #if os(Linux)
+        private let fileSize = __rlimit_resource_t(RLIMIT_FSIZE.rawValue)
+    #else
+        private let fileSize = RLIMIT_FSIZE
+    #endif
+
+    func testRecordInputsAreRememberedAndChangingThemKeepsTheRest() async throws {
+        do {
+            let model = try await studio("Stereo")
+            XCTAssertEqual(model.recordChoices.count, 15)
+            XCTAssertEqual(model.describe(inputs: [0]), "Input 1 (Keyboard or other line)")
+            XCTAssertEqual(model.describe(inputs: [2, 3]), "Inputs 3 + 4, stereo")
+            model.setHeard(true, input: 5)
+            try await wait(model, "heard") { model.heard == [5] }
+            model.playOrStop()
+            try await wait(model, "bar 2") { model.position.bar == 2 }
+            model.playOrStop()
+            try await wait(model, "stopped") { !model.playing }
+            model.setRecordInputs([2, 3])
+            try await wait(model, "opened again") {
+                model.isReady && model.heard == [5] && model.position.bar == 2
+            }
+            model.setRecordInputs([99])
+            XCTAssertEqual(model.recordInputs, [2, 3])
+            model.recordOrStop()
+            try await wait(model, "recording") { model.recording == .on }
+            XCTAssertEqual(model.position.bar, 2)
+            try await wait(model, "a beat on") { model.position.beat == 3 }
+            // Quitting ends the take and saves it.
+            var quit: String?? = nil
+            model.finish { quit = $0 }
+            try await wait(model, "saved") { quit != nil }
+            XCTAssertEqual(quit, .some(nil))
+            XCTAssertEqual(model.song?.takes.count, 1)
+        }
+        let model = try makeModel()
+        XCTAssertEqual(model.recordInputs, [2, 3])
+        model.openLastSong()
+        try await wait(model, "opened") { model.song != nil }
+        XCTAssertEqual(model.song?.takes.map(\.name), ["Vocals 1"])
+        XCTAssertEqual(model.takeName, "Vocals 2")
+    }
+
+    // MARK: The timeline
 
     func testRecordingsAreOnTheTimeline() async throws {
         let url = try await recordedSong("Seen", rates: [48_000])

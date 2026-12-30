@@ -4,16 +4,19 @@ use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use tonewood_dsp::WavLayout;
+
 use crate::audio;
 use crate::disk::{is_dir, sync_dir, Disk, Hook, Step};
 use crate::error::{Context, ProjectError};
 use crate::history::{History, DEFAULT_HISTORY_LIMIT};
 use crate::lock::Lock;
-use crate::model::{Document, Id, Song};
+use crate::model::{Document, Id, Position, Song};
 use crate::ops::{self, Op};
 use crate::patch::{self, Change};
 use crate::saver::{Message, SaveStatus, Saver};
 use crate::store::{self, Kind, OpenReport, Record};
+use crate::timeline::Timeline;
 use crate::validate::validate;
 
 /// Settings for an open song.
@@ -430,6 +433,15 @@ impl Project {
         }))
     }
 
+    /// A path in `Audio/` that neither a file nor a take uses, for recording
+    /// straight into the song: `name` with ".wav", and a number if need be. A
+    /// crash then leaves what was recorded where the report lists it.
+    pub fn take_path(&self, name: &str) -> Result<PathBuf, ProjectError> {
+        // Added first: a dot in a part's name starts no extension.
+        let file = audio::free_name(&self.root, &self.doc.song, &format!("{name}.wav"))?;
+        Ok(self.root.join(store::AUDIO_DIR).join(file))
+    }
+
     /// Moves a finished take into `Audio/` and lists it, returning its id once
     /// that is saved. A source on another volume is copied and left in place.
     /// A file already in `Audio/`, such as one the report lists as
@@ -441,19 +453,87 @@ impl Project {
         timeout: Duration,
     ) -> Result<Id, ProjectError> {
         self.writable()?;
-        let source = source.as_ref();
-        let layout = audio::layout(source)?;
+        let layout = audio::layout(source.as_ref())?;
+        self.adopt(source.as_ref(), &layout, "Take added", name, None, timeout)
+    }
+
+    /// As [`Self::adopt_take`], and places the take on `part` where it was
+    /// played, in the active arrangement, as one undo step named `label`. The
+    /// file says at which frame that was; `latency_frames` is how much later
+    /// than that its sound comes.
+    pub fn place_take(
+        &mut self,
+        source: impl AsRef<Path>,
+        part: Id,
+        name: &str,
+        label: &str,
+        latency_frames: u64,
+        timeout: Duration,
+    ) -> Result<Id, ProjectError> {
+        self.writable()?;
+        let song = &self.doc.song;
+        if song.part(part).is_none() {
+            return Err(ProjectError::Invalid(format!("no part {part}")));
+        }
+        let layout = audio::layout(source.as_ref())?;
+        let timeline = Timeline::new(
+            song,
+            song.header.active_arrangement,
+            layout.spec.sample_rate,
+        )
+        .map_err(ProjectError::Invalid)?;
+        let start = i64::try_from(layout.spec.time_reference)
+            .map_err(|_| ProjectError::Invalid("the take starts too late".into()))?;
+        // Ticks and frames do not line up: the clip starts on the first tick
+        // that the take covers, and the rest waits before it.
+        let map = timeline.map();
+        let mut tick = map.tick_at(start);
+        if map.sample_of(tick) < start {
+            tick += 1;
+        }
+        let skipped = u64::try_from(map.sample_of(tick) - start).unwrap_or(0);
+        let offset = latency_frames.saturating_add(skipped);
+        if layout.frames <= offset {
+            return Err(ProjectError::Invalid(
+                "the take is too short to hear anything of it".into(),
+            ));
+        }
+        let clip = Placing {
+            part,
+            at: timeline.position_of(tick),
+            offset,
+        };
+        self.adopt(source.as_ref(), &layout, label, name, Some(&clip), timeout)
+    }
+
+    fn adopt(
+        &mut self,
+        source: &Path,
+        layout: &WavLayout,
+        label: &str,
+        name: &str,
+        clip: Option<&Placing>,
+        timeout: Duration,
+    ) -> Result<Id, ProjectError> {
         let imported = audio::import(&self.disk, &self.root, &self.doc.song, source)?;
-        let applied = self.apply(
-            "Take added",
-            &[Op::AddTake {
-                file: imported.file.clone(),
-                name: name.to_string(),
-                frames: layout.frames,
-                sample_rate: layout.spec.sample_rate.as_hz(),
-                channels: layout.spec.channels,
-            }],
-        )?;
+        // The id the first operation gives out.
+        let take = self.doc.next_id;
+        let mut ops = vec![Op::AddTake {
+            file: imported.file.clone(),
+            name: name.to_string(),
+            frames: layout.frames,
+            sample_rate: layout.spec.sample_rate.as_hz(),
+            channels: layout.spec.channels,
+        }];
+        ops.extend(clip.map(|clip| Op::AddClip {
+            part: clip.part,
+            lane: None,
+            take,
+            at: clip.at.clone(),
+            source_offset_frames: clip.offset,
+            length_frames: layout.frames - clip.offset,
+        }));
+        let applied = self.apply(label, &ops)?;
         self.wait_saved(applied.seq, timeout)?;
         self.report
             .unreferenced_audio
@@ -471,6 +551,14 @@ impl Project {
             .copied()
             .ok_or_else(|| ProjectError::Invalid("no take was added".into()))
     }
+}
+
+/// Where a take goes.
+struct Placing {
+    part: Id,
+    at: Position,
+    /// Frames of the take before it.
+    offset: u64,
 }
 
 impl Drop for Project {

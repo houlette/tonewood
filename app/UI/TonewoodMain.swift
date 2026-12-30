@@ -1,3 +1,4 @@
+import AVFoundation
 import AppKit
 import SwiftUI
 import TonewoodShell
@@ -39,6 +40,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
         model.ask = { [model] in ask($0, model) }
+        // macOS asks by itself the first time; afterwards inputs are silent.
+        model.mayRecord = {
+            let answer = AVCaptureDevice.authorizationStatus(for: .audio)
+            return answer != .denied && answer != .restricted
+        }
         // Unless the app was started by opening another song.
         model.openLastSong()
         keys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [model] event in
@@ -98,7 +104,7 @@ private func ask(_ question: AppModel.FileQuestion, _ model: AppModel) {
     }
 }
 
-/// Space plays whatever has the focus, and the palette's keys never reach the
+/// Space plays and R records whatever has the focus, and the palette's keys never reach the
 /// text field.
 @MainActor
 private func handle(_ event: NSEvent, _ model: AppModel) -> Bool {
@@ -116,7 +122,10 @@ private func handle(_ event: NSEvent, _ model: AppModel) -> Bool {
     case 36, 76: key = .enter
     case 126: key = .up
     case 125: key = .down
-    default: return false
+    // By letter, which is not in the same place on every keyboard.
+    default:
+        guard event.charactersIgnoringModifiers?.lowercased() == "r" else { return false }
+        key = .record
     }
     return model.press(key, typing: typing, repeated: event.isARepeat)
 }
@@ -179,6 +188,7 @@ private struct ShellCommands: Commands {
         }
         CommandMenu("Transport") {
             Button(model.playing ? "Stop" : "Play") { model.playOrStop() }
+            Button(model.recording == .off ? "Record" : "Stop Recording") { model.recordOrStop() }
             Button("Go to the Start") { model.goToStart() }
             Button("Go to the Next Section") { model.goToNextSection() }
                 .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
