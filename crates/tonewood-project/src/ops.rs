@@ -4,6 +4,7 @@
 use serde::{de::Error, Deserialize, Deserializer};
 use tonewood_dsp::{ClearBand, StudioRoom};
 
+use crate::effects::{EffectKind, Settings};
 use crate::model::*;
 
 /// One edit. New objects receive ids from the song; see
@@ -164,6 +165,44 @@ pub enum Op {
         lane: Id,
     },
 
+    /// Puts a new effect on a part or lane, at `index` of its chain or last.
+    /// What `settings` does not name starts at the kind's own values; an EQ
+    /// starts without bands and takes none here.
+    AddEffect {
+        owner: Id,
+        #[serde(default)]
+        index: Option<usize>,
+        #[serde(deserialize_with = "effect_kind")]
+        kind: EffectKind,
+        #[serde(default)]
+        settings: Settings,
+    },
+    /// Changes the settings named, of an effect or of one of its bands. The
+    /// first band not there yet is made, switched on unless `settings` says
+    /// otherwise.
+    SetEffect {
+        effect: Id,
+        #[serde(default)]
+        band: Option<usize>,
+        settings: Settings,
+    },
+    SetEffectBypass {
+        effect: Id,
+        bypass: bool,
+    },
+    SetEffectBlend {
+        effect: Id,
+        blend: i32,
+    },
+    /// Moves an effect within its chain.
+    MoveEffect {
+        effect: Id,
+        to_index: usize,
+    },
+    RemoveEffect {
+        effect: Id,
+    },
+
     /// Lists a file already in `Audio/`. Use
     /// [`Project::adopt_take`](crate::Project::adopt_take) for a new one.
     AddTake {
@@ -308,6 +347,56 @@ fn lane(song: &mut Song, id: Id) -> Result<&mut Lane, String> {
         .ok_or_else(|| format!("no lane {id}"))
 }
 
+/// The effects of the part or lane `owner`.
+fn chain(song: &mut Song, owner: Id) -> Result<&mut Vec<Effect>, String> {
+    for p in &mut song.parts {
+        if p.id == owner {
+            return Ok(&mut p.effects);
+        }
+        if let Some(l) = p.lanes.iter_mut().find(|l| l.id == owner) {
+            return Ok(&mut l.effects);
+        }
+    }
+    Err(format!("no band part or lane {owner}"))
+}
+
+/// The chain that effect `id` is in, and its place there.
+fn chain_of(song: &mut Song, id: Id) -> Result<(&mut Vec<Effect>, usize), String> {
+    let place = song.effect_chains().find_map(|(owner, chain)| {
+        let at = chain.iter().position(|e| e.id == id)?;
+        Some((owner, at))
+    });
+    let (owner, at) = place.ok_or_else(|| format!("no effect {id}"))?;
+    Ok((chain(song, owner)?, at))
+}
+
+fn effect(song: &mut Song, id: Id) -> Result<&mut Effect, String> {
+    chain_of(song, id).map(|(chain, at)| &mut chain[at])
+}
+
+fn set_effect(e: &mut Effect, band: Option<usize>, new: Settings) -> Result<(), String> {
+    let kind = e
+        .known_kind()
+        .map_err(|name| format!("this version has no effect {name:?}"))?;
+    kind.check_new(&new)?;
+    let settings = match (band, kind.bands()) {
+        (None, 0) => &mut e.settings,
+        (Some(_), 0) => return Err(format!("{} has no bands", kind.name())),
+        (None, _) => return Err(format!("say which band of the {}", kind.name())),
+        (Some(at), most) if at < most => {
+            check_index(at, e.bands.len())?;
+            if at == e.bands.len() {
+                let on = Settings::from([("on".to_string(), true.into())]);
+                e.bands.push(kind.starting_settings(&on));
+            }
+            &mut e.bands[at]
+        }
+        (Some(_), most) => return Err(format!("{} has at most {most} bands", kind.name())),
+    };
+    settings.extend(new);
+    Ok(())
+}
+
 fn remove<T>(list: &mut Vec<T>, found: impl Fn(&T) -> bool, what: &str) -> Result<(), String> {
     let at = list
         .iter()
@@ -334,6 +423,12 @@ fn room<'de, D: Deserializer<'de>>(from: D) -> Result<StudioRoom, D::Error> {
 fn band<'de, D: Deserializer<'de>>(from: D) -> Result<ClearBand, D::Error> {
     let name = String::deserialize(from)?;
     ClearBand::from_name(&name).ok_or_else(|| D::Error::custom(format!("no band {name:?}")))
+}
+
+/// By [`EffectKind::name`], as in song files.
+fn effect_kind<'de, D: Deserializer<'de>>(from: D) -> Result<EffectKind, D::Error> {
+    let name = String::deserialize(from)?;
+    EffectKind::from_name(&name).ok_or_else(|| D::Error::custom(format!("no effect {name:?}")))
 }
 
 fn check_index(index: usize, len: usize) -> Result<(), String> {
@@ -672,6 +767,7 @@ pub(crate) fn perform(
                 id,
                 name,
                 blend: 500,
+                effects: Vec::new(),
                 extra: Extra::new(),
             });
         }
@@ -686,6 +782,53 @@ pub(crate) fn perform(
                 p.lanes.retain(|x| x.id != l);
             }
             drop_targets(song, &[l]);
+        }
+
+        Op::AddEffect {
+            owner,
+            index,
+            kind,
+            settings,
+        } => {
+            let list = chain(song, owner)?;
+            let index = index.unwrap_or(list.len());
+            check_index(index, list.len())?;
+            let mut new = Effect {
+                id: ids.mint(),
+                kind: kind.name().to_string(),
+                bypass: false,
+                blend: kind.starting_blend(),
+                settings: Settings::new(),
+                bands: Vec::new(),
+                extra: Extra::new(),
+            };
+            if kind.bands() == 0 {
+                kind.check_new(&settings)?;
+                new.settings = kind.starting_settings(&settings);
+            } else if !settings.is_empty() {
+                return Err(format!("{} is set band by band", kind.name()));
+            }
+            list.insert(index, new);
+        }
+        Op::SetEffect {
+            effect: e,
+            band,
+            settings,
+        } => set_effect(effect(song, e)?, band, settings)?,
+        Op::SetEffectBypass { effect: e, bypass } => effect(song, e)?.bypass = bypass,
+        Op::SetEffectBlend { effect: e, blend } => effect(song, e)?.blend = blend,
+        Op::MoveEffect {
+            effect: e,
+            to_index,
+        } => {
+            let (list, at) = chain_of(song, e)?;
+            let moved = list.remove(at);
+            check_index(to_index, list.len())?;
+            list.insert(to_index, moved);
+        }
+        Op::RemoveEffect { effect: e } => {
+            let (list, at) = chain_of(song, e)?;
+            list.remove(at);
         }
 
         Op::AddTake {
