@@ -266,3 +266,173 @@ fn a_take_starts_only_once_the_song_moves() {
     assert_eq!(take.spec.time_reference, 5_064);
     assert_eq!(take.channels[0].len(), 640);
 }
+
+/// 240 quarter notes a minute in 3/4: a beat is 12000 frames.
+fn waltz() -> TempoMap {
+    let tempo = TempoChange {
+        tick: 0,
+        milli_bpm: 240_000,
+        bend: None,
+    };
+    let meter = MeterChange {
+        tick: 0,
+        beats: 3,
+        unit: 4,
+    };
+    TempoMap::new(SampleRate::Hz48000, &[tempo], &[meter]).expect("map")
+}
+
+/// Blocks of 64 with the frame count on the inputs, so that a take tells when
+/// it was captured.
+fn counted(rig: &mut Rig, frames: usize) -> Vec<Vec<f32>> {
+    let first = rig.frames;
+    let input: Vec<f32> = (0..frames as u64).map(|i| (first + i) as f32).collect();
+    rig.run(&[input.clone(), input], frames)
+}
+
+fn arm(rig: &mut Rig, name: &str) -> std::path::PathBuf {
+    let path = temp_path(name);
+    let spec = WavSpec::new(SampleRate::Hz48000, 1, WavBitDepth::Float32);
+    rig.ctl.arm(&path, &spec).expect("arm");
+    rig.silence(64);
+    path
+}
+
+#[test]
+fn a_take_and_the_transport_start_together_after_the_count_in() {
+    // Not whole blocks, and also before the song starts.
+    for (from, count_in) in [(0, 36_000), (36_000, 12_345), (7, 1), (5_000, 0)] {
+        let mut rig = rig(true);
+        let map = waltz();
+        rig.ctl.set_tempo_map(Some(map.clone())).expect("map");
+        let (song, _, _) = Script::new(true);
+        give(&mut rig, song);
+        let path = arm(&mut rig, "count_in");
+        rig.ctl.start_take(from, count_in).expect("start");
+        let began = rig.frames;
+        let frames = (count_in as usize + 6_400).next_multiple_of(64);
+        let half = (count_in as usize / 128) * 64;
+        let mut heard = counted(&mut rig, half);
+        if half > 0 {
+            let status = rig.ctl.status();
+            assert!(status.playing && !status.recording);
+            assert_eq!(status.position, from);
+            assert_eq!(rig.ctl.count_in_frames(), count_in - half as u64);
+            assert!(rig.ctl.transport_clock().expect("clock").waiting);
+            assert!(rig.ctl.service_capture().expect("not refused").is_none());
+        }
+        for (all, more) in heard.iter_mut().zip(counted(&mut rig, frames - half)) {
+            all.extend(more);
+        }
+        assert!(rig.ctl.status().recording);
+        assert_eq!(rig.ctl.count_in_frames(), 0);
+
+        // The song from the frame the count-in ends, and one unbroken click.
+        let count = count_in as usize;
+        assert!(heard[0][..count].iter().all(|&s| s == 0.0));
+        for (i, &s) in heard[0][count..].iter().enumerate() {
+            assert_eq!(s, sound(from + i as u64), "speakers, frame {i}");
+        }
+        let mut click = vec![0.0; frames];
+        MapClick::new(ClickConfig::default()).render(
+            &map,
+            from as i64 - count_in as i64,
+            &mut click,
+        );
+        let loudest = (0..frames)
+            .max_by(|&a, &b| click[a].abs().total_cmp(&click[b].abs()))
+            .expect("frames");
+        if click[loudest] != 0.0 {
+            let gain = (heard[2][loudest] - heard[0][loudest]) / click[loudest];
+            assert!(gain > 0.1, "no click: {gain}");
+            for i in 0..frames {
+                let off = heard[2][i] - heard[0][i] - click[i] * gain;
+                assert!(off.abs() < 1e-5, "headphones, frame {i}: {off}");
+            }
+        }
+
+        rig.ctl.punch_out().expect("punch out");
+        rig.silence(64);
+        assert!(rig.ctl.service_capture().expect("finalize").is_some());
+        let take = read_bwf_wav(&path).expect("read");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(take.spec.time_reference, from);
+        assert_eq!(take.channels[0].len(), frames - count);
+        assert_eq!(take.channels[0][0], (began + count_in) as f32);
+    }
+}
+
+#[test]
+fn a_take_that_waits_for_the_song_starts_as_it_moves() {
+    let mut rig = rig(false);
+    let (song, ready, _) = Script::new(false);
+    give(&mut rig, song);
+    let path = arm(&mut rig, "count_in_late");
+    rig.ctl.start_take(9_000, 640).expect("start");
+    counted(&mut rig, 6_400);
+    let status = rig.ctl.status();
+    assert!(status.playing && !status.recording);
+    assert_eq!(status.position, 9_000);
+    assert!(rig.ctl.service_capture().expect("not refused").is_none());
+    ready.store(true, Ordering::Relaxed);
+    let moved = rig.frames;
+    counted(&mut rig, 640);
+    rig.ctl.punch_out().expect("punch out");
+    rig.silence(64);
+    assert!(rig.ctl.service_capture().expect("finalize").is_some());
+    let take = read_bwf_wav(&path).expect("read");
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(take.spec.time_reference, 9_000);
+    assert_eq!(take.channels[0][0], moved as f32);
+}
+
+#[test]
+fn a_count_in_can_be_called_off() {
+    type Call = fn(&mut Rig);
+    let ways: [(&str, Call); 3] = [
+        ("stop", |r| r.ctl.stop().expect("stop")),
+        ("locate", |r| r.ctl.locate(700).expect("locate")),
+        ("punch-out", |r| r.ctl.punch_out().expect("punch out")),
+    ];
+    for (name, call_off) in ways {
+        let mut rig = rig(false);
+        let (song, _, _) = Script::new(true);
+        give(&mut rig, song);
+        let path = arm(&mut rig, "called_off");
+        rig.ctl.start_take(4_000, 6_400).expect("start");
+        rig.silence(640);
+        call_off(&mut rig);
+        let heard = rig.silence(12_800);
+        assert!(heard.iter().flatten().all(|&s| s == 0.0), "{name}");
+        let status = rig.ctl.status();
+        assert!(!status.playing && !status.recording, "{name}");
+        assert_eq!(status.position, if name == "locate" { 700 } else { 4_000 });
+        let refused = rig.ctl.service_capture();
+        assert!(matches!(refused, Err(RecordError::Refused)), "{name}");
+        // Still armed, so it can start again, or go without leaving a file.
+        assert!(rig.ctl.awaiting_punch_in());
+        rig.ctl.start_take(0, 64).expect("start again");
+        rig.silence(192);
+        assert!(rig.ctl.status().recording, "{name}");
+        rig.ctl.punch_out().expect("punch out");
+        rig.silence(64);
+        assert!(rig.ctl.service_capture().expect("finalize").is_some());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    let mut rig = rig(false);
+    let path = arm(&mut rig, "called_off_file");
+    rig.ctl.play().expect("play");
+    rig.silence(64);
+    let refused = rig.ctl.start_take(0, 64);
+    assert!(matches!(refused, Err(RecordError::NotApplied)), "playing");
+    rig.ctl.stop().expect("stop");
+    rig.silence(64);
+    rig.ctl.start_take(0, 640).expect("start");
+    rig.silence(64);
+    rig.ctl.punch_out().expect("punch out");
+    rig.silence(64);
+    assert!(rig.ctl.service_capture().is_err());
+    rig.ctl.disarm().expect("disarm");
+    assert!(!path.exists());
+}

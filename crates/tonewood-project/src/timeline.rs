@@ -117,6 +117,17 @@ impl Timeline {
             .map_or(0, |s| s.start_tick.saturating_add(s.length_ticks))
     }
 
+    /// `tick` counted from the start of the section it is in, so that it moves
+    /// with it; from the song's start outside all sections.
+    pub fn position_of(&self, tick: i64) -> Position {
+        self.sections
+            .iter()
+            .find(|s| (s.start_tick..s.start_tick.saturating_add(s.length_ticks)).contains(&tick))
+            .map_or(Position::in_song(tick), |s| {
+                Position::in_section(s.section, tick - s.start_tick)
+            })
+    }
+
     /// Ticks from the song start to `at`; `None` if its section is not in this
     /// arrangement. Negative before the song starts.
     pub fn tick_of(&self, at: &Position) -> Option<i64> {

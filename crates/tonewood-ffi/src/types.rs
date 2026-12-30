@@ -4,7 +4,7 @@
 use std::ffi::c_char;
 
 /// Changes whenever a struct, constant or function here changes incompatibly.
-pub const TONEWOOD_ABI_VERSION: u32 = 2;
+pub const TONEWOOD_ABI_VERSION: u32 = 3;
 
 /// Channels a status reports meters for; also the most a device can use.
 pub const TONEWOOD_MAX_CHANNELS: usize = 64;
@@ -12,6 +12,8 @@ pub const TONEWOOD_MAX_CHANNELS: usize = 64;
 pub const TONEWOOD_UID_LEN: usize = 256;
 pub const TONEWOOD_NAME_LEN: usize = 128;
 pub const TONEWOOD_TEXT_LEN: usize = 256;
+/// Longest count-in, in beats.
+pub const TONEWOOD_COUNT_IN_MAX: u32 = 32;
 /// Longest strings accepted from the caller, in bytes without the terminator.
 pub const TONEWOOD_UID_MAX: usize = 255;
 pub const TONEWOOD_NAME_MAX: usize = 127;
@@ -196,6 +198,12 @@ pub struct TonewoodStatus {
     /// Audio dropouts reported by the device.
     pub overloads: u32,
     pub latch_reason: u32,
+    /// How many frames late a take is against what was heard while it was
+    /// played, as the device reports it. `tonewood_song_add_take` wants it.
+    pub latency_frames: u32,
+    /// Beats left before a take starts, the one being counted included; 0
+    /// when none is counted in.
+    pub count_in: u32,
     /// Each 0 or 1.
     pub playing: u8,
     pub recording: u8,
@@ -371,7 +379,7 @@ pub struct TonewoodPlace {
 
 // The status is published as 64-bit words, so it must have no padding.
 const _: () = assert!(
-    std::mem::size_of::<TonewoodStatus>() == 10 * 8 + 8 * 4 + 16 + 2 * 4 * TONEWOOD_MAX_CHANNELS
+    std::mem::size_of::<TonewoodStatus>() == 10 * 8 + 10 * 4 + 16 + 2 * 4 * TONEWOOD_MAX_CHANNELS
 );
 
 /// `text`, cut at a character boundary (and at any NUL) to fit and terminate.

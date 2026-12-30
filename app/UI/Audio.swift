@@ -37,6 +37,34 @@ struct HeadphonesView: View {
     }
 }
 
+/// Chooses the part a take goes on and the input it comes from.
+struct RecordView: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Record").fontWeight(.semibold)
+            Picker("Part", selection: $model.selectedPart) {
+                ForEach(model.parts) { Text($0.name).tag($0.id) }
+            }
+            if model.device == nil {
+                Text("Connect your interface to choose an input.").foregroundStyle(Theme.faint)
+            } else {
+                Picker("From", selection: Binding { model.recordInputs } set: { model.setRecordInputs($0) }) {
+                    ForEach(model.recordChoices, id: \.self) { Text(model.describe(inputs: $0)).tag($0) }
+                }
+                .disabled(model.reopening)
+            }
+            Text("The take starts at the bar the playhead is in, after counting one bar in.")
+                .foregroundStyle(Theme.faint)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.system(size: 13))
+        .padding(16)
+        .frame(width: 320)
+    }
+}
+
 /// Chooses the interface and says what is plugged into it.
 struct SetupView: View {
     @Bindable var model: AppModel

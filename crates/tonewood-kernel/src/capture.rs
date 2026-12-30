@@ -368,6 +368,11 @@ impl CaptureWriter {
         Ok(())
     }
 
+    /// Whether a take is armed that was not punched in.
+    pub(crate) fn awaits_punch_in(&self) -> bool {
+        self.writer.is_some() && self.shared.state.load(Ordering::Acquire) == STATE_ARMED
+    }
+
     /// Frames the tap could not queue, over every take.
     pub fn dropped_frames(&self) -> u64 {
         self.shared.dropped_frames.load(Ordering::Relaxed)

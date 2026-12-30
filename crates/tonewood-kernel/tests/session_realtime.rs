@@ -51,6 +51,7 @@ fn the_session_callback_does_not_allocate() {
     let map = TempoMap::new(SampleRate::Hz48000, &tempo, &[meter]).expect("map");
     let mut rng = Rng(99);
     let take = temp_path("rt_take");
+    let second = temp_path("rt_second_take");
     let take_spec = WavSpec::new(SampleRate::Hz48000, 2, WavBitDepth::Float32);
     let mut frames = 0_u64;
     for step in 0..600_usize {
@@ -73,6 +74,12 @@ fn the_session_callback_does_not_allocate() {
                 graph.add_node(NodeKind::MasterOutput);
                 ctl.publish_graph(&graph).expect("graph swap");
             }
+            405 => ctl.stop().expect("stop again"),
+            410 => ctl.arm(&second, &take_spec).expect("arm again"),
+            415 => ctl.start_take(20_000, 3_000).expect("start"),
+            416 => assert!(ctl.count_in_frames() > 0),
+            430 => assert!(ctl.status().recording),
+            440 => ctl.punch_out().expect("punch out again"),
             450 => ctl.faults().overload(),
             500 => ctl.faults().raise(Fault::IoStopped),
             _ => {}
@@ -105,4 +112,5 @@ fn the_session_callback_does_not_allocate() {
     assert!(!kept.midi.is_empty() && kept.spans.len() > 1);
     let _ = std::fs::remove_file(clip);
     let _ = std::fs::remove_file(take);
+    let _ = std::fs::remove_file(second);
 }

@@ -16,7 +16,7 @@
 #define TONEWOOD_SIMULATED_UID "tonewood-simulated"
 
 // Changes whenever a struct, constant or function here changes incompatibly.
-#define TONEWOOD_ABI_VERSION 2
+#define TONEWOOD_ABI_VERSION 3
 
 // Channels a status reports meters for; also the most a device can use.
 #define TONEWOOD_MAX_CHANNELS 64
@@ -27,6 +27,9 @@
 #define TONEWOOD_NAME_LEN 128
 
 #define TONEWOOD_TEXT_LEN 256
+
+// Longest count-in, in beats.
+#define TONEWOOD_COUNT_IN_MAX 32
 
 // Longest strings accepted from the caller, in bytes without the terminator.
 #define TONEWOOD_UID_MAX 255
@@ -351,6 +354,12 @@ typedef struct TonewoodStatus {
   // Audio dropouts reported by the device.
   uint32_t overloads;
   uint32_t latch_reason;
+  // How many frames late a take is against what was heard while it was
+  // played, as the device reports it. `tonewood_song_add_take` wants it.
+  uint32_t latency_frames;
+  // Beats left before a take starts, the one being counted included; 0
+  // when none is counted in.
+  uint32_t count_in;
   // Each 0 or 1.
   uint8_t playing;
   uint8_t recording;
@@ -542,8 +551,25 @@ uint64_t tonewood_arm(const struct TonewoodBridge *bridge, const char *path);
 // `bridge` must be null or live.
 uint64_t tonewood_punch_in(const struct TonewoodBridge *bridge);
 
+// Starts the transport and the armed take on the same frame, where the
+// transport stands. `count_in_beats`, at most `TONEWOOD_COUNT_IN_MAX`, first
+// counts that many beats of the click that lead up to there, and moves the
+// start back to the bar line; it needs a song to count by
+// (`TONEWOOD_CODE_SONG_ERROR`). Refused while the transport runs
+// (`TONEWOOD_CODE_NOT_APPLIED`).
+//
+// Answered when the take has started. Waits for the speakers to mute, as
+// `tonewood_punch_in` does, and for a song that is still being read. Stop,
+// locate, punch-out, disarm and close call it off, which stops the transport
+// and leaves the take armed and empty.
+//
+// # Safety
+// `bridge` must be null or live.
+uint64_t tonewood_start_take(const struct TonewoodBridge *bridge, uint32_t count_in_beats);
+
 // Ends the take. Answered once its file is finalized, with `value0` frames
-// starting at frame `value1`.
+// starting at frame `value1`; no frames if it had not started, which leaves it
+// armed.
 //
 // # Safety
 // `bridge` must be null or live.
@@ -787,8 +813,11 @@ int32_t tonewood_song_save_status(const struct TonewoodSong *song, struct Tonewo
 // `song` must be null or an open song.
 char *tonewood_song_json(const struct TonewoodSong *song);
 
+// Frees a string returned by `tonewood_song_json` or
+// `tonewood_song_take_path`.
+//
 // # Safety
-// `text` must be null or from `tonewood_song_json`, not freed before.
+// `text` must be null or such a string, not freed before.
 void tonewood_string_free(char *text);
 
 // Makes the edits in the JSON array `ops`, all or none, as one undo step
@@ -813,6 +842,35 @@ void tonewood_song_edit(const struct TonewoodSong *song,
 void tonewood_song_undo(const struct TonewoodSong *song,
                         uint32_t redo,
                         struct TonewoodSongResult *result);
+
+// A new file in the song's folder to record a take called `name` into, to be
+// freed with `tonewood_string_free`. Recording there means that nothing has to
+// be moved afterwards, and that a crash leaves the take with its song. Null if
+// there is no room for one; `result` says why.
+//
+// # Safety
+// `song` must be null or an open song, `name` null or a C string, `result`
+// null or writable.
+char *tonewood_song_take_path(const struct TonewoodSong *song,
+                              const char *name,
+                              struct TonewoodSongResult *result);
+
+// Puts the finished take at `path` into the song as `name`, on part `part`,
+// where it was played, as one undo step called `label`. `latency_frames` is
+// `TonewoodStatus.latency_frames` of the device it was recorded on: the take
+// is moved earlier by that much, so that it lies with what was heard. Undo
+// takes it out of the song and leaves the file. Waits for the disk.
+//
+// # Safety
+// `song` must be null or an open song, `path`, `name` and `label` null or C
+// strings, and `result` null or writable.
+void tonewood_song_add_take(const struct TonewoodSong *song,
+                            const char *path,
+                            uint64_t part,
+                            const char *name,
+                            const char *label,
+                            uint32_t latency_frames,
+                            struct TonewoodSongResult *result);
 
 // Where transport frame `frame` lies in the active arrangement. Never waits
 // for the disk; meant to be called every frame.

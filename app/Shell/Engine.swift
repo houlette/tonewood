@@ -12,6 +12,8 @@ public final class Engine {
     public struct Outcome: Equatable {
         public var code: Int32
         public var text: String
+        /// Frames in the take that `punchOut` ended.
+        public var frames: UInt64 = 0
         public var isOK: Bool { code == TONEWOOD_CODE_OK }
     }
 
@@ -23,6 +25,9 @@ public final class Engine {
     /// Told by `poll` when a song's recordings are ready to play, or can't be:
     /// for each device opened and each `setSong`, and if one fails later.
     public var onSong: ((SongReport) -> Void)?
+    /// Told by `poll` when a take's file is complete, or could not be written to
+    /// the end; before the answer to the `punchOut` that ended it.
+    public var onTake: ((TakeReport) -> Void)?
 
     /// Fails if the engine cannot start, or was built from other sources than
     /// its header.
@@ -61,13 +66,17 @@ public final class Engine {
         while tonewood_poll_event(bridge, &event) == 1 {
             switch event.kind {
             case UInt32(TONEWOOD_EVENT_RESULT):
-                let outcome = Outcome(code: event.code, text: string(event.text))
+                let outcome = Outcome(code: event.code, text: string(event.text), frames: event.value0)
                 waiting.removeValue(forKey: event.request_id)?(outcome)
             case UInt32(TONEWOOD_EVENT_SONG):
                 onSong?(
                     SongReport(
                         code: event.code, silent: Int(event.value0), missing: Int(event.value1),
                         text: string(event.text)))
+            case UInt32(TONEWOOD_EVENT_TAKE_FINISHED):
+                onTake?(TakeReport(start: event.value1))
+            case UInt32(TONEWOOD_EVENT_TAKE_ERROR):
+                onTake?(TakeReport(problem: string(event.text)))
             case UInt32(TONEWOOD_EVENT_DEVICES_CHANGED):
                 listsChanged = true
             default:
@@ -132,12 +141,29 @@ public final class Engine {
         waiting[request] = done
     }
 
-    public func open(_ device: AudioDevice, rate: UInt32, done: Completion? = nil) {
+    /// `recording` are the inputs, from 0, that a take will hold.
+    public func open(_ device: AudioDevice, rate: UInt32, recording: [Int], done: Completion? = nil) {
         expect(
             tonewood_open_device(
-                bridge, device.uid, rate, device.preferredBuffer, nil, 0),
+                bridge, device.uid, rate, device.preferredBuffer, recording.map(UInt32.init),
+                UInt32(recording.count)),
             done)
     }
+
+    /// Makes ready to record into the new file `path`, which silences the
+    /// speakers if a mic is recorded.
+    public func arm(_ path: String, done: Completion? = nil) { expect(tonewood_arm(bridge, path), done) }
+
+    /// Starts the transport and the armed take together, after `countIn` beats
+    /// that lead up to the start of the bar the playhead is in. `done` is called
+    /// once the take runs.
+    public func startTake(countIn: Int, done: Completion? = nil) {
+        expect(tonewood_start_take(bridge, UInt32(countIn)), done)
+    }
+
+    /// Ends the take, or calls its count-in off.
+    public func punchOut(done: Completion? = nil) { expect(tonewood_punch_out(bridge), done) }
+    public func disarm(done: Completion? = nil) { expect(tonewood_disarm(bridge), done) }
 
     public func close(done: Completion? = nil) { expect(tonewood_close_device(bridge), done) }
     public func play(done: Completion? = nil) { expect(tonewood_play(bridge), done) }
