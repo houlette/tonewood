@@ -190,6 +190,12 @@ final class AppModelTests: XCTestCase {
                 model.run(command)
                 try await wait(model, "recorded") { model.recording == .off }
                 XCTAssertEqual(model.song?.takes.count, 1)
+            case .retake:
+                try await wait(model, "recording again") { model.recording == .on && model.position.beat > 1 }
+                model.recordOrStop()
+                try await wait(model, "recorded again") { model.recording == .off }
+                XCTAssertEqual(model.song?.takes.count, 2)
+                XCTAssertEqual(model.song?.clips.count, 1)
             case .keepPlayed:
                 try await wait(model, "kept or not") { !model.keeping }
                 XCTAssertTrue(model.message?.hasPrefix("Nothing to keep: Input 1") ?? false, model.message ?? "none")
@@ -622,6 +628,117 @@ final class AppModelTests: XCTestCase {
             XCTAssertEqual(model.song?.takes, [])
             try await wait(model, "stopped") { !model.playing }
         }
+    }
+
+    /// The names of the takes that are on the timeline.
+    private func placed(_ model: AppModel) -> [String] {
+        let used = Set(model.song?.clips.map(\.take) ?? [])
+        return model.song?.takes.filter { used.contains($0.id) }.map(\.name) ?? []
+    }
+
+    func testARetakeWhileRecordingSetsTheTakeAsideAndStartsFromTheSameBar() async throws {
+        let model = try await studio("Again")
+        XCTAssertFalse(model.canRetake)
+        model.go(toBar: 3)
+        model.recordOrStop()
+        try await wait(model, "bar 4") { model.recording == .on && model.position.bar == 4 }
+        XCTAssertTrue(model.canRetake)
+        // The part it is on counts, not the one selected meanwhile.
+        model.selectedPart = model.parts[4].id
+        XCTAssertTrue(model.press(.retake, typing: false))
+        // A second press changes nothing.
+        XCTAssertTrue(model.press(.retake, typing: false))
+        try await wait(model, "the next count-in") {
+            if case .countIn = model.recording { model.takeName == "Vocals 2" } else { false }
+        }
+        XCTAssertEqual(model.message, "Vocals 1 is set aside, not deleted.")
+        XCTAssertEqual(model.song?.takes.map(\.name), ["Vocals 1"])
+        XCTAssertEqual(placed(model), [])
+        try await wait(model, "recording again") { model.recording == .on }
+        XCTAssertEqual(model.position.bar, 3)
+        XCTAssertEqual(model.recordingPart.name, "Vocals")
+        try await wait(model, "a beat on") { model.position.beat == 3 }
+        model.recordOrStop()
+        try await wait(model, "in the song") { model.recording == .off }
+        XCTAssertEqual(model.song?.takes.map(\.name), ["Vocals 1", "Vocals 2"])
+        XCTAssertEqual(placed(model), ["Vocals 2"])
+        XCTAssertEqual(try files(of: model), ["Vocals 1.wav", "Vocals 2.wav"])
+        XCTAssertNil(model.notice)
+
+        // Undo goes back to the first take a step at a time.
+        XCTAssertEqual(model.undoLabel, "Recorded Vocals 2")
+        model.undo()
+        XCTAssertEqual(model.undoLabel, "Set aside Vocals 1")
+        model.undo()
+        XCTAssertEqual(placed(model), ["Vocals 1"])
+        XCTAssertEqual(try files(of: model), ["Vocals 1.wav", "Vocals 2.wav"])
+    }
+
+    func testARetakeAfterATakeGoesBackToWhereItStarted() async throws {
+        let model = try await studio("After")
+        model.go(toBar: 2)
+        model.recordOrStop()
+        try await wait(model, "recording") { model.recording == .on && model.position.beat == 3 }
+        model.recordOrStop()
+        try await wait(model, "in the song") { model.recording == .off }
+        XCTAssertTrue(model.canRetake)
+        model.go(toBar: 9)
+        try await wait(model, "bar 9") { model.position.bar == 9 }
+
+        // Nothing is set aside for a take that can't start.
+        model.mayRecord = { false }
+        model.retake()
+        XCTAssertEqual(model.recording, .off)
+        XCTAssertEqual(placed(model), ["Vocals 1"])
+        model.mayRecord = { true }
+
+        model.retake()
+        XCTAssertEqual(placed(model), [])
+        // Again during the count-in: only the count starts over.
+        try await wait(model, "counting") { model.recording == .countIn(3) }
+        model.retake()
+        try await wait(model, "counting from the top") { model.recording == .countIn(4) }
+        try await wait(model, "recording") { model.recording == .on }
+        XCTAssertEqual(model.position.bar, 2)
+        XCTAssertEqual(model.takeName, "Vocals 2")
+        XCTAssertEqual(model.song?.takes.map(\.name), ["Vocals 1"])
+        try await wait(model, "a beat on") { model.position.beat == 3 }
+
+        // Quitting comes before trying again.
+        model.retake()
+        var quit: String?? = nil
+        model.finish { quit = $0 }
+        try await wait(model, "saved") { quit != nil }
+        XCTAssertEqual(quit, .some(nil))
+        XCTAssertEqual(model.recording, .off)
+        XCTAssertEqual(placed(model), ["Vocals 2"])
+    }
+
+    func testARetakeLeavesOtherTakesAlone() async throws {
+        let model = try await studio("Others")
+        model.recordOrStop()
+        try await wait(model, "recording") { model.recording == .on && model.position.beat == 3 }
+        model.recordOrStop()
+        try await wait(model, "in the song") { model.recording == .off }
+
+        // Another part has no take to set aside, so this only records.
+        model.selectedPart = model.parts[4].id
+        XCTAssertFalse(model.canRetake)
+        model.retake()
+        try await wait(model, "counting") { model.recording == .countIn(3) }
+        XCTAssertEqual(model.takeName, "Bass 1")
+        // Nor does starting that count-in over touch the first part's take.
+        model.retake()
+        try await wait(model, "counting from the top") { model.recording == .countIn(4) }
+        XCTAssertEqual(placed(model), ["Vocals 1"])
+        model.recordOrStop()
+        try await wait(model, "cancelled") { model.recording == .off }
+
+        // One that was undone is not there to set aside.
+        model.selectedPart = model.parts[0].id
+        XCTAssertTrue(model.canRetake)
+        model.undo()
+        XCTAssertFalse(model.canRetake)
     }
 
     func testWhyATakeCannotStart() async throws {

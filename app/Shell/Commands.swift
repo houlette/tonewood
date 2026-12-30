@@ -2,7 +2,7 @@
 public struct Command: Equatable, Identifiable {
     public enum Action: Equatable {
         case newSong, openSong, songSettings, undo, redo
-        case go(Lens), playOrStop, record, keepPlayed, toStart, reverb, setUp, foldTone, edit(BandPart.ID)
+        case go(Lens), playOrStop, record, retake, keepPlayed, toStart, reverb, setUp, foldTone, edit(BandPart.ID)
         case section(SongSection.ID), nextSection, previousSection, showPlayhead
     }
 
@@ -46,6 +46,7 @@ public struct Command: Equatable, Identifiable {
         Command(title: "Go to Stage & Master", key: "⌘4", words: "mix pan faders loudness", action: .go(.stage)),
         Command(title: "Play or stop", key: "Space", words: "start pause", action: .playOrStop),
         Command(title: "Record a take", key: "R", words: "stop punch in mic", action: .record),
+        Command(title: "Try again (retake)", key: "⇧R", words: "redo start over take", action: .retake),
         Command(
             title: "Keep what I just played", words: "capture spark retro idea save last", action: .keepPlayed),
         Command(title: "Go to the start", words: "rewind beginning top back", action: .toStart),

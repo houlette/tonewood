@@ -86,6 +86,11 @@ struct TopBar: View {
                     .buttonStyle(ShellButtonStyle(recording: model.recording == .on))
                     .disabled(model.recording == .finishing)
                     .help("Record \(model.takeName), or stop (R)")
+                Button("↺") { model.retake() }
+                    .buttonStyle(ShellButtonStyle())
+                    .disabled(!model.canRetake)
+                    .help("Try again: set this take aside and record it anew (⇧R)")
+                    .accessibilityLabel("Try again")
                 Button("▾") { showsRecordChoices.toggle() }
                     .buttonStyle(ShellButtonStyle())
                     .disabled(model.recording != .off)

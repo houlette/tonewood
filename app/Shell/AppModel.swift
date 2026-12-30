@@ -18,7 +18,7 @@ public final class AppModel {
     /// Questions only a file dialog can answer.
     public enum FileQuestion { case newSong, openSong }
 
-    public enum Key { case space, escape, enter, up, down, record }
+    public enum Key { case space, escape, enter, up, down, record, retake }
 
     public enum Recording: Equatable {
         case off
@@ -35,11 +35,22 @@ public final class AppModel {
         var name: String
         var path: String
         var part: BandPart.ID
+        /// The bar it starts at, from 1.
+        var bar: Int
         var file: SongFile
         /// The engine's count of lost frames before it.
         var lostBefore: UInt64
         /// The user ended it.
         var stopped = false
+        /// The user wants to play it again, once it has ended.
+        var again = false
+    }
+
+    /// The take that went into the open song last.
+    private struct LastTake {
+        var name: String
+        var part: BandPart.ID
+        var bar: Int
     }
 
     // What is on screen.
@@ -76,7 +87,7 @@ public final class AppModel {
 
     public private(set) var recording = Recording.off
     /// What the take being recorded is called, or else the next one.
-    public var takeName: String { take?.name ?? nextTakeName }
+    public var takeName: String { take?.name ?? nextTakeName(for: part) }
     /// The part it is on, or will be.
     public var recordingPart: BandPart { parts.first { $0.id == take?.part } ?? part }
     /// The inputs a take records, counted from 0: one, or a pair for stereo.
@@ -115,6 +126,7 @@ public final class AppModel {
     @ObservationIgnored public var mayRecord: () -> Bool = { true }
     @ObservationIgnored private var file: SongFile?
     private var take: Take?
+    private var lastTake: LastTake?
     /// Waits for the take to be in the song.
     @ObservationIgnored private var afterTake: (() -> Void)?
     @ObservationIgnored private var latency: UInt32 = 0
@@ -751,6 +763,7 @@ public final class AppModel {
         engine?.locate(0)
         file = new
         songsOpened += 1
+        lastTake = nil
         waveforms = [:]
         (playhead, heading) = (0, (0, 1))
         (viewStart, following) = (0, true)
@@ -998,7 +1011,7 @@ public final class AppModel {
         return recording == .off && !keeping
     }
 
-    private var nextTakeName: String {
+    private func nextTakeName(for part: BandPart) -> String {
         // The engine takes no longer names.
         let part = part.name.utf8.count > 100 ? "Take" : part.name
         let used = Set(song?.takes.map(\.name) ?? [])
@@ -1009,6 +1022,52 @@ public final class AppModel {
     /// in, after counting a bar in; or stops.
     public func recordOrStop() {
         guard recording == .off else { return stopRecording() }
+        record(on: part, fromBar: playheadBar)
+    }
+
+    /// Whether there is a take to play again, on its way or just made.
+    public var canRetake: Bool {
+        switch recording {
+        case .countIn, .on: true
+        case .finishing: false
+        case .off: lastTakeInUse != nil
+        }
+    }
+
+    /// Plays the same bars again: ends a take that is on its way, sets the last
+    /// one aside and records from where it started. Without one on the selected
+    /// part, only records.
+    public func retake() {
+        if take != nil {
+            take?.again = true
+            return stopRecording()
+        }
+        guard let last = lastTakeInUse else { return recordOrStop() }
+        record(again: last)
+    }
+
+    /// The last take, while it is on the selected part and heard once.
+    private var lastTakeInUse: LastTake? {
+        guard let lastTake, lastTake.part == part.id, clip(of: lastTake) != nil else { return nil }
+        return lastTake
+    }
+
+    private func clip(of last: LastTake) -> UInt64? {
+        guard let song, let take = song.takes.last(where: { $0.name == last.name }) else { return nil }
+        let clips = song.clips.filter { $0.take == take.id }
+        return clips.count == 1 ? clips[0].id : nil
+    }
+
+    private func record(again last: LastTake) {
+        guard let part = parts.first(where: { $0.id == last.part }) else { return }
+        record(on: part, fromBar: last.bar, again: true, insteadOf: last)
+    }
+
+    /// Goes back to `bar` if it is recorded `again`, and sets the take `insteadOf`
+    /// aside once nothing stands in the way.
+    private func record(
+        on part: BandPart, fromBar bar: Int, again: Bool = false, insteadOf last: LastTake? = nil
+    ) {
         guard notRecording() else { return }
         guard let engine, let file, let song else {
             return say("Open a song first, so that the take has somewhere to go.")
@@ -1030,26 +1089,30 @@ public final class AppModel {
             return say(
                 "Can't record: this song's recordings were made at \(Double(rate) / 1000) kHz, and the interface runs at \(Double(openRate) / 1000) kHz.")
         }
-        let name = nextTakeName
+        let name = nextTakeName(for: part)
         let path: String
         switch file.takePath(named: name) {
         case .success(let free): path = free
         case .failure(let problem): return say("Can't record: \(problem.text)")
         }
-        take = Take(name: name, path: path, part: part.id, file: file, lostBefore: lostFrames)
+        let aside = last.flatMap(clip(of:))
+        if let last, let aside, !change({ $0.edit(.setAside(clip: aside, take: last.name)) }) { return }
+        engine.stop()
+        if again { go(toBar: bar) }
+        take = Take(name: name, path: path, part: part.id, bar: bar, file: file, lostBefore: lostFrames)
         recording = .countIn(0)
         palette = nil
         showsSongSettings = false
         lens = .track
         message = nil
+        if let last, aside != nil { say("\(last.name) is set aside, not deleted.") }
         // A bar, or two where one is too short to feel the tempo.
-        let bar = file.beatsInBars(from: playheadBar - 1, count: 1)?.first ?? Meter.beatsPerBar
-        engine.stop()
+        let beats = file.beatsInBars(from: bar - 1, count: 1)?.first ?? Meter.beatsPerBar
         engine.arm(path) { [weak self] outcome in
             MainActor.assumeIsolated {
                 guard let self, let take = self.take, take.path == path, !take.stopped else { return }
                 guard outcome.isOK else { return self.takeRefused(outcome) }
-                self.engine?.startTake(countIn: bar < 3 ? 2 * bar : min(bar, 32)) { [weak self] outcome in
+                self.engine?.startTake(countIn: beats < 3 ? 2 * beats : min(beats, 32)) { [weak self] outcome in
                     MainActor.assumeIsolated {
                         guard let self, let take = self.take, take.path == path, !take.stopped else { return }
                         if outcome.isOK { self.recording = .on } else { self.takeRefused(outcome) }
@@ -1089,7 +1152,7 @@ public final class AppModel {
                 guard let self, self.take != nil, !self.waitingForDisk else { return }
                 if outcome.isOK ? outcome.frames == 0 : outcome.code == TONEWOOD_CODE_NOT_ARMED {
                     self.say("Count-in cancelled. Nothing was recorded.")
-                    self.takeIsOver()
+                    self.takeIsOver(mayGoAgain: true)
                 } else if !outcome.isOK, outcome.code != TONEWOOD_CODE_TIMEOUT {
                     self.takeRefused(outcome)
                 }
@@ -1114,6 +1177,10 @@ public final class AppModel {
         } then: { model, problem in
             let song = model.refreshSong()?.song
             let isThere = song?.takes.contains { $0.name == take.name } ?? false
+            if isThere { model.lastTake = LastTake(name: take.name, part: take.part, bar: take.bar) }
+            // If something went wrong, the user should hear of it first.
+            let mayGoAgain = isThere && report.problem == nil && take.stopped
+            let again = mayGoAgain && model.take?.again == true
             if !isThere {
                 let file = URL(fileURLWithPath: take.path)
                 let kept = FileManager.default.fileExists(atPath: take.path)
@@ -1131,6 +1198,8 @@ public final class AppModel {
                 model.songNotice = Notice(
                     title: "\(take.name) ended early, because the interface stopped.",
                     detail: "What was recorded up to then is in the song.", fix: .dismiss)
+            } else if again {
+                // It is about to be set aside.
             } else if lost {
                 model.songNotice = Notice(
                     title: "\(take.name) has gaps in it.",
@@ -1140,16 +1209,25 @@ public final class AppModel {
             }
             // Back to where it starts, to hear it.
             if let start = report.start { model.engine?.locate(start) }
-            model.takeIsOver()
+            model.takeIsOver(mayGoAgain: mayGoAgain)
         }
     }
 
-    private func takeIsOver() {
+    private func takeIsOver(mayGoAgain: Bool = false) {
+        let ended = take
         take = nil
         recording = .off
-        let next = afterTake
-        afterTake = nil
-        next?()
+        // Such as quitting.
+        if let next = afterTake {
+            afterTake = nil
+            return next()
+        }
+        guard mayGoAgain, let ended, ended.again else { return }
+        if let lastTake, lastTake.name == ended.name { return record(again: lastTake) }
+        // It was only counted in.
+        if let part = parts.first(where: { $0.id == ended.part }) {
+            record(on: part, fromBar: ended.bar, again: true)
+        }
     }
 
     // MARK: Keeping what was played without recording
@@ -1173,7 +1251,7 @@ public final class AppModel {
             return say(
                 "Can't keep it: this song's recordings were made at \(Double(other) / 1000) kHz, and the interface runs at \(Double(rate) / 1000) kHz.")
         }
-        let (name, part) = (nextTakeName, part.id)
+        let (name, part) = (nextTakeName(for: part), part.id)
         let path: String
         switch file.takePath(named: name) {
         case .success(let free): path = free
@@ -1256,7 +1334,7 @@ public final class AppModel {
             case .enter: if let chosen = palette?.chosen { run(chosen) }
             case .up: palette?.move(-1)
             case .down: palette?.move(1)
-            case .space, .record: return false
+            case .space, .record, .retake: return false
             }
             return true
         }
@@ -1265,6 +1343,7 @@ public final class AppModel {
         switch key {
         case .space: if !repeated { playOrStop() }
         case .record: if !repeated { recordOrStop() }
+        case .retake: if !repeated { retake() }
         default: return false
         }
         return true
@@ -1282,6 +1361,7 @@ public final class AppModel {
         case .go(let lens): go(to: lens)
         case .playOrStop: playOrStop()
         case .record: recordOrStop()
+        case .retake: retake()
         case .keepPlayed: keepWhatIPlayed()
         case .toStart: goToStart()
         case .section(let id): sections.first { $0.id == id }.map { go(to: $0) }

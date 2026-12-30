@@ -15,6 +15,7 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(titles("MOTU"), ["Set up inputs and outputs"])
         XCTAssertEqual(titles("lyrics"), ["Go to Write"])
         XCTAssertEqual(titles("bpm"), ["Change title, key or tempo"])
+        XCTAssertEqual(titles("retake"), ["Try again (retake)"])
         XCTAssertEqual(titles("kazoo"), [])
         XCTAssertEqual(Set(all.map(\.id)).count, all.count)
     }
