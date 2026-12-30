@@ -67,43 +67,91 @@ final class ShellPictures: XCTestCase {
         try save(SongSettings(model: model), "9-song-settings", size: nil)
         model.go(to: .write)
         try save(RootView(model: model), "10-smallest-window", size: CGSize(width: 1100, height: 640))
+
+        let recorded = labels.deletingLastPathComponent().appendingPathComponent("Recorded.songproj")
+        // Closed again at the end of the block.
+        do {
+            guard case .success(let file) = SongFile.create(at: recorded, title: "Recorded") else {
+                return XCTFail("no song to put recordings in")
+            }
+            XCTAssertNil(file.save())
+        }
+        try addDemoRecordings(to: recorded)
+        model.openSong(at: recorded)
+        try await wait { model.recordings.count == 6 && model.recordings.contains { $0.problem != nil } }
+        try await wait { model.outlinesRead >= 9 }
+        model.go(to: .sculpt)
+        for (name, size) in [
+            ("11-recordings", CGSize(width: 1710, height: 1040)),
+            ("12-recordings-small", CGSize(width: 1280, height: 720)),
+        ] {
+            try save(RootView(model: model), name, size: size)
+        }
+        guard let renderer = TimelineRenderer() else { return }
+        let pixels = try draw(
+            model.background(of: Timeline(width: 1200, height: 480)), with: renderer, width: 1200, height: 480)
+        // Bar 5 is where the missing recording starts, in the third lane.
+        XCTAssertEqual(pixels.blueGreenRed(at: 500, 163), [0x27, 0xBD, 0xF7], "a missing recording is amber")
+        try write(pixels.picture(), "13-recordings-timeline", to: folder)
     }
 
     func testTheTimelineIsDrawn() throws {
         guard let renderer = TimelineRenderer() else { throw XCTSkip("no Metal here") }
-        let (width, height) = (1200, 480)
+        let timeline = Timeline(width: 1200, height: 480)
+        let quads =
+            timeline.background(
+                beatsInBars: [Int](repeating: 4, count: 12), parts: BandPart.ofNewSong,
+                selected: BandPart.ofNewSong[5].id)
+            + [
+                timeline.playhead(
+                    at: SongPlace(position: SongPosition(bar: 7, beat: 1), barPart: 0), firstBar: 0)
+            ]
+        let pixels = try draw(quads, with: renderer, width: 1200, height: 480)
+        XCTAssertEqual(pixels.blueGreenRed(at: 600, 40), [0xE6, 0xF4, 0xFF], "the playhead, half way")
+        XCTAssertEqual(pixels.blueGreenRed(at: 610, 40), [0x12, 0x15, 0x18], "an empty lane")
+        XCTAssertGreaterThan(pixels.blueGreenRed(at: 610, 440)[0], 0x12, "the selected lane, at the bottom")
+        try write(pixels.picture(), "8-timeline", to: folder)
+    }
+
+    private struct Pixels {
+        var bytes: [UInt8]
+        var width: Int
+        var height: Int
+
+        func blueGreenRed(at x: Int, _ y: Int) -> [UInt8] {
+            Array(bytes[(y * width + x) * 4..<(y * width + x) * 4 + 3])
+        }
+
+        func picture() throws -> NSBitmapImageRep {
+            var bytes = bytes
+            let image = bytes.withUnsafeMutableBytes { bytes in
+                CGContext(
+                    data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                    bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                    bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue
+                        | CGImageAlphaInfo.premultipliedFirst.rawValue)?.makeImage()
+            }
+            return NSBitmapImageRep(cgImage: try XCTUnwrap(image))
+        }
+    }
+
+    private func draw(
+        _ quads: [Quad], with renderer: TimelineRenderer, width: Int, height: Int
+    ) throws -> Pixels {
         let description = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: TimelineRenderer.pixelFormat, width: width, height: height, mipmapped: false)
         description.usage = [.renderTarget, .shaderRead]
         description.storageMode = .shared
         let texture = try XCTUnwrap(renderer.device.makeTexture(descriptor: description))
-        let quads = Timeline(width: Double(width), height: Double(height)).quads(
-            place: SongPlace(position: SongPosition(bar: 7, beat: 1), barPart: 0),
-            beatsInBars: [Int](repeating: 4, count: 12), parts: BandPart.ofNewSong,
-            selected: BandPart.ofNewSong[5].id)
         let commands = try XCTUnwrap(
             renderer.draw(quads, size: SIMD2(Float(width), Float(height)), into: texture))
         commands.commit()
         commands.waitUntilCompleted()
         XCTAssertNil(commands.error)
-
-        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
         texture.getBytes(
-            &pixels, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
-        let blueGreenRed = { (x: Int, y: Int) in Array(pixels[(y * width + x) * 4..<(y * width + x) * 4 + 3]) }
-        XCTAssertEqual(blueGreenRed(600, 40), [0xE6, 0xF4, 0xFF], "the playhead, half way")
-        XCTAssertEqual(blueGreenRed(610, 40), [0x12, 0x15, 0x18], "an empty lane")
-        XCTAssertGreaterThan(blueGreenRed(610, 440)[0], 0x12, "the selected lane, at the bottom")
-
-        guard let folder else { return }
-        let image = pixels.withUnsafeMutableBytes { bytes in
-            CGContext(
-                data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8,
-                bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue
-                    | CGImageAlphaInfo.premultipliedFirst.rawValue)?.makeImage()
-        }
-        try write(NSBitmapImageRep(cgImage: XCTUnwrap(image)), "8-timeline", to: folder)
+            &bytes, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+        return Pixels(bytes: bytes, width: width, height: height)
     }
 
     /// Without a `size`, the view takes what it needs.
@@ -123,11 +171,12 @@ final class ShellPictures: XCTestCase {
         let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: image)
         XCTAssertEqual(host.bounds.size, size, "\(name) does not fit")
-        if let folder { try write(image, name, to: folder) }
+        try write(image, name, to: folder)
         window.close()
     }
 
-    private func write(_ image: NSBitmapImageRep, _ name: String, to folder: URL) throws {
+    private func write(_ image: NSBitmapImageRep, _ name: String, to folder: URL?) throws {
+        guard let folder else { return }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let png = try XCTUnwrap(image.representation(using: .png, properties: [:]))
         try png.write(to: folder.appendingPathComponent("\(name).png"))

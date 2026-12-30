@@ -151,13 +151,13 @@ On a Mac with Xcode 16 or later and Rust:
 open target/Tonewood.app --args --simulated
 ```
 
-**What works:** creating, opening and saving `.songproj` songs, changing their title, key, tempo and time signature with undo that survives restarts, the four lenses (`Cmd+1` to `Cmd+4`), the `Cmd+K` command palette, choosing the audio interface and saying what is plugged into it, hearing an input in the headphones with balance and reverb, live input level in Track, and Play, which plays the song's recordings on the speakers and headphones and the click in the headphones, following the song's tempo and time signatures.
+**What works:** creating, opening and saving `.songproj` songs, changing their title, key, tempo and time signature with undo that survives restarts, the four lenses (`Cmd+1` to `Cmd+4`), the `Cmd+K` command palette, choosing the audio interface and saying what is plugged into it, hearing an input in the headphones with balance and reverb, live input level in Track, and Play, which plays the song's recordings on the speakers and headphones and the click in the headphones, following the song's tempo and time signatures. Sculpt's timeline shows the song's sections and its recordings with their waveforms, twelve bars at a time, following Play.
 
-Recordings play as mixed in the song file, and edits are heard without stopping. They need to share one sample rate: the app opens the interface at that rate, and says so if it can't.
+Recordings play as mixed in the song file, and edits are heard without stopping. They need to share one sample rate: the app opens the interface at that rate, and says so if it can't. One whose file is missing or damaged is amber on the timeline and says why. Those of a part that sound together, such as two mics, are drawn as one.
 
 Every change saves itself. The app opens the last song when it starts, and asks before quitting if changes could not be saved.
 
-**What does not:** recording, and showing a song's recordings, sections, words and chords; the timeline stays empty. Those places say so. The layout follows the UI prototype.
+**What does not:** recording, editing recordings, moving the timeline other than by playing, and showing a song's words and chords. The layout follows the UI prototype.
 
 The app has no logic for audio: `app/Shell` asks the Rust engine through the bridge below and holds what the windows show, `app/UI` draws it, `app/App` starts it. `app/Shell` has no UI in it and is also tested on Linux:
 
@@ -173,7 +173,7 @@ On a Mac, `TONEWOOD_PICTURES=<folder> swift test` also saves a picture of every 
 
 - **One control thread** owns the device, session and MIDI. The app queues commands (each returns a request id, answered by exactly one result event), polls events, and copies a tear-free status struct every frame: state, latch, playhead with its host time, peak meters. No call waits for the control thread except destroy. The app never processes audio.
 - **Safety** stays with the session: the bridge only retries a punch-in while the speakers are muting. A new input kind or output role on an open device applies at the next open; until then the status says so, software monitoring is switched off (a take in progress carries on), and arm, punch-in and turning monitoring on are refused. Saving labels never replaces a file that was not loaded first.
-- **Songs** (`tonewood_song_*`) are handles beside the bridge: create, open, edit, undo, save, and the song as JSON. Those that wait for the disk say so, and belong on a thread that may wait. Handed to the bridge, a song plays, with its tempo map driving the click. A thread of its own reads songs and takes in edits, so that no disk holds up Stop or a take. Until a song is ready the transport waits (`waiting` in the status), so the click and the recordings start on the same frame, and `TONEWOOD_EVENT_SONG` tells which recordings cannot be played.
+- **Songs** (`tonewood_song_*`) are handles beside the bridge: create, open, edit, undo, save, and the song as JSON. For drawing, they also give where sections and clips lie, when bars go by, and a recording's waveform piece by piece. Those that wait for the disk say so, and belong on a thread that may wait. Handed to the bridge, a song plays, with its tempo map driving the click. A thread of its own reads songs and takes in edits, so that no disk holds up Stop or a take. Until a song is ready the transport waits (`waiting` in the status), so the click and the recordings start on the same frame, and `TONEWOOD_EVENT_SONG` tells which recordings cannot be played.
 - **Events** that are never polled are eventually dropped and counted. Read meters and events from one place each, since reading consumes them.
 - **Simulated device** (`tonewood-simulated`): listed only when asked for at creation and marked as simulated, for tests, previews and Linux. Its inputs are silent, or loop its outputs back.
 - The header is generated: `TONEWOOD_WRITE_HEADER=1 cargo test -p tonewood-ffi --test c_abi` rewrites it, and the same test fails if it is stale.

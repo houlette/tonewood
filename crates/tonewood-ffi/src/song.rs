@@ -1,7 +1,7 @@
 //! Song files for the app: a handle on an open [`Project`].
 
 use std::ffi::{c_char, CString};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
@@ -41,7 +41,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// A call's failure: code and text.
-type Failure = (i32, String);
+pub(crate) type Failure = (i32, String);
 
 fn failure(error: &ProjectError) -> Failure {
     let code = match error {
@@ -58,7 +58,7 @@ fn failure(error: &ProjectError) -> Failure {
     (code, error.to_string())
 }
 
-fn bad(what: &str) -> Failure {
+pub(crate) fn bad(what: &str) -> Failure {
     (TONEWOOD_SONG_BAD_ARGUMENT, what.to_string())
 }
 
@@ -66,7 +66,7 @@ fn bad(what: &str) -> Failure {
 ///
 /// # Safety
 /// `result` must be null or writable.
-unsafe fn report<T>(
+pub(crate) unsafe fn report<T>(
     result: *mut TonewoodSongResult,
     f: impl FnOnce() -> Result<T, Failure>,
 ) -> Option<T> {
@@ -100,6 +100,15 @@ impl TonewoodSong {
         }
     }
 
+    /// The song as it is now. Does not wait for the disk.
+    pub(crate) fn shown(&self) -> Arc<Song> {
+        Arc::clone(&lock(&self.shown).song)
+    }
+
+    pub(crate) fn bundle(&self) -> &Path {
+        &self.bundle
+    }
+
     fn change(
         &self,
         f: impl FnOnce(&mut Project) -> Result<Option<Applied>, ProjectError>,
@@ -131,7 +140,7 @@ impl TonewoodSong {
 
 /// The tick `beat`'s bar ends at, and how many beats it has. A new section can
 /// cut a bar short.
-fn bar_of(map: &TempoMap, mut beat: Beat) -> (i64, u32) {
+pub(crate) fn bar_of(map: &TempoMap, mut beat: Beat) -> (i64, u32) {
     let bar = beat.bar;
     loop {
         let next = map.beat_at(beat.next_tick);
@@ -159,7 +168,7 @@ fn place(map: &TempoMap, frame: f64) -> TonewoodPlace {
 }
 
 /// The first tick of `bar`, counted from 1.
-fn bar_start(map: &TempoMap, bar: i64) -> i64 {
+pub(crate) fn bar_start(map: &TempoMap, bar: i64) -> i64 {
     let (mut low, mut high) = (0, MAX_MAP_TICK);
     while low < high {
         let mid = low + (high - low) / 2;
@@ -496,7 +505,7 @@ pub unsafe extern "C" fn tonewood_set_song(
             let song = song.as_ref().map(|s| SongRef {
                 id: s.id,
                 bundle: s.bundle.clone(),
-                song: Arc::clone(&lock(&s.shown).song),
+                song: s.shown(),
             });
             Some(Command::Song(song))
         })

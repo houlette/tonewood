@@ -38,6 +38,15 @@ public struct BandPart: Equatable, Identifiable {
             .enumerated().map { Song.Named(id: UInt64($0) + 1, name: $1) })
 }
 
+/// A section where it lies in the song.
+public struct SongSection: Decodable, Equatable, Identifiable {
+    public var id: UInt64
+    public var name: String
+    /// The song's first is 1.
+    public var firstBar: Int
+    public var bars: Int
+}
+
 /// A steady tempo in 4/4: what the engine's click plays while no song is open.
 public struct Meter: Equatable {
     public static let beatsPerBar = 4

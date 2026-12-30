@@ -14,9 +14,23 @@ struct TimelineCanvas: NSViewRepresentable {
 
     func updateNSView(_ view: TimelineCanvasView, context: Context) {
         // Read here so that SwiftUI calls again when any of them changes.
-        _ = (model.selectedPart, model.parts, model.beatsInBars, model.position)
-        view.show(playing: model.playing)
+        _ = model.position
+        view.show(
+            playing: model.playing,
+            behind: Behind(
+                selected: model.selectedPart, parts: model.parts, beatsInBars: model.beatsInBars,
+                firstBar: model.firstBar, recordings: model.recordings, outlinesRead: model.outlinesRead))
     }
+}
+
+/// What is drawn behind the playhead.
+struct Behind: Equatable {
+    var selected: BandPart.ID
+    var parts: [BandPart]
+    var beatsInBars: [Int]
+    var firstBar: Int
+    var recordings: [RecordingBlock]
+    var outlinesRead: Int
 }
 
 final class TimelineCanvasView: NSView, CAMetalDisplayLinkDelegate {
@@ -27,6 +41,9 @@ final class TimelineCanvasView: NSView, CAMetalDisplayLinkDelegate {
     /// Frames still to draw before resting: a change must reach the screen.
     private var framesLeft = 0
     private var playing = false
+    /// Drawn again only when something other than the playhead changes.
+    private var background: [Quad]?
+    private var behind: Behind?
 
     init(model: AppModel) {
         self.model = model
@@ -44,8 +61,10 @@ final class TimelineCanvasView: NSView, CAMetalDisplayLinkDelegate {
 
     override func makeBackingLayer() -> CALayer { metalLayer }
 
-    func show(playing: Bool) {
+    func show(playing: Bool, behind: Behind) {
         self.playing = playing
+        if behind != self.behind { background = nil }
+        self.behind = behind
         wake()
     }
 
@@ -82,6 +101,7 @@ final class TimelineCanvasView: NSView, CAMetalDisplayLinkDelegate {
         metalLayer.contentsScale = scale
         metalLayer.drawableSize = CGSize(
             width: max(1, bounds.width * scale), height: max(1, bounds.height * scale))
+        background = nil
         wake()
     }
 
@@ -93,9 +113,9 @@ final class TimelineCanvasView: NSView, CAMetalDisplayLinkDelegate {
         // Where the playhead will be when this frame is seen.
         let shown = UInt64(max(0, update.targetPresentationTimestamp) * 1e9)
         let timeline = Timeline(width: bounds.width, height: bounds.height)
-        let quads = timeline.quads(
-            place: model.place(at: shown), beatsInBars: model.beatsInBars, parts: model.parts,
-            selected: model.selectedPart)
+        let still = background ?? model.background(of: timeline)
+        background = still
+        let quads = still + [timeline.playhead(at: model.place(at: shown), firstBar: model.firstBar)]
         let size = SIMD2(Float(bounds.width), Float(bounds.height))
         guard let commands = renderer?.draw(quads, size: size, into: update.drawable.texture) else { return }
         commands.present(update.drawable)
