@@ -14,6 +14,7 @@ use tonewood_kernel::GraphError;
 use tonewood_project::model::{Clip, Take};
 use tonewood_project::{Id, Song, Timeline};
 
+use crate::automation;
 use crate::mix::{fade_gain, gain_from_centi_db};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -257,7 +258,6 @@ fn playback_rate(takes: &[&Take], asked: Option<SampleRate>) -> Result<SampleRat
 
 /// Stored settings that change the sound and are not evaluated yet.
 fn unevaluated(song: &Song) -> Vec<String> {
-    let arrangement = song.header.active_arrangement;
     let mut notes = Vec::new();
     if let Err(room) = song.studio_room() {
         notes.push(format!(
@@ -273,34 +273,7 @@ fn unevaluated(song: &Song) -> Vec<String> {
             ));
         }
     }
-    let count = |n: usize, what: &str| (n > 0).then(|| format!("{n} {what} not applied"));
-    notes.extend(count(
-        song.snapshot_assignments
-            .iter()
-            .filter(|x| x.arrangement == arrangement)
-            .count(),
-        "section mix snapshot(s)",
-    ));
-    notes.extend(count(
-        song.adjustments
-            .iter()
-            .filter(|x| x.arrangement == arrangement)
-            .count(),
-        "section adjustment(s)",
-    ));
-    notes.extend(count(
-        song.curves
-            .iter()
-            .filter(|x| x.arrangement == arrangement)
-            .count(),
-        "automation curve(s)",
-    ));
-    if song
-        .arrangement(arrangement)
-        .is_some_and(|a| a.fade_out.is_some())
-    {
-        notes.push("the song fade-out is not applied".into());
-    }
+    notes.extend(automation::notes(song));
     notes
 }
 
