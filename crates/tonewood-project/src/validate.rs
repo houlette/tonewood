@@ -242,6 +242,20 @@ pub(crate) fn validate(song: &Song) -> Check {
         ensure(t.frames <= MAX_FRAMES, || "a take is too long".to_string())?;
         range("sample rate", t.sample_rate.into(), 8_000, 768_000)?;
         range("channels", t.channels.into(), 1, 64)?;
+        if let Some(home) = &t.home {
+            let low = if home.at.section.is_some() {
+                -MAX_TICK
+            } else {
+                0
+            };
+            range("position", home.at.tick, low, MAX_TICK)?;
+            ensure(
+                home.source_offset_frames
+                    .checked_add(home.length_frames)
+                    .is_some_and(|end| end <= t.frames),
+                || "a take's place reaches past its end".to_string(),
+            )?;
+        }
     }
 
     for c in &song.clips {

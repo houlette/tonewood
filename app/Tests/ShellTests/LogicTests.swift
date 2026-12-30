@@ -22,6 +22,7 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(titles("MOTU"), ["Set up inputs and outputs"])
         XCTAssertEqual(titles("lyrics"), ["Go to Write"])
         XCTAssertEqual(titles("bpm"), ["Change title, key or tempo"])
+        XCTAssertEqual(titles("retake"), ["Try again (retake)"])
         XCTAssertEqual(titles("kazoo"), [])
         XCTAssertEqual(Set(all.map(\.id)).count, all.count)
     }
@@ -93,7 +94,8 @@ final class LogicTests: XCTestCase {
         }
         XCTAssertNil(Timeline(width: 1200, height: 600, start: 2).playhead(at: place(2, 0.9)))
         XCTAssertNil(Timeline(width: 1200, height: 600, start: 2).playhead(at: place(15, 0)))
-        XCTAssertEqual(MemoryLayout<Quad>.stride, 32, "the shader's layout")
+        XCTAssertEqual(MemoryLayout<Quad>.stride, 48, "the shader's layout")
+        XCTAssertEqual(MemoryLayout<Quad>.offset(of: \.shape), 32)
     }
 
     func testPartsSayWhyTheyAreSilentAndHowLoudTheyAre() {
@@ -215,6 +217,43 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(quiet.frame.w, half * 0.1, accuracy: 0.05)
     }
 
+    func testBlocksAreRoundOnlyWhereTheyEnd() throws {
+        // Louder than it can be drawn, all the way.
+        let song = recordedSong([clip(20, take: 10)])
+        let layout = SongFile.Layout(sections: [], clips: [.init(id: 20, start: 96_000, end: 192_000)])
+        let read = [SIMD2<Float>](repeating: SIMD2(-1, 1), count: 375)
+        let waveforms = [UInt64(10): Waveform(take: song.takes[0], peaks: read)]
+        let page = slowingPage()
+        let blocks = RecordingBlock.all(song: song, layout: layout, page: page, waveforms: waveforms)
+        func block(start: Double) -> [Quad] {
+            let timeline = Timeline(width: 1200, height: 200, start: start)
+            return timeline.background(
+                beatsInBars: [], parts: BandPart.all(in: song.parts), selected: 2, page: page, blocks: blocks,
+                waveforms: waveforms
+            ).filter { $0.shape.x > 0 || $0.color.w == 0.9 }
+        }
+        // From bar 2 to bar 3, all in view.
+        let whole = block(start: 0)
+        let edge = try XCTUnwrap(whole.last)
+        XCTAssertEqual(edge.frame, SIMD4(100, 3, 100, 93))
+        XCTAssertEqual(edge.shape, SIMD2(5, 1))
+        let columns = whole.filter { $0.color.w == 0.9 }
+        XCTAssertEqual(columns.count, 100)
+        let bottoms = columns.map { $0.frame.y + $0.frame.w }
+        XCTAssertEqual(bottoms[50], 95, accuracy: 0.01)
+        XCTAssertLessThan(bottoms[0], 93.5, "sticks out of the corner")
+        XCTAssertEqual(bottoms[0], bottoms[99], accuracy: 0.01)
+
+        // Half of it scrolled away to the left: that end's corners are too.
+        let cut = block(start: 1.5)
+        let cutEdge = try XCTUnwrap(cut.last)
+        XCTAssertEqual(cutEdge.frame.x, -6)
+        XCTAssertEqual(cutEdge.frame.x + cutEdge.frame.z, 50)
+        let left = try XCTUnwrap(cut.first { $0.color.w == 0.9 })
+        XCTAssertEqual(left.frame.x, 0)
+        XCTAssertEqual(left.frame.y + left.frame.w, 95, accuracy: 0.01)
+    }
+
     func testWaveformsKeepTheirShapeAsTheyScroll() {
         let song = recordedSong([clip(20, take: 10)])
         let layout = SongFile.Layout(sections: [], clips: [.init(id: 20, start: 0, end: 480_000)])
@@ -242,6 +281,16 @@ final class LogicTests: XCTestCase {
         }
     }
 
+    func testTheBarUnderThePointerIsTheOneDrawnThere() {
+        for start in [0.0, 3.37] {
+            let timeline = Timeline(width: 1_001, height: 40, start: start)
+            for bar in [0.0, 4.5, 12.25] {
+                XCTAssertEqual(timeline.bar(atX: timeline.x(ofBar: bar)), bar, accuracy: 1e-9)
+            }
+        }
+        XCTAssertEqual(Timeline(width: 0, height: 0).bar(atX: 5), 0)
+    }
+
     func testSectionsAreCommandsWhateverTheyAreCalled() {
         let sections = ["Track", "Chorus", "Bridge", "Chorus"].enumerated().map {
             SongSection(id: UInt64($0), name: $1, firstBar: 8 * $0 + 1, bars: 8)
@@ -251,7 +300,7 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(
             Command.matching("go to chorus", in: all).map(\.title),
             ["Go to Chorus at bar 9", "Go to Chorus at bar 25"])
-        XCTAssertEqual(Command.matching("bridge", in: all).map(\.action), [.section(2)])
+        XCTAssertEqual(Command.matching("bridge", in: all).map(\.action), [.section(2), .choose(2)])
     }
 
     func testTemposAreWrittenWithoutNeedlessDecimals() {

@@ -435,3 +435,64 @@ fn a_session_keeps_nothing_unless_told_to() {
     rig.silence(64);
     assert!(rig.ctl.retrospective().is_none());
 }
+
+/// Tenths of a second of a level, each stretch with the transport `Some`where
+/// or standing still.
+fn stretches(all: &[(usize, f32, Option<u64>)]) -> RetrospectiveReader {
+    let (mut tap, reader) = keep(2, 60);
+    let tenth = RATE as usize / 10;
+    let silent = vec![0.0; tenth];
+    for &(tenths, level, from) in all {
+        let audio = vec![level; tenth];
+        for n in 0..tenths {
+            let (moved, at) = from.map_or((0, 0), |p| (tenth, p + (n * tenth) as u64));
+            // Only the second channel hears it.
+            tap.push(&[&silent, &audio], &[], tenth, moved, at);
+        }
+    }
+    reader
+}
+
+fn just_played(all: &[(usize, f32, Option<u64>)]) -> Option<(usize, usize, Option<u64>)> {
+    let played = stretches(all).take(u64::MAX).played()?;
+    let tenth = RATE as usize / 10;
+    assert_eq!((played.start % tenth, played.frames % tenth), (0, 0));
+    let position = played.position.map(|p| p / tenth as u64);
+    Some((played.start / tenth, played.frames / tenth, position))
+}
+
+#[test]
+fn what_was_just_played_is_found_without_the_silence_around_it() {
+    const LOUD: f32 = 0.1;
+    const ROOM: f32 = 0.001;
+    let song = |tenths: u64| Some(tenths * RATE / 10);
+
+    assert_eq!(just_played(&[]), None);
+    assert_eq!(just_played(&[(100, ROOM, None), (50, ROOM, song(0))]), None);
+
+    // While stopped: half a second is left on each side.
+    let riff = [(100, ROOM, None), (40, LOUD, None), (100, ROOM, None)];
+    assert_eq!(just_played(&riff), Some((95, 50, None)));
+
+    // Along with the song, and then the guitar is put down.
+    let pass = [
+        (100, LOUD, None),
+        (20, ROOM, song(80)),
+        (60, -LOUD, song(100)),
+        (30, ROOM, None),
+        (5, LOUD, None),
+    ];
+    assert_eq!(just_played(&pass), Some((115, 65, Some(95))));
+
+    // Something played after the song counts, however long the song was.
+    let after = [(200, LOUD, song(0)), (30, ROOM, None), (31, LOUD, None)];
+    assert_eq!(just_played(&after), Some((225, 36, None)));
+
+    // Still being played, after going back to the start.
+    let again = [(100, LOUD, song(50)), (40, LOUD, song(0))];
+    assert_eq!(just_played(&again), Some((100, 40, Some(0))));
+
+    // Nothing lasts three seconds: the longest, and of equals the last.
+    let short = [(10, LOUD, None), (20, LOUD, song(7)), (20, LOUD, None)];
+    assert_eq!(just_played(&short), Some((30, 20, None)));
+}

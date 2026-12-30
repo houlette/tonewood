@@ -94,6 +94,7 @@ pub(crate) fn event(
         request_id,
         value0: values[0],
         value1: values[1],
+        value2: 0,
         kind,
         code,
         text: fixed(text),

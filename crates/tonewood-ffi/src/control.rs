@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use tonewood_dsp::{ClickRouting, SampleRate, TempoMap, WavBitDepth, WavError, WavSpec};
@@ -14,7 +15,7 @@ use tonewood_kernel::session::{
 };
 use tonewood_kernel::{
     midi_input, InputAlias, IoAliases, LatchReason, MonitorError, MonitorSettings, OutputAlias,
-    PortAction, SourceInfo, MAX_MIDI_PORTS,
+    Played, PortAction, RetrospectiveReader, SourceInfo, MAX_MIDI_PORTS, RETROSPECTIVE_SECONDS,
 };
 use tonewood_macos::{Error, HardwareConfig, HardwareSession, MidiHub};
 use tonewood_project::Timeline;
@@ -240,6 +241,28 @@ fn count_in(map: &TempoMap, position: u64, beats: u32) -> CountIn {
     }
 }
 
+/// Writes everything `kept` holds to a new file, and says which part of it was
+/// just played.
+fn keep(kept: &RetrospectiveReader, path: &Path) -> Result<Played, Outcome> {
+    let all = kept.take(u64::MAX);
+    let played = all.played().ok_or_else(|| {
+        refused(
+            TONEWOOD_CODE_NOTHING_PLAYED,
+            "nothing was heard in the last two minutes",
+        )
+    })?;
+    all.write_wav(path, WavBitDepth::Float32)
+        .map_err(|e| record_error(&RecordError::Wav(e)))?;
+    Ok(played)
+}
+
+/// The request to keep what was played that is being carried out, on a thread
+/// of its own: it copies and writes some 50 MB.
+struct Keeping {
+    id: u64,
+    thread: JoinHandle<Result<Played, Outcome>>,
+}
+
 struct Open {
     device: Device,
     midi: Option<MidiHub>,
@@ -285,8 +308,8 @@ pub(crate) struct Control {
     song_due: Option<SessionSong>,
     /// The song is being read for the first time.
     loading: bool,
-    /// Counts the devices opened.
-    sessions: u64,
+    /// Counts the songs started afresh; see [`Key`].
+    turns: u64,
     /// The open session has not been given the song's tempo yet.
     tempo_due: bool,
     aliases: IoAliases,
@@ -295,6 +318,7 @@ pub(crate) struct Control {
     alias_file: Option<PathBuf>,
     lists: Lists,
     sequence: u64,
+    keeping: Option<Keeping>,
 }
 
 impl Control {
@@ -309,12 +333,13 @@ impl Control {
             playing: None,
             song_due: None,
             loading: false,
-            sessions: 0,
+            turns: 0,
             tempo_due: false,
             aliases: IoAliases::new(),
             alias_file: None,
             lists: Lists::default(),
             sequence: 0,
+            keeping: None,
         }
     }
 
@@ -364,6 +389,7 @@ impl Control {
 
     pub(crate) fn shut_down(&mut self) {
         self.close();
+        self.answer_keeping(true);
         self.publish();
     }
 
@@ -412,6 +438,10 @@ impl Control {
             },
             Command::PunchOut => self.punch_out(),
             Command::Disarm => self.disarm(),
+            Command::KeepPlayed(path) => match self.keep_played(id, path) {
+                Some(outcome) => outcome,
+                None => return,
+            },
             Command::Monitored { on: true, .. } if self.aliases_pending() => reopen_first(),
             // Else a retry could later undo what this turns on.
             Command::Monitored { on: true, .. } if !self.unmonitor() => {
@@ -536,15 +566,20 @@ impl Control {
             }
             return;
         };
-        let key = Key {
-            song: song.id,
-            session: self.sessions,
+        let key = match self.playing {
+            Some(key) if key.song == song.id => key,
+            _ => {
+                self.turns += 1;
+                let key = Key {
+                    song: song.id,
+                    turn: self.turns,
+                };
+                self.playing = Some(key);
+                self.loading = true;
+                self.hand_over(Some(Box::new(Opening(0))));
+                key
+            }
         };
-        if self.playing != Some(key) {
-            self.playing = Some(key);
-            self.loading = true;
-            self.hand_over(Some(Box::new(Opening(0))));
-        }
         if !self.loader.load(key, song, rate) {
             self.on_news(News {
                 key,
@@ -619,7 +654,6 @@ impl Control {
             Ok((open, midi_note)) => {
                 let values = [u64::from(open.rate_hz), u64::from(open.buffer_frames)];
                 self.open = Some(open);
-                self.sessions += 1;
                 self.tempo_due = self.song.is_some();
                 self.send_tempo();
                 self.load_song();
@@ -675,6 +709,9 @@ impl Control {
                 let mut config = HardwareConfig {
                     sample_rate: rate,
                     buffer_frames,
+                    // Without inputs there would only be MIDI, for which the
+                    // app has no use yet.
+                    retrospective_seconds: retrospective_seconds(&capture_inputs),
                     capture_inputs,
                     aliases: self.aliases.clone(),
                     meters,
@@ -1063,6 +1100,53 @@ impl Control {
         }
     }
 
+    /// `None` when the answer will come later.
+    fn keep_played(&mut self, id: u64, path: PathBuf) -> Option<Outcome> {
+        // Also after a fault: what was played before it is still there.
+        let Some(open) = self.open.as_mut() else {
+            return Some(not_open());
+        };
+        if self.keeping.is_some() {
+            return Some(refused(TONEWOOD_CODE_BUSY, "still keeping the last one"));
+        }
+        let Some(kept) = open.device.controller().retrospective().cloned() else {
+            return Some(record_error(&RecordError::NoCaptureInputs));
+        };
+        let thread = std::thread::Builder::new()
+            .name("tw-keep".to_string())
+            .spawn(move || keep(&kept, &path));
+        match thread {
+            Ok(thread) => {
+                self.keeping = Some(Keeping { id, thread });
+                None
+            }
+            Err(e) => Some(refused(TONEWOOD_CODE_INTERNAL, e)),
+        }
+    }
+
+    /// Answers a request to keep what was played once that is done, or waits
+    /// until it is.
+    fn answer_keeping(&mut self, wait: bool) {
+        let done = |k: &mut Keeping| wait || k.thread.is_finished();
+        let Some(Keeping { id, thread }) = self.keeping.take_if(done) else {
+            return;
+        };
+        match thread.join() {
+            Ok(Ok(played)) => self.shared.events.push(TonewoodEvent {
+                value2: played.position.unwrap_or(TONEWOOD_NO_POSITION),
+                ..event(
+                    TONEWOOD_EVENT_RESULT,
+                    id,
+                    TONEWOOD_CODE_OK,
+                    [played.start as u64, played.frames as u64],
+                    "",
+                )
+            }),
+            Ok(Err(why)) => self.reply(id, why),
+            Err(_) => self.reply(id, refused(TONEWOOD_CODE_INTERNAL, "keeping it failed")),
+        }
+    }
+
     /// Writes captured audio to disk and reports what became of the take.
     fn service(&mut self) {
         let Some(open) = self.open.as_mut() else {
@@ -1197,6 +1281,7 @@ impl Control {
         }
         self.send_song();
         self.drain_midi();
+        self.answer_keeping(false);
         self.publish();
     }
 
@@ -1389,6 +1474,15 @@ impl Control {
                 "applies when the device is next opened; software monitoring is off",
             )
         }
+    }
+}
+
+/// How much to keep without recording.
+pub(crate) fn retrospective_seconds(capture_inputs: &[usize]) -> u32 {
+    if capture_inputs.is_empty() {
+        0
+    } else {
+        RETROSPECTIVE_SECONDS
     }
 }
 

@@ -1,13 +1,19 @@
-/// A filled rectangle, laid out as the Metal shader reads it.
+/// A rectangle, filled or only its edge, laid out as the Metal shader reads it.
 public struct Quad: Equatable {
     /// Left, top, width and height in points from the top left.
     public var frame: SIMD4<Float>
     /// Red, green, blue and opacity, sRGB, not premultiplied.
     public var color: SIMD4<Float>
+    /// The radius of its corners, and how thick its edge is, or 0 to fill it.
+    public var shape: SIMD2<Float>
 
-    public init(x: Double, y: Double, width: Double, height: Double, color: SIMD4<Float>) {
+    public init(
+        x: Double, y: Double, width: Double, height: Double, color: SIMD4<Float>, radius: Double = 0,
+        edge: Double = 0
+    ) {
         frame = SIMD4(Float(x), Float(y), Float(width), Float(height))
         self.color = color
+        shape = SIMD2(Float(radius), Float(edge))
     }
 }
 
@@ -20,6 +26,8 @@ public struct Timeline: Equatable {
     public static let blockInset = 3.0
     /// The strip along the top of a block, for its name.
     public static let nameHeight = 17.0
+    /// Of a block's corners.
+    static let blockRadius = 5.0
 
     public var width: Double
     public var height: Double
@@ -40,6 +48,9 @@ public struct Timeline: Equatable {
 
     /// Where a bar is, from 0 and in parts of a bar.
     public func x(ofBar bar: Double) -> Double { bar * barWidth - scrolled }
+
+    /// Which bar is there, the other way round.
+    public func bar(atX x: Double) -> Double { barWidth > 0 ? (x + scrolled) / barWidth : 0 }
 
     /// Everything behind the playhead, back to front. `beatsInBars` starts with
     /// the first bar that shows, and `page` has all that do.
@@ -83,14 +94,28 @@ public struct Timeline: Equatable {
         let (from, to) = (x(ofBar: block.from).rounded(), x(ofBar: block.to).rounded())
         let (left, right) = (max(0, from), min(width, max(from + 2, to)))
         guard left < right else { return }
-        let (y, wide) = (top + Self.blockInset, right - left)
+        // Where it goes on out of view it has no edge or round corners: they
+        // are drawn, but out of view too.
+        let beyond = Self.blockRadius + 1
+        let outerLeft = from >= 0 && block.start >= page.start ? left : -beyond
+        let outerRight = to <= width && block.end <= page.end ? right : width + beyond
+        let (y, wide) = (top + Self.blockInset, outerRight - outerLeft)
         let tall = max(0, lane - 2 * Self.blockInset - 1)
-        let name = min(tall, Self.nameHeight)
+        let name = block.title.isEmpty ? 0 : min(tall, Self.nameHeight)
         // Amber warns, like everywhere.
         let edge = rgba(block.problem == nil ? color : 0xF7BD27, 1)
-        quads.append(Quad(x: left, y: y, width: wide, height: tall, color: rgba(0x181512, 1)))
-        quads.append(Quad(x: left, y: y, width: wide, height: tall, color: edge * SIMD4(1, 1, 1, 0.14)))
-        quads.append(Quad(x: left, y: y, width: wide, height: name, color: rgba(0x15100D, 1)))
+        let radius = min(Self.blockRadius, wide / 2, tall / 2)
+        let box = { (height: Double, color: SIMD4<Float>, edge: Double) in
+            Quad(x: outerLeft, y: y, width: wide, height: height, color: color, radius: radius, edge: edge)
+        }
+        quads.append(box(tall, rgba(0x181512, 1), 0))
+        quads.append(box(tall, edge * SIMD4(1, 1, 1, 0.14), 0))
+        if name > 0 { quads.append(box(name, rgba(0x15100D, 1), 0)) }
+        // Only the top corners of the name's strip are round.
+        if name > radius, name < tall {
+            quads.append(
+                Quad(x: outerLeft, y: y + radius, width: wide, height: name - radius, color: rgba(0x15100D, 1)))
+        }
 
         let (half, middle) = ((tall - name) / 2 - 1, y + name + (tall - name) / 2)
         if half > 0 {
@@ -100,7 +125,11 @@ public struct Timeline: Equatable {
                 let to = frame(column + 1)
                 defer { from = to }
                 guard let range = block.range(from: from, to: to, waveforms: waveforms) else { continue }
-                let (above, below) = (Double(range.y) * half, Double(-range.x) * half)
+                // The loudest would stick out of the bottom corners.
+                let side = min(Double(column) + 0.5 - outerLeft, outerRight - Double(column) - 0.5)
+                let inside = max(0, radius - side)
+                let room = half + 1 - radius + (radius * radius - inside * inside).squareRoot()
+                let (above, below) = (Double(range.y) * half, min(Double(-range.x) * half, room))
                 quads.append(
                     Quad(
                         x: Double(column), y: middle - max(0.5, above), width: 1,
@@ -108,15 +137,7 @@ public struct Timeline: Equatable {
             }
         }
 
-        quads.append(Quad(x: left, y: y, width: wide, height: 1, color: edge))
-        quads.append(Quad(x: left, y: y + tall - 1, width: wide, height: 1, color: edge))
-        // No edge where it goes on out of view.
-        if from >= 0, block.start >= page.start {
-            quads.append(Quad(x: left, y: y, width: 1, height: tall, color: edge))
-        }
-        if to <= width, block.end <= page.end {
-            quads.append(Quad(x: right - 1, y: y, width: 1, height: tall, color: edge))
-        }
+        quads.append(box(tall, edge, 1))
     }
 
     /// Nil out of view. Not rounded, so that it moves evenly at a slow tempo.

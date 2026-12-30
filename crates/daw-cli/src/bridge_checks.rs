@@ -170,6 +170,11 @@ fn take() -> Result<String, String> {
     in_folder(take_in)
 }
 
+/// The same song kept after it was played, without recording.
+fn keep() -> Result<String, String> {
+    in_folder(keep_in)
+}
+
 fn in_folder(
     check: impl FnOnce(&std::path::Path) -> Result<String, String>,
 ) -> Result<String, String> {
@@ -359,6 +364,66 @@ fn take_in(dir: &std::path::Path) -> Result<String, String> {
     ))
 }
 
+fn keep_in(dir: &std::path::Path) -> Result<String, String> {
+    let studio = studio(dir)?;
+    let bridge = &studio.bridge;
+    let b = bridge.0;
+    // SAFETY: zero is a valid result; live bridge, song and strings throughout.
+    let mut result: TonewoodSongResult = unsafe { std::mem::zeroed() };
+    let path = unsafe { tonewood_song_take_path(studio.song, c"Vocals 1".as_ptr(), &mut result) };
+    if path.is_null() {
+        return Err(format!("the song answered {}", result.code));
+    }
+    bridge.done("play", unsafe { tonewood_play(b) })?;
+    studio.wait("played", &|s| s.transport_frame > 48_000)?;
+    bridge.done("stop", unsafe { tonewood_stop(b) })?;
+    let kept = bridge.done("keep", unsafe { tonewood_keep_played(b, path) })?;
+    let latency = u64::from(bridge.status()?.latency_frames);
+    unsafe {
+        let name = c"Vocals 1".as_ptr();
+        let (first, frames) = (kept.value0 + latency, kept.value1 - latency);
+        tonewood_song_add_played(
+            studio.song,
+            path,
+            1,
+            name,
+            name,
+            kept.value2,
+            first,
+            frames,
+            &mut result,
+        );
+        tonewood_string_free(path);
+        if result.code == TONEWOOD_SONG_OK {
+            tonewood_song_save(studio.song, &mut result);
+        }
+    }
+    if result.code != TONEWOOD_SONG_OK {
+        return Err(format!("the song answered {}", result.code));
+    }
+    let saved = tonewood_project::inspect(dir.join("Play.songproj")).map_err(|e| e.to_string())?;
+    let song = &saved.document.song;
+    let (Some(clip), Some(take)) = (song.clips.last(), song.takes.last()) else {
+        return Err("nothing kept in the song".into());
+    };
+    let file =
+        read_bwf_wav(dir.join("Play.songproj").join(&take.file)).map_err(|e| e.to_string())?;
+    let heard = &file.channels[0][clip.source_offset_frames as usize..];
+    // Past the fade the transport starts with, and before the one it stops with.
+    let (from, to) = (2_000, 46_000);
+    if song.clips.len() != 2 || clip.at != Position::in_song(0) || kept.value2 != 0 {
+        return Err(format!("it is not at the start: {:?}", clip.at));
+    }
+    if clip.length_frames < to as u64 || studio.audio.get(from..to) != heard.get(from..to) {
+        return Err("it does not lie with what was heard".into());
+    }
+    Ok(format!(
+        "{} of {} frames kept without recording, in the song where they were played",
+        clip.length_frames,
+        file.channels[0].len()
+    ))
+}
+
 fn check(name: &'static str, result: Result<String, String>) -> GraphCheck {
     let (passed, detail) = match result {
         Ok(detail) => (true, detail),
@@ -378,5 +443,6 @@ pub fn run_bridge_checks() -> Vec<GraphCheck> {
         check("bridge_lifecycle_simulated", lifecycle()),
         check("bridge_song_playback", song()),
         check("bridge_take_in_song", take()),
+        check("bridge_keep_what_was_played", keep()),
     ]
 }

@@ -2,9 +2,9 @@
 public struct Command: Equatable, Identifiable {
     public enum Action: Equatable {
         case newSong, openSong, songSettings, undo, redo
-        case go(Lens), playOrStop, record, toStart, reverb, setUp, foldTone, edit(BandPart.ID)
+        case go(Lens), playOrStop, record, retake, keepPlayed, toStart, reverb, setUp, foldTone, edit(BandPart.ID)
         case mute(BandPart.ID, Bool), solo(BandPart.ID, Bool), louder(BandPart.ID), quieter(BandPart.ID)
-        case section(SongSection.ID), nextSection, previousSection, showPlayhead
+        case section(SongSection.ID), choose(SongSection.ID), forgetBars, nextSection, previousSection, showPlayhead
     }
 
     public var title: String
@@ -40,7 +40,13 @@ public struct Command: Equatable, Identifiable {
                 title: "Go to \(section.name)" + (shared ? " at bar \(section.firstBar)" : ""),
                 words: "jump section", action: .section(section.id), isCommon: false)
         }
-        return fixed + jumps + edits + mixes
+        let punches = sections.map { section in
+            let shared = sections.contains { $0.name == section.name && $0.id != section.id }
+            return Command(
+                title: "Record only \(section.name)" + (shared ? " at bar \(section.firstBar)" : ""),
+                words: "punch in out choose bars replace fix", action: .choose(section.id), isCommon: false)
+        }
+        return fixed + jumps + punches + edits + mixes
     }
 
     private static let fixed: [Command] = [
@@ -57,6 +63,12 @@ public struct Command: Equatable, Identifiable {
         Command(title: "Go to Stage & Master", key: "⌘4", words: "mix pan faders loudness", action: .go(.stage)),
         Command(title: "Play or stop", key: "Space", words: "start pause", action: .playOrStop),
         Command(title: "Record a take", key: "R", words: "stop punch in mic", action: .record),
+        Command(title: "Try again (retake)", key: "⇧R", words: "redo start over take", action: .retake),
+        Command(
+            title: "Keep what I just played", words: "capture spark retro idea save last", action: .keepPlayed),
+        Command(
+            title: "Forget the chosen bars", key: "Esc", words: "punch clear range selection", action: .forgetBars,
+            isCommon: false),
         Command(title: "Go to the start", words: "rewind beginning top back", action: .toStart),
         Command(title: "Go to the next section", key: "⌥⌘→", words: "jump forward", action: .nextSection),
         Command(title: "Go to the previous section", key: "⌥⌘←", words: "jump back", action: .previousSection),

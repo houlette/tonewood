@@ -14,6 +14,8 @@ public final class Engine {
         public var text: String
         /// Frames in the take that `punchOut` ended.
         public var frames: UInt64 = 0
+        /// What `keepPlayed` found.
+        public var played = Played()
         public var isOK: Bool { code == TONEWOOD_CODE_OK }
     }
 
@@ -66,7 +68,11 @@ public final class Engine {
         while tonewood_poll_event(bridge, &event) == 1 {
             switch event.kind {
             case UInt32(TONEWOOD_EVENT_RESULT):
-                let outcome = Outcome(code: event.code, text: string(event.text), frames: event.value0)
+                var outcome = Outcome(code: event.code, text: string(event.text), frames: event.value0)
+                outcome.played = Played(
+                    first: event.value0, frames: event.value1,
+                    // TONEWOOD_NO_POSITION, which Swift can't see on every system.
+                    position: event.value2 == .max ? nil : event.value2)
                 waiting.removeValue(forKey: event.request_id)?(outcome)
             case UInt32(TONEWOOD_EVENT_SONG):
                 onSong?(
@@ -165,6 +171,13 @@ public final class Engine {
     public func punchOut(done: Completion? = nil) { expect(tonewood_punch_out(bridge), done) }
     public func disarm(done: Completion? = nil) { expect(tonewood_disarm(bridge), done) }
 
+    /// Writes the last two minutes of the inputs that a take records to the new
+    /// file `path`, though nothing was recorded, and finds what was just played
+    /// in them.
+    public func keepPlayed(_ path: String, done: Completion? = nil) {
+        expect(tonewood_keep_played(bridge, path), done)
+    }
+
     public func close(done: Completion? = nil) { expect(tonewood_close_device(bridge), done) }
     public func play(done: Completion? = nil) { expect(tonewood_play(bridge), done) }
     public func stop(done: Completion? = nil) { expect(tonewood_stop(bridge), done) }
@@ -182,6 +195,17 @@ public final class Engine {
     /// the recordings.
     public func setSong(_ song: SongFile?, done: Completion? = nil) {
         expect(tonewood_set_song(bridge, song?.handle), done)
+    }
+
+    /// As `setSong`, but with nothing of a part's recordings in a stretch of
+    /// transport frames: what to play along with while that is recorded anew.
+    public func setSong(
+        _ song: SongFile, without part: BandPart.ID, in stretch: Range<UInt64>, sampleRate: Double,
+        done: Completion? = nil
+    ) {
+        expect(
+            tonewood_set_song_without(
+                bridge, song.handle, part, UInt32(sampleRate), stretch.lowerBound, stretch.upperBound), done)
     }
 
     /// -1 is all "me", 1 all "band".

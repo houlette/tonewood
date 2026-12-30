@@ -235,6 +235,31 @@ fn another_song_takes_over_where_the_transport_is() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The loader only does the last of what it is asked in quick succession, so it
+/// may never hear that the song was away.
+#[test]
+fn a_song_given_again_at_once_still_plays() {
+    let dir = temp("play_again");
+    let audio = recording(96_000);
+    let song = Song::open(&recorded_song(&dir, "River", &audio, SampleRate::Hz48000));
+    let song = song.expect("open");
+    let bridge = speakers();
+    bridge.ok(give(&bridge, song.0));
+    bridge.ok(bridge.play());
+    for _ in 0..50 {
+        bridge.wait_status("playing", |s| s.waiting == 0 && s.transport_frame > 0);
+        bridge.ok(bridge.locate(0));
+        for request in [give(&bridge, null()), give(&bridge, song.0)] {
+            bridge.ok(request);
+        }
+    }
+    bridge.wait_status("playing on", |s| {
+        s.waiting == 0 && s.transport_frame > SETTLED
+    });
+    drop(bridge);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn what_cannot_be_played_is_told() {
     let dir = temp("play_refused");

@@ -10,7 +10,7 @@ use tonewood_dsp::{
 };
 use tonewood_playback::{distance_gains, Player, PlayerAudio, PlayerConfig, FADE_MS};
 use tonewood_project::model::{Extra, TempoPoint};
-use tonewood_project::{Id, Op, Position, Project, Song, PPQ};
+use tonewood_project::{Id, Op, Position, Project, Song, Stretch, PPQ};
 
 use crate::graph_checks::GraphCheck;
 use crate::project_checks::{ensure, run, text, Outcome};
@@ -629,11 +629,66 @@ fn check_many_clips(dir: &Path) -> Outcome {
     Ok("1000 clips of 100 files rendered with 32 open files allowed".into())
 }
 
+/// A take punched into another is heard from the first frame of its stretch to
+/// the last, sample for sample, and the other everywhere else.
+fn check_punch(dir: &Path) -> Outcome {
+    const FRAMES: usize = 200_000;
+    const FADE: usize = 480;
+    // More than a tick at 120 beats a minute.
+    const TICK: usize = 30;
+    let (mut p, bundle) = new_song(dir)?;
+    let part = p.song().parts[1].id;
+    let sounds = [noise(1, FRAMES), noise(2, FRAMES)];
+    let stretch = Stretch {
+        from: 80_000,
+        to: 130_000,
+    };
+    let mut takes = Vec::new();
+    for (i, sound) in sounds.iter().enumerate() {
+        let path = p.take_path("Take").map_err(text)?;
+        let spec = WavSpec::new(SampleRate::Hz48000, 1, WavBitDepth::Float32);
+        write_bwf_wav(&path, &spec, &[sound]).map_err(text)?;
+        let name = format!("Take {i}");
+        takes.push(match i {
+            0 => p.place_take(&path, part, &name, "Recorded", 0, WAIT),
+            _ => p.punch_take(&path, part, &name, "Punched in", 0, stretch, WAIT),
+        });
+    }
+    let first = takes.swap_remove(0).map_err(text)?;
+    takes.swap_remove(0).map_err(text)?;
+    let play = |song: &Song| -> Result<Vec<f32>, String> {
+        let (mut player, mut audio) = open(&bundle, song, 0)?;
+        let [left, _] = render(&mut player, &mut audio, 256)?;
+        Ok(left)
+    };
+    let out = play(p.song())?;
+    ensure(out.len() >= FRAMES, "the render is too short")?;
+    let (from, to) = (stretch.from as usize, stretch.to as usize);
+    let others = [0..from - FADE - TICK, to + TICK..FRAMES];
+    ensure(
+        others.into_iter().all(|r| out[r.clone()] == sounds[0][r]),
+        "the first take changed outside the stretch",
+    )?;
+    let inside = from + TICK..to - FADE - TICK;
+    ensure(
+        out[inside.clone()] == sounds[1][inside],
+        "the punched take is not what was recorded",
+    )?;
+    // Choosing the first take there again leaves it as if never cut.
+    p.choose_take("Chosen", first, stretch).map_err(text)?;
+    ensure(
+        play(p.song())?[..FRAMES] == sounds[0],
+        "a take put back together is not what was recorded",
+    )?;
+    Ok("null outside, inside and once undone by choice".to_string())
+}
+
 pub fn run_playback_checks() -> Vec<GraphCheck> {
     vec![
         run("playback_one_clip_null", check_null),
         run("playback_placement", check_placement),
         run("playback_crossfade_power", check_crossfade),
+        run("playback_punch_and_comp", check_punch),
         run("playback_block_and_workers", check_blocks),
         run("playback_locate", check_locate),
         run("playback_transport_fades", check_transport_fades),

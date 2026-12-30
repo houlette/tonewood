@@ -139,6 +139,7 @@ impl SimDevice {
             OUTPUTS,
         );
         let session = SessionConfig {
+            retrospective_seconds: crate::control::retrospective_seconds(&config.capture_inputs),
             capture_inputs: config.capture_inputs,
             chunk_frames: frames,
             meters: config.meters,

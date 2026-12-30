@@ -83,9 +83,14 @@ struct TopBar: View {
                 .help("Play or stop (Space)")
             HStack(spacing: 2) {
                 Button(recordTitle) { model.recordOrStop() }
-                    .buttonStyle(ShellButtonStyle(recording: model.recording == .on))
+                    .buttonStyle(ShellButtonStyle(recording: model.isLive))
                     .disabled(model.recording == .finishing)
-                    .help("Record \(model.takeName), or stop (R)")
+                    .help("Record \(model.takeName)\(model.stretchName.map { " in \($0) only" } ?? ""), or stop (R)")
+                Button("↺") { model.retake() }
+                    .buttonStyle(ShellButtonStyle())
+                    .disabled(!model.canRetake)
+                    .help("Try again: set this take aside and record it anew (⇧R)")
+                    .accessibilityLabel("Try again")
                 Button("▾") { showsRecordChoices.toggle() }
                     .buttonStyle(ShellButtonStyle())
                     .disabled(model.recording != .off)
@@ -130,7 +135,7 @@ struct TopBar: View {
         switch model.recording {
         case .off: "○ Record"
         case .countIn: "○ Cancel"
-        case .on: "● Recording"
+        case .on: model.punchTitle.map { "○ \($0)" } ?? "● Recording"
         case .finishing: "Saving…"
         }
     }

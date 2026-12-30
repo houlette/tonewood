@@ -40,6 +40,14 @@ struct HeadphonesView: View {
 /// Chooses the part a take goes on and the input it comes from.
 struct RecordView: View {
     @Bindable var model: AppModel
+    private static let lastBar = 9_999
+
+    private var explanation: String {
+        guard let bars = model.stretchName else {
+            return "The take starts at the bar the playhead is in, after counting one bar in."
+        }
+        return "You play along before and after \(bars), and only \(bars) will change. It stops by itself."
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -55,7 +63,33 @@ struct RecordView: View {
                 }
                 .disabled(model.reopening)
             }
-            Text("The take starts at the bar the playhead is in, after counting one bar in.")
+            Toggle(
+                "Only some bars",
+                isOn: Binding {
+                    model.stretch != nil
+                } set: { only in
+                    if only {
+                        model.choose(bars: model.position.bar, to: model.position.bar)
+                    } else {
+                        model.forgetBars()
+                    }
+                }
+            )
+            .disabled(model.song == nil)
+            if let bars = model.stretch {
+                Stepper(
+                    "From bar \(bars.lowerBound)",
+                    value: Binding { bars.lowerBound } set: { model.choose(bars: $0, to: max($0, bars.upperBound)) },
+                    in: 1...Self.lastBar)
+                Stepper(
+                    "To bar \(bars.upperBound)",
+                    value: Binding { bars.upperBound } set: { model.choose(bars: min(bars.lowerBound, $0), to: $0) },
+                    in: 1...Self.lastBar)
+                Picker("Play along for", selection: Binding { model.runUp } set: { model.setRunUp($0) }) {
+                    ForEach(AppModel.runUps, id: \.self) { Text($0 == 1 ? "1 bar" : "\($0) bars").tag($0) }
+                }
+            }
+            Text(explanation)
                 .foregroundStyle(Theme.faint)
                 .fixedSize(horizontal: false, vertical: true)
         }

@@ -281,3 +281,64 @@ fn an_unplugged_interface_leaves_what_was_recorded() {
     b.ok(b.close());
     assert!(!file.exists());
 }
+
+/// What the player plays along with has a hole where the punch goes, and what
+/// is punched in is heard there and nowhere else.
+#[test]
+fn a_punch_goes_into_the_hole_left_for_it() {
+    /// A crossfade, and a tick or two.
+    const EDGE: usize = 600;
+    let s = studio("punch", 200_000);
+    let b = &s.bridge;
+    let part = s.song.json()["song"]["clips"][0]["part"].as_u64().unwrap();
+    let (from, to) = (60_000, 100_000);
+    b.wait_event(TONEWOOD_EVENT_SONG);
+    let record = |file: &Path| {
+        b.ok(b.locate(0));
+        b.ok(b.arm(file));
+        b.ok(b.start_take(0));
+        s.play_on(130_000);
+        s.finish();
+        // The loop is a block late.
+        samples(file).split_off(128)
+    };
+    b.ok(b.give_without(&s.song, part, from as u64, to as u64));
+    b.wait_event(TONEWOOD_EVENT_SONG);
+    let file = s.song.take_path("Punch");
+    let along = record(&file);
+    assert!(along[SETTLED..from - EDGE] == s.audio[SETTLED..from - EDGE]);
+    assert!(along[from + EDGE..to - EDGE].iter().all(|&x| x == 0.0));
+    assert!(along[to + EDGE..120_000] == s.audio[to + EDGE..120_000]);
+    assert_eq!(s.clips(), 1);
+
+    // It heard nothing there, so nothing is what it brings.
+    s.song
+        .add_punched(&file, part, 128, from as u64, to as u64)
+        .expect("punched");
+    assert_eq!(s.clips(), 3);
+    b.ok(b.give(&s.song));
+    b.wait_event(TONEWOOD_EVENT_SONG);
+    let check = s.dir.join("check.wav");
+    let after = record(&check);
+    assert!(after[SETTLED..from - EDGE] == s.audio[SETTLED..from - EDGE]);
+    assert!(after[from + EDGE..to - EDGE].iter().all(|&x| x == 0.0));
+    assert!(after[to + EDGE..120_000] == s.audio[to + EDGE..120_000]);
+
+    // The first take chosen again fills the hole.
+    let first = s.song.json()["song"]["takes"][0]["id"].as_u64().unwrap();
+    s.song
+        .choose(first, from as u64, to as u64)
+        .expect("chosen");
+    assert_eq!(s.clips(), 1);
+    b.ok(b.give(&s.song));
+    b.wait_event(TONEWOOD_EVENT_SONG);
+    std::fs::remove_file(&check).expect("remove");
+    let whole = record(&check);
+    assert!(whole[SETTLED..120_000] == s.audio[SETTLED..120_000]);
+
+    assert_eq!(b.give_without(&s.song, 999, 0, 1), 0);
+    assert_eq!(
+        s.song.choose(999, 0, 48_000).expect_err("no take").0,
+        TONEWOOD_SONG_REFUSED
+    );
+}

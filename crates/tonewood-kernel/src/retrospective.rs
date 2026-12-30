@@ -39,6 +39,11 @@ const MARKS: usize = 4096;
 const MARK_WORDS: usize = 4;
 /// Frame (in two halves), message, port.
 const EVENT_WORDS: usize = 4;
+/// What counts as playing: -50 dBFS, above a quiet room and below soft picking.
+const HEARD: f32 = 0.003_162;
+/// A stretch with this many tenths of a second of sound is something played,
+/// and not a guitar being put down.
+const PLAYED_TENTHS: usize = 30;
 /// Song position of a mark while the transport stands still.
 const STILL: u64 = u64::MAX;
 
@@ -290,6 +295,17 @@ pub struct Span {
     pub position: Option<u64>,
 }
 
+/// The part of a capture in which something was played.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Played {
+    /// First frame, counted from the start of the capture.
+    pub start: usize,
+    pub frames: usize,
+    /// Song position of the first frame; `None` if it was played while the
+    /// transport stood still.
+    pub position: Option<u64>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CapturedMidi {
     /// Frame, counted from the start of the capture. A release added at the
@@ -392,6 +408,49 @@ impl Retrospective {
             .iter()
             .rev()
             .find_map(|span| Some(span.position? as i64 - span.start as i64))
+    }
+
+    /// What was just played: the last stretch, with the song or without, that
+    /// holds three seconds of sound, or else the one that holds most. Silence
+    /// before and after is left out, but for half a second. `None` if there is
+    /// no sound in the audio at all.
+    pub fn played(&self) -> Option<Played> {
+        let rate = self.sample_rate.as_hz() as usize;
+        let (tenth, margin) = (rate / 10, rate / 2);
+        let mut most: Option<(usize, Played)> = None;
+        for span in self.spans.iter().rev() {
+            let end = span.start + span.frames;
+            let audio = self
+                .audio
+                .get(span.start * self.channels..end * self.channels)?;
+            let mut heard = audio
+                .chunks((tenth * self.channels).max(1))
+                .enumerate()
+                .filter(|(_, part)| part.iter().any(|s| s.abs() >= HEARD))
+                .map(|(n, _)| n);
+            let Some(first) = heard.next() else {
+                continue;
+            };
+            let (mut tenths, mut last) = (1, first);
+            for n in heard {
+                (tenths, last) = (tenths + 1, n);
+            }
+            if most.is_some_and(|(before, _)| before >= tenths) {
+                continue;
+            }
+            let skipped = (first * tenth).saturating_sub(margin);
+            let until = ((last + 1) * tenth + margin).min(span.frames);
+            let played = Played {
+                start: span.start + skipped,
+                frames: until - skipped,
+                position: span.position.map(|p| p + skipped as u64),
+            };
+            most = Some((tenths, played));
+            if tenths >= PLAYED_TENTHS {
+                break;
+            }
+        }
+        most.map(|(_, played)| played)
     }
 
     /// Writes the audio to a new Broadcast WAV, stamped with

@@ -100,6 +100,8 @@ public enum SongEdit: Equatable {
     var gesture: String? {
         if case .level(let part, _) = self { "level \(part.id)" } else { nil }
     }
+    /// Takes a recording off the timeline. It stays in the song.
+    case setAside(clip: UInt64, take: String)
 
     /// What undoing it is called.
     var label: String {
@@ -111,6 +113,7 @@ public enum SongEdit: Equatable {
         case .mute(let part, let on): "\(part.shortName) \(on ? "muted" : "unmuted")"
         case .solo(let part, let on): "\(part.shortName) solo \(on ? "on" : "off")"
         case .level(let part, _): "\(part.shortName) level changed"
+        case .setAside(_, let take): "Set aside \(take)"
         }
     }
 
@@ -123,6 +126,7 @@ public enum SongEdit: Equatable {
         case .mute(let part, let on): ["set_mute": ["part": part.id, "mute": on]]
         case .solo(let part, let on): ["set_solo": ["part": part.id, "solo": on]]
         case .level(let part, let centiDb): ["set_level": ["part": part.id, "centi_db": centiDb]]
+        case .setAside(let clip, _): ["remove_clip": ["clip": clip]]
         }
     }
 }
@@ -162,8 +166,19 @@ public final class SongFile: @unchecked Sendable {
             var end: Double
         }
 
+        /// All of a recording, where it was played, heard there or not.
+        struct Take: Decodable, Equatable {
+            var id: UInt64
+            var part: UInt64
+            var start: Int64
+            var end: Double
+            /// Its frame at `start`.
+            var sourceOffsetFrames: Int64
+        }
+
         var sections: [SongSection]
         var clips: [Clip]
+        var takes: [Take] = []
     }
 
     static let layoutRate = Double(TONEWOOD_LAYOUT_RATE)
@@ -254,6 +269,38 @@ public final class SongFile: @unchecked Sendable {
     func addTake(at path: String, to part: BandPart.ID, name: String, latency: UInt32) -> Problem? {
         Self.problem {
             tonewood_song_add_take(handle, path, part, name, "Recorded \(name)", latency, $0)
+        }
+    }
+
+    /// As `addTake`, for one that only counts from transport frame
+    /// `stretch.lowerBound` up to its end, in place of what is there.
+    func addPunched(
+        at path: String, to part: BandPart.ID, name: String, latency: UInt32, in stretch: Range<UInt64>
+    ) -> Problem? {
+        Self.problem {
+            tonewood_song_add_punched(
+                handle, path, part, name, "Punched in \(name)", latency, stretch.lowerBound,
+                stretch.upperBound, $0)
+        }
+    }
+
+    /// Has a recording heard in a stretch of the song, counted at its own
+    /// sample rate, in place of what its part has there.
+    func choose(_ take: Song.Take, in stretch: Range<UInt64>) -> Problem? {
+        Self.problem {
+            tonewood_song_choose_take(
+                handle, "Chose \(take.name)", take.id, stretch.lowerBound, stretch.upperBound, $0)
+        }
+    }
+
+    /// Puts the part of a file that was `played` on `part`, at transport frame
+    /// `start`. Waits for the disk.
+    func addPlayed(
+        _ played: Played, at path: String, to part: BandPart.ID, name: String, start: UInt64
+    ) -> Problem? {
+        Self.problem {
+            tonewood_song_add_played(
+                handle, path, part, name, "Kept \(name)", start, played.first, played.frames, $0)
         }
     }
 

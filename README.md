@@ -2,7 +2,11 @@
 
 **A musician-first native macOS Digital Audio Workstation (DAW)** for solo folk-rock and Americana production—built to capture multi-part vocal harmonies, layered acoustic and electric guitars, live V-Drums, piano, Wurlitzer, and Hammond B3 organ without spreadsheet track sprawl or 1970s patchbay routing.
 
-> **Status:** Phase 1 in progress — P1.1 (Rust workspace, lock-free queues, RTSan gate, headless `daw-cli`) and P1.2 (dynamic RCU-swapped audio DAG, automatic PDC, parallel scheduler) merged; P1.3 (direct-from-disk SSD streaming, BWF capture, sample-accurate click & Tap Tempo) merged; P1.4 (monitoring, CoreAudio and CoreMIDI) implemented, hardware testing pending for `#4`. P2.1 (`#5`) has the C bridge and a first version of the macOS app, which opens, saves and plays songs and records takes into them, but **has not been tried on an audio interface yet**.
+> **Status (2026-12-30):** The sound engine is well ahead of the app.
+>
+> - **Engine:** recording, monitoring, streaming, tempo, the song file, song playback, the studio effects, three instruments, a sampler, the master chain and export are built, and tested automatically without audio hardware. Not all of it can be used in a song yet; each section below says what is missing.
+> - **macOS app:** opens, saves and edits songs, plays their recordings and shows them on a timeline, and records takes into them. You can record over chosen bars, choose between takes, and mute, solo and set the level of each part. It can't move or trim recordings yet, or change the rest of a song's mix.
+> - **Not tested:** nothing has run on an audio interface or MIDI device yet (`#4`), and nobody has judged the sound by ear.
 
 ---
 
@@ -157,9 +161,17 @@ Recordings play as mixed in the song file, and edits are heard without stopping.
 
 Every change saves itself. The app opens the last song when it starts, and asks before quitting if changes could not be saved.
 
-**Recording:** Record (`R`) counts one bar in and then records on the selected part, from the start of the bar the playhead is in, until Record, Stop or Space. The menu beside it chooses the part and the input, or a pair for stereo. The take is recorded straight into the song's folder and placed where it was played, moved earlier by the latency the interface reports. Undo takes it out of the song and never deletes the file. A take that is cut short by the interface or a full disk is kept up to there. While recording, the song and the interface can't be changed. A second take on the same part plays along with the first; choosing between takes is still to come (`#8`).
+**Recording:** Record (`R`) counts one bar in and then records on the selected part, from the start of the bar the playhead is in, until Record, Stop or Space. The menu beside it chooses the part and the input, or a pair for stereo. The take is recorded straight into the song's folder and placed where it was played, moved earlier by the latency the interface reports. Undo takes it out of the song and never deletes the file. A take that is cut short by the interface or a full disk is kept up to there. While recording, the song and the interface can't be changed. A second take on the same part plays along with the first until you choose between them.
 
-**What does not:** editing recordings, zooming the timeline, and showing a song's words and chords. The layout follows the UI prototype.
+**Try again** (`Shift+R`, the ↺ beside Record, or `Cmd+K`) plays the same bars again with one press, while recording or after a take: it sets the last take on the selected part aside, goes back to the bar it started in, counts in and records the next. During the count-in it only starts the count over. A take set aside is off the timeline but stays in the song and its folder, and undo brings it back.
+
+**Only some bars:** drag across bars on Sculpt's ruler, pick "Record only Chorus" in `Cmd+K`, or name them in the menu beside Record. Record then goes to one to four bars before them, plays the part's old recording up to there, records those bars and stops by itself after playing on for as long. If there is no bar before them, one is counted in. The old recording gives way with a 10 ms equal-power crossfade at each end; nothing outside the bars changes. The screen is red only during the bars themselves. Stopping before them leaves the song as it was. `Esc` forgets the bars.
+
+**Choosing between takes:** under the timeline, Sculpt shows every take of the selected part in a lane of its own, dimmed where another is heard. Drag across one to use it there, to the nearest beat, or press "Use here" for the chosen bars and "Use all" without any. Each choice is one undo step, and no recording is ever deleted. A take of a punch can be used outside its bars too, as far as it was played. Recordings on a lane within a part, such as a harmony, are left alone, and recording in a loop is not there yet (`#8`).
+
+**Keeping what you just played:** while the interface is connected, the last two minutes of the input chosen for recording are held in memory, whether you record or not. "Keep what I just played" (in Write, the Transport menu and `Cmd+K`) puts the last stretch that holds a few seconds of sound on the selected part: where it was played, if that was along with the song, or else at the start of the bar the playhead is in. The file in the song's folder holds all of the two minutes. Choosing another input or connecting again starts afresh. Nothing reaches the disk unless you ask.
+
+**What does not:** moving and trimming recordings, zooming the timeline, and showing a song's words and chords. The layout follows the UI prototype.
 
 The app has no logic for audio: `app/Shell` asks the Rust engine through the bridge below and holds what the windows show, `app/UI` draws it, `app/App` starts it. `app/Shell` has no UI in it and is also tested on Linux:
 
@@ -177,6 +189,7 @@ On a Mac, `TONEWOOD_PICTURES=<folder> swift test` also saves a picture of every 
 - **Safety** stays with the session: the bridge only retries a punch-in while the speakers are muting. A new input kind or output role on an open device applies at the next open; until then the status says so, software monitoring is switched off (a take in progress carries on), and arm, punch-in and turning monitoring on are refused. Saving labels never replaces a file that was not loaded first.
 - **Songs** (`tonewood_song_*`) are handles beside the bridge: create, open, edit, undo, save, and the song as JSON. For drawing, they also give where sections and clips lie, when bars go by, and a recording's waveform piece by piece. Those that wait for the disk say so, and belong on a thread that may wait. Handed to the bridge, a song plays, with its tempo map driving the click. A thread of its own reads songs and takes in edits, so that no disk holds up Stop or a take. Until a song is ready the transport waits (`waiting` in the status), so the click and the recordings start on the same frame, and `TONEWOOD_EVENT_SONG` tells which recordings cannot be played.
 - **Takes:** `tonewood_start_take` starts the armed take and the transport on the same frame, after a count-in on the song's own click. `tonewood_song_take_path` gives a free file in the song's folder, and `tonewood_song_add_take` places the finished take there, less `latency_frames` from the status. That is what the device reports; it has not been compared with a measured round trip.
+- **Without recording:** `tonewood_keep_played` writes the last two minutes of the capture inputs to a file, on a thread of its own, and says which part of it was just played and where; `tonewood_song_add_played` puts that part in the song.
 - **Events** that are never polled are eventually dropped and counted. Read meters and events from one place each, since reading consumes them.
 - **Simulated device** (`tonewood-simulated`): listed only when asked for at creation and marked as simulated, for tests, previews and Linux. Its inputs are silent, or loop its outputs back.
 - The header is generated: `TONEWOOD_WRITE_HEADER=1 cargo test -p tonewood-ffi --test c_abi` rewrites it, and the same test fails if it is stale.
@@ -202,16 +215,19 @@ cargo run -p daw-cli -- project info "River.songproj"    # section start times
 cargo run -p daw-cli -- project click "River.songproj" --out test-renders/headphones.wav --cues
 ```
 
-### Retrospective Capture (P2.4, headless)
+### Retrospective Capture (P2.4)
 
 `tonewood-kernel/src/retrospective.rs` keeps the last 120 seconds of the recording inputs and all MIDI, so something played without recording can still be taken. A hardware session does this once `SessionConfig::retrospective_seconds` is set, armed or not, playing or stopped.
 
 - **Taking it** copies the audio while the audio thread keeps writing; neither waits for the other. Nothing is removed, so it can be taken again, also after a device fault.
 - **Its place in the song:** the transport's starts, stops and jumps are noted. `position()` lines the capture up with the last stretch played along with the song, and `write_wav` stamps it into a new Broadcast WAV. If the transport stood still throughout, there is no place.
+- **What was just played:** `played()` finds the last stretch, with the song or without, that holds three seconds of sound above -50 dBFS, or else the one that holds most, and leaves out the silence around it. The level and the length were chosen by judgment.
 - **MIDI** is cut so that it plays by itself: pedals, controllers, program and bend start as they were, a key already down at the start is left out, and what is still down at the end is let go.
 - **Memory:** 24 MB for each recording input at 48 kHz (125 seconds, five of them spare for copying), and 2 MB for 131,072 MIDI events. If more were played, the oldest are gone and the capture says so.
 
-**Not there yet:** the app does not switch it on, and it has no button. Songs cannot hold MIDI yet, so captured MIDI is only available in memory. The place in the song is not corrected for the interface's latency, as the app does for a take. It has not run on an audio interface.
+The app keeps audio with it (see "Keeping what you just played" above), corrected for the latency the interface reports.
+
+**Not there yet:** the app does not use the captured MIDI. It has not run on an audio interface.
 
 ### Playing a song (P4.1)
 
@@ -511,7 +527,7 @@ cargo run -p daw-cli -- gain --input snare-bottom.wav \
   --output test-renders/snare-bottom-flipped.wav --gain -3 --invert both
 ```
 
-It flips polarity only: it does not shift a microphone in time or turn its phase by part of a cycle. There is no limiter in it. **No song uses it yet**, as with the EQ and the compressor.
+It flips polarity only: it does not shift a microphone in time or turn its phase by part of a cycle. There is no limiter in it. **No song can use it yet.**
 
 ### The streaming multi-sampler (P3.5, headless)
 
