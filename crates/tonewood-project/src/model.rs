@@ -340,6 +340,7 @@ pub struct Arrangement {
 pub struct FadeOut {
     pub start_ticks_before_end: i64,
     pub end_ticks_before_end: i64,
+    /// `linear` or `exponential`; any other plays as `linear`.
     pub shape: String,
     #[serde(flatten)]
     pub extra: Extra,
@@ -422,7 +423,9 @@ pub struct Line {
 pub struct Target {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<Id>,
-    /// `level`, `pan`, ... Not interpreted yet.
+    /// Of a part `level`, `pan`, `distance` or `mute` (1 is muted), of a lane
+    /// `blend`, in the units of the fields of the same names. Playback leaves
+    /// out any other and says so.
     pub control: String,
     #[serde(flatten)]
     pub extra: Extra,
@@ -451,7 +454,8 @@ pub struct SnapshotValue {
     pub extra: Extra,
 }
 
-/// Reserved (Spec Section 8.1): stored, not evaluated.
+/// Values that replace the song's own in the sections it is assigned to (Spec
+/// Section 8.1). A control it does not list keeps the song's.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MixSnapshot {
     pub id: Id,
@@ -462,7 +466,7 @@ pub struct MixSnapshot {
     pub extra: Extra,
 }
 
-/// Reserved: the snapshot used for a section in one arrangement.
+/// The snapshot used for a section in one arrangement.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SnapshotAssignment {
     pub id: Id,
@@ -473,7 +477,8 @@ pub struct SnapshotAssignment {
     pub extra: Extra,
 }
 
-/// Reserved: a section adjustment in one arrangement.
+/// A section adjustment in one arrangement: added to whatever the control is at
+/// there, or for a switch the setting itself.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Adjustment {
     pub id: Id,
@@ -493,8 +498,9 @@ pub struct CurvePoint {
     pub extra: Extra,
 }
 
-/// Reserved: an automation curve in one arrangement, relative to a section or
-/// to the song start.
+/// An automation curve in one arrangement, relative to a section or to the song
+/// start: straight lines between its points, which are in tick order. Several on
+/// one tick are a jump.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Curve {
     pub id: Id,

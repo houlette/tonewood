@@ -14,26 +14,50 @@ use tonewood_kernel::{
     DEFAULT_SMOOTHING_MS,
 };
 
+use crate::automation::{SongFade, StripCurves};
 use crate::carve::SharedCarve;
+use crate::envelope::Envelope;
 use crate::ring::Ring;
 use crate::room::SharedRoom;
 
-/// One smoothed gain.
+/// Something that changes over the song, with a number no other edit's has.
+/// Kept as long as an edit leaves it alone.
+#[derive(Debug)]
+pub(crate) struct Moving<T> {
+    /// Never 0.
+    pub revision: u64,
+    pub curve: T,
+}
+
+/// One gain: either smoothed towards a target, or following the song.
 pub(crate) struct Control {
     target: AtomicF32,
     /// Touched only by the audio thread.
-    smoother: UnsafeCell<OnePoleSmoother>,
+    state: UnsafeCell<ControlState>,
 }
 
-// SAFETY: `target` is atomic and `smoother` belongs to the one audio thread.
+struct ControlState {
+    smoother: OnePoleSmoother,
+    /// The [`Moving`] it follows, 0 for the target.
+    revision: u64,
+    /// What is left of the way from where an edit found it.
+    glide: OnePoleSmoother,
+}
+
+// SAFETY: `target` is atomic and `state` belongs to the one audio thread.
 unsafe impl Sync for Control {}
 unsafe impl Send for Control {}
 
 impl Control {
-    pub fn new(value: f32, rate: SampleRate) -> Self {
+    /// Starts settled at `value`, or on what the song has under `revision`.
+    pub fn new(value: f32, revision: u64, rate: SampleRate) -> Self {
         Self {
             target: AtomicF32::new(value),
-            smoother: UnsafeCell::new(OnePoleSmoother::new(value, DEFAULT_SMOOTHING_MS, rate)),
+            state: UnsafeCell::new(ControlState {
+                smoother: OnePoleSmoother::new(value, DEFAULT_SMOOTHING_MS, rate),
+                revision,
+                glide: OnePoleSmoother::new(0.0, DEFAULT_SMOOTHING_MS, rate),
+            }),
         }
     }
 
@@ -48,22 +72,73 @@ impl Control {
     #[nonblocking]
     pub unsafe fn ramp(&self, out: &mut [f32]) {
         let target = self.target.load(Ordering::Relaxed);
-        // SAFETY: the caller is the only user of the smoother.
-        let smoother = unsafe { &mut *self.smoother.get() };
+        // SAFETY: the caller is the only user of the state.
+        let state = unsafe { &mut *self.state.get() };
+        state.revision = 0;
         for gain in out {
-            *gain = smoother.next_value(target);
+            *gain = state.smoother.next_value(target);
         }
     }
 
-    /// Jumps to the target; for when nothing is sounding.
+    /// Whether it is settled at `value` and following nothing.
     ///
     /// # Safety
     /// Audio thread only.
     #[nonblocking]
-    pub unsafe fn snap(&self) {
+    pub unsafe fn is_idle_at(&self, value: f32) -> bool {
+        // SAFETY: as in `ramp`.
+        let state = unsafe { &*self.state.get() };
+        state.revision == 0 && state.smoother.current() == value
+    }
+
+    /// Takes over the gains the song has for the next `gains.len()` frames, from
+    /// `revision`. They are left exactly as they are, but for a short glide
+    /// from where the gain was after an edit has changed them.
+    ///
+    /// # Safety
+    /// Audio thread only.
+    #[nonblocking]
+    pub unsafe fn follow(&self, revision: u64, gains: &mut [f32]) {
+        let (Some(&first), Some(&last)) = (gains.first(), gains.last()) else {
+            return;
+        };
+        // SAFETY: as in `ramp`.
+        let state = unsafe { &mut *self.state.get() };
+        if state.revision != revision {
+            state.revision = revision;
+            let away = state.smoother.current() - first;
+            state.glide.set_target_immediate(away);
+        }
+        let mut now = last;
+        if state.glide.current() != 0.0 {
+            for gain in gains {
+                *gain += state.glide.next_value(0.0);
+                now = *gain;
+            }
+        }
+        state.smoother.set_target_immediate(now);
+    }
+
+    /// Jumps to the target, or to what the song has under `revision`; for when
+    /// nothing is sounding.
+    ///
+    /// # Safety
+    /// Audio thread only.
+    #[nonblocking]
+    pub unsafe fn snap(&self, revision: u64) {
         let target = self.target.load(Ordering::Relaxed);
         // SAFETY: as in `ramp`.
-        unsafe { (*self.smoother.get()).set_target_immediate(target) };
+        let state = unsafe { &mut *self.state.get() };
+        state.smoother.set_target_immediate(target);
+        state.glide.set_target_immediate(0.0);
+        state.revision = revision;
+    }
+}
+
+impl<T> Moving<T> {
+    /// The number of `moving`, 0 for something that stays put.
+    pub fn revision(moving: Option<&Arc<Self>>) -> u64 {
+        moving.map_or(0, |m| m.revision)
     }
 }
 
@@ -71,6 +146,8 @@ pub(crate) struct PlanSource {
     pub ring: Arc<Ring>,
     /// The lane's blend; `None` for clips without a lane.
     pub blend: Option<Arc<Control>>,
+    /// Set if the blend changes over the song.
+    pub blend_curve: Option<Arc<Moving<Envelope>>>,
     /// Index into the parts of the plan.
     pub part: usize,
 }
@@ -79,6 +156,12 @@ pub(crate) struct PlanSource {
 /// left and right of its direct sound, then of what it sends to the room.
 pub(crate) type Strip = [Arc<Control>; STRIP];
 pub(crate) const STRIP: usize = 4;
+
+pub(crate) struct PlanStrip {
+    pub controls: Strip,
+    /// Set if any of it changes over the song.
+    pub curves: Option<Arc<Moving<StripCurves>>>,
+}
 
 /// Where the sound that room is made for comes from: before that part's own
 /// carves and fader, so parts may make room for each other.
@@ -97,15 +180,23 @@ pub(crate) struct PlanCarve {
     /// Index into the parts of the plan: the one that is carved.
     pub part: usize,
     pub tap: Tap,
+    /// Set if the sound it listens to is of a part the song silences at times:
+    /// nobody makes room for what is not heard.
+    pub heard: Option<Arc<Moving<StripCurves>>>,
 }
 
 pub(crate) struct Plan {
     pub sources: Vec<PlanSource>,
-    pub strips: Vec<Strip>,
+    pub strips: Vec<PlanStrip>,
     pub carves: Vec<Arc<SharedCarve>>,
+    /// Each [`PlanCarve::heard`] there is.
+    pub heard: Vec<Arc<Moving<StripCurves>>>,
+    /// The song fade-out, if playback applies it.
+    pub fade: Option<Moving<SongFade>>,
     pub graph: CompiledGraph,
     /// Planar graph inputs: two channels per source, then [`STRIP`] per part
-    /// carrying its fader's ramps.
+    /// carrying its fader's ramps, then two alike per entry of
+    /// `heard`.
     pub staging: Vec<f32>,
     /// Room for a slice per input, refilled each block without allocating.
     pub inputs: Vec<&'static [f32]>,
@@ -115,8 +206,9 @@ pub(crate) struct Plan {
 impl Plan {
     pub fn new(
         sources: Vec<PlanSource>,
-        strips: Vec<Strip>,
+        strips: Vec<PlanStrip>,
         carves: Vec<PlanCarve>,
+        fade: Option<Moving<SongFade>>,
         room: &Arc<SharedRoom>,
         max_frames: usize,
     ) -> Result<Self, GraphError> {
@@ -142,18 +234,31 @@ impl Plan {
             .collect();
         // Each part's sound after its carves, one after another.
         let mut carved = buses.clone();
+        let mut heard = Vec::new();
         for c in &carves {
             // SAFETY: as for the room; each carve is in the list once.
             let node = unsafe { spec.add_shared(Arc::clone(&c.carve) as Arc<dyn SharedProcessor>) };
             spec.connect(carved[c.part], node);
-            match c.tap {
-                Tap::Source(i) => {
-                    spec.connect_with(inputs[i], node, Port::Sidechain, 1.0);
+            let key = match c.tap {
+                Tap::Source(i) => Some(inputs[i]),
+                Tap::Part(i) => Some(buses[i]),
+                Tap::Silent => None,
+            };
+            match (key, &c.heard) {
+                (Some(key), Some(curves)) => {
+                    let ramp = spec.add_node(NodeKind::Input {
+                        first_channel: 2 * (sources.len() + heard.len()) + STRIP * strips.len(),
+                    });
+                    heard.push(Arc::clone(curves));
+                    let gate = spec.add_node(NodeKind::SidechainVca);
+                    spec.connect(key, gate)
+                        .connect_with(ramp, gate, Port::Sidechain, 1.0)
+                        .connect_with(gate, node, Port::Sidechain, 1.0);
                 }
-                Tap::Part(i) => {
-                    spec.connect_with(buses[i], node, Port::Sidechain, 1.0);
+                (Some(key), None) => {
+                    spec.connect_with(key, node, Port::Sidechain, 1.0);
                 }
-                Tap::Silent => {}
+                (None, _) => {}
             }
             carved[c.part] = node;
         }
@@ -173,11 +278,13 @@ impl Plan {
             num_channels: 2,
             max_frames,
         })?;
-        let channels = 2 * sources.len() + STRIP * strips.len();
+        let channels = 2 * (sources.len() + heard.len()) + STRIP * strips.len();
         Ok(Self {
             sources,
             strips,
             carves: carves.into_iter().map(|c| c.carve).collect(),
+            heard,
+            fade,
             graph,
             staging: vec![0.0; channels * max_frames],
             inputs: Vec::with_capacity(channels),

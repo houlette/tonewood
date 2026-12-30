@@ -87,13 +87,16 @@ fn loudness(report: &LoudnessReport) -> String {
     )
 }
 
-/// Renders the active arrangement of `song` to `out`.
+/// Renders the active arrangement of `song` to `out`. The song fade-out comes
+/// after the limiter and is part of the loudness measured.
 pub fn render_song(song: &Path, out: &Path, options: RenderOptions) -> Result<(), String> {
     let found = inspect(song).map_err(|e| format!("{}: {e}", song.display()))?;
     let folder = output_folder(song, out)?;
     let name = out.file_name().ok_or("--out needs a file name")?;
     let config = PlayerConfig {
         sample_rate: options.rate,
+        // Applied below, after the limiter.
+        song_fade: false,
         ..PlayerConfig::default()
     };
     let (mut player, mut audio) =
@@ -155,6 +158,8 @@ pub fn render_song(song: &Path, out: &Path, options: RenderOptions) -> Result<()
         // and as much silence sent after its last, so nothing moves.
         let late = limiter.as_ref().map_or(0, TruePeakLimiter::latency_frames);
         let mut early = late;
+        let fade = player.song_fade();
+        let mut frame = from;
         let (mut l, mut r) = (Vec::with_capacity(BLOCK), Vec::with_capacity(BLOCK));
         let mut master = |left: &[f32], right: &[f32]| {
             for (to, from) in [(&mut l, left), (&mut r, right)] {
@@ -166,7 +171,15 @@ pub fn render_song(song: &Path, out: &Path, options: RenderOptions) -> Result<()
             }
             let skip = early.min(l.len());
             early -= skip;
-            write(&l[skip..], &r[skip..])
+            let (l, r) = (&mut l[skip..], &mut r[skip..]);
+            if let Some(fade) = fade {
+                for ((l, r), frame) in l.iter_mut().zip(r.iter_mut()).zip(frame..) {
+                    let gain = fade.gain_at(frame);
+                    (*l, *r) = (*l * gain, *r * gain);
+                }
+            }
+            frame += l.len() as i64;
+            write(l, r)
         };
         player.render(&mut audio, from, to, BLOCK, &mut master)?;
         let silence = vec![0.0; late];
