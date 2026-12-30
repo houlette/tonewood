@@ -101,12 +101,13 @@ public enum SectionKind: String, CaseIterable, Identifiable {
 }
 
 /// A change to which sections there are, in the active arrangement.
-enum SectionEdit: Equatable {
+enum SectionEdit {
     case add(name: String, ticks: Int, at: Int)
     case move(SongSection, to: Int)
     case duplicate(SongSection)
     case delete(SongSection)
-    case length(SongSection, ticks: Int)
+    /// As long, in the time and as fast as the operations say.
+    case feel(label: String, [[String: Any]])
     /// Another arrangement, which begins as a copy of this one.
     case addArrangement(name: String, id: UInt64)
     case switchTo(Song.Named)
@@ -118,7 +119,7 @@ enum SectionEdit: Equatable {
         case .move(let section, _): "Moved \(section.name.brief)"
         case .duplicate(let section): "Duplicated \(section.name.brief)"
         case .delete(let section): "Deleted \(section.name.brief)"
-        case .length(let section, _): "\(section.name.brief) length changed"
+        case .feel(let label, _): label.brief
         case .addArrangement(let name, _): "Added arrangement \(name.brief)"
         case .switchTo(let to): "Switched to arrangement \(to.name.brief)"
         case .deleteArrangement(let gone): "Deleted arrangement \(gone.name.brief)"
@@ -142,8 +143,7 @@ enum SectionEdit: Equatable {
             [["duplicate_section": ["arrangement": arrangement, "section": section.id]]]
         case .delete(let section):
             [["delete_section": ["arrangement": arrangement, "section": section.id]]]
-        case .length(let section, let ticks):
-            [["set_section_length": ["section": section.id, "length_ticks": UInt64(ticks)]]]
+        case .feel(_, let operations): operations
         case .addArrangement(let name, let id):
             [
                 ["add_arrangement": ["name": name, "copy_of": arrangement] as [String: Any]],
@@ -162,13 +162,6 @@ extension String {
 
 extension Song {
     static let ticksPerQuarter = 960
-
-    /// How long a section would be with this many bars. The ones added or
-    /// taken away are like its last.
-    func ticks(of section: Section, bars: Int, instead of: Int) -> Int {
-        let last = section.signatures?.last.map { TimeSignature(beats: $0.beats, unit: $0.unit) }
-        return section.lengthTicks + (bars - of) * (last ?? section.timeSignature ?? timeSignature).barTicks
-    }
 }
 
 extension Song.TimeSignature {
@@ -211,10 +204,8 @@ extension AppModel {
     public func delete(_ section: SongSection) { arrange(.delete(section)) }
 
     public func setBars(_ bars: Int, of section: SongSection) {
-        guard bars != section.bars, Self.sectionBars.contains(bars),
-            let song, let stored = song.sections.first(where: { $0.id == section.id })
-        else { return }
-        arrange(.length(section, ticks: song.ticks(of: stored, bars: bars, instead: section.bars)))
+        guard bars != section.bars, Self.sectionBars.contains(bars) else { return }
+        setBarCount(bars, of: section)
     }
 
     public func rename(_ section: SongSection, to name: String) {
@@ -271,7 +262,7 @@ extension AppModel {
         arrange(.deleteArrangement(arrangement))
     }
 
-    @discardableResult private func arrange(_ edit: SectionEdit) -> Bool {
+    @discardableResult func arrange(_ edit: SectionEdit) -> Bool {
         guard let arrangement = song?.activeArrangement else {
             tell("Open a song first.")
             return false

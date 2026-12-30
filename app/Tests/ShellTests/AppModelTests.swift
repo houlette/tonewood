@@ -1110,6 +1110,71 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(AppModel(engine: nil, settings: settings, labelFile: labelFile).controls, ControlMap())
     }
 
+    func testASectionHasItsOwnTempoTimeAndEnding() async throws {
+        let model = try makeModel()
+        model.newSong(at: try songURL("Feel"))
+        try await wait(model, "a song") { model.song != nil }
+        model.add(.verse)
+        model.add(.outro)
+        var verse: SongSection { model.sections[0] }
+        var outro: SongSection { model.sections[1] }
+        func points(_ index: Int) -> [[Int?]] {
+            (model.song?.sections[index].tempo ?? []).map { [$0.tick, $0.milliBpm, $0.bend] }
+        }
+        XCTAssertEqual(model.details(of: verse), "")
+        model.setTempo(faster: 4, of: verse)
+        XCTAssertEqual(points(0), [[0, 124_000, nil]])
+        XCTAssertEqual(model.details(of: verse), "124 bpm")
+        model.setSlowing(2, of: outro)
+        XCTAssertEqual(points(1), [[0, 120_000, nil], [7_680, 120_000, 0], [15_360, 90_000, nil]])
+        XCTAssertEqual(model.slowing(of: outro), 2)
+        XCTAssertFalse(model.hasOwnTempo(outro))
+        XCTAssertEqual(model.undoLabel, "Outro ending changed")
+
+        // They go along with the song's, in one step.
+        model.setTempo("100")
+        XCTAssertEqual(points(0), [[0, 104_000, nil]])
+        XCTAssertEqual(points(1), [[0, 100_000, nil], [7_680, 100_000, 0], [15_360, 75_000, nil]])
+        model.undo()
+        XCTAssertEqual(points(0), [[0, 124_000, nil]])
+        XCTAssertEqual(model.song?.tempo, "120")
+
+        // Seven bars and a short one; the next section is one bar line on.
+        model.setLastBar(.init(beats: 2, unit: 4), of: verse)
+        XCTAssertEqual(model.song?.sections[0].lengthTicks, 7 * 3_840 + 1_920)
+        XCTAssertEqual([verse.bars, outro.firstBar], [8, 9])
+        XCTAssertEqual(model.details(of: verse), "last bar 2/4, 124 bpm")
+        model.setSlowing(4, of: verse)
+        XCTAssertEqual(points(0).map { $0[0] }, [0, 4 * 3_840, 7 * 3_840 + 1_920])
+        // Longer or shorter, the end stays the end.
+        model.setBars(3, of: verse)
+        XCTAssertEqual(model.song?.sections[0].lengthTicks, 2 * 3_840 + 1_920)
+        XCTAssertEqual(model.slowing(of: verse), 3)
+        XCTAssertEqual(points(0).map { $0[0] }, [0, 2 * 3_840 + 1_920])
+        XCTAssertEqual([verse.bars, outro.firstBar], [3, 4])
+        model.setBars(1, of: verse)
+        XCTAssertNil(model.lastBar(of: verse))
+        XCTAssertEqual(verse.bars, 1)
+        model.setLastBar(.init(beats: 3, unit: 4), of: verse)
+        XCTAssertEqual(model.message, "Verse 1 is only one bar. Change its time instead.")
+
+        model.setTime(.init(beats: 6, unit: 8), of: outro)
+        XCTAssertEqual(model.song?.sections[1].lengthTicks, 4 * 2_880)
+        XCTAssertEqual(outro.bars, 4)
+        XCTAssertEqual(model.slowing(of: outro), 2)
+        model.setTime(nil, of: outro)
+        XCTAssertNil(model.time(of: outro))
+        model.setTempo("fast", of: outro)
+        XCTAssertEqual(model.message, "A tempo is a number from 20 to 400.")
+        model.setTempo("92,5", of: outro)
+        XCTAssertEqual(model.tempo(of: outro), "92.5")
+        model.setTempo(nil, of: outro)
+        model.run(.slow(outro.id))
+        XCTAssertEqual(points(1), [])
+        model.run(.slow(outro.id))
+        XCTAssertEqual(points(1).count, 3)
+    }
+
     func testSectionsAreMovedWithTheirRecordingsAndWords() async throws {
         let model = try makeModel()
         try await openSimulated(model)

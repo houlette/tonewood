@@ -1190,11 +1190,14 @@ public final class AppModel {
 
     /// Takes a tempo as typed, such as "92.5".
     public func setTempo(_ typed: String) {
+        guard let tempo = Self.tempo(typed) else { return say("A tempo is a number from 20 to 400.") }
+        change { $0.edit(.tempo(milliBpm: tempo), tempoOperations(tempo)) }
+    }
+
+    static func tempo(_ typed: String) -> Int? {
         let number = typed.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespaces)
-        guard let bpm = Double(number), (20...400).contains(bpm) else {
-            return say("A tempo is a number from 20 to 400.")
-        }
-        edit(.tempo(milliBpm: Int((bpm * 1000).rounded())))
+        guard let bpm = Double(number), (20...400).contains(bpm) else { return nil }
+        return Int((bpm * 1000).rounded())
     }
 
     public func setTitle(_ typed: String) {
@@ -1852,6 +1855,9 @@ public final class AppModel {
             guard notRecording() else { return }
             lens = .write
             editingWords = id
+        case .slow(let id):
+            guard let section = sections.first(where: { $0.id == id }) else { return }
+            setSlowing(slowing(of: section) == nil ? 2 : nil, of: section)
         case .newArrangement: addArrangement()
         case .nudge(let how): nudge(how)
         case .nextArrangement: useNextArrangement()

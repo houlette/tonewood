@@ -7,6 +7,9 @@ struct WriteView: View {
     /// The section being named anew.
     @State private var renaming: SongSection?
     @State private var name = ""
+    /// The section being given a tempo.
+    @State private var timing: SongSection?
+    @State private var tempo = ""
 
     var body: some View {
         Panel(title: "Song sheet") {
@@ -37,6 +40,13 @@ struct WriteView: View {
         .alert("Rename section", isPresented: Binding { renaming != nil } set: { if !$0 { renaming = nil } }) {
             TextField("Name", text: $name)
             Button("Rename") { renaming.map { model.rename($0, to: name) } }
+            Button("Cancel", role: .cancel) {}
+        }
+        .alert(
+            "Tempo of \(timing?.name ?? "")", isPresented: Binding { timing != nil } set: { if !$0 { timing = nil } }
+        ) {
+            TextField("Beats a minute", text: $tempo)
+            Button("Set") { timing.map { model.setTempo(tempo, of: $0) } }
             Button("Cancel", role: .cancel) {}
         }
     }
@@ -73,7 +83,9 @@ struct WriteView: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 0) {
                         Text(section.name).font(.system(size: 13)).lineLimit(1)
-                        Text(bars(section)).font(.system(size: 12)).foregroundStyle(Theme.faint)
+                        Text(([bars(section)] + [model.details(of: section)].filter { !$0.isEmpty }).joined(separator: ", "))
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.faint)
                     }
                 }
                 .menuStyle(.button)
@@ -116,12 +128,55 @@ struct WriteView: View {
             Button("One Bar More") { model.setBars(section.bars + 1, of: section) }
             Button("One Bar Less") { model.setBars(section.bars - 1, of: section) }
         }
+        Menu("Tempo") {
+            Toggle("The Song's", isOn: chosen(!model.hasOwnTempo(section)) { model.setTempo(nil, of: section) })
+            Divider()
+            ForEach([2, 4, 6, -2, -4, -6], id: \.self) { by in
+                Button("\(abs(by)) bpm \(by > 0 ? "Faster" : "Slower") Than the Song") {
+                    model.setTempo(faster: by, of: section)
+                }
+            }
+            Button("Other…") {
+                tempo = model.tempo(of: section)
+                timing = section
+            }
+            Divider()
+            Toggle("Steady to the End", isOn: chosen(model.slowing(of: section) == nil) { model.setSlowing(nil, of: section) })
+            ForEach(AppModel.slowings.filter { $0 <= section.bars }, id: \.self) { bars in
+                Toggle(
+                    bars == 1 ? "Slow Down in the Last Bar" : "Slow Down in the Last \(bars) Bars",
+                    isOn: chosen(model.slowing(of: section) == bars) { model.setSlowing(bars, of: section) })
+            }
+        }
+        Menu("Time") {
+            Toggle("The Song's", isOn: chosen(model.time(of: section) == nil) { model.setTime(nil, of: section) })
+            ForEach(AppModel.times, id: \.self) { time in
+                Toggle(
+                    time.description,
+                    isOn: chosen(model.time(of: section) == time) { model.setTime(time, of: section) })
+            }
+        }
+        Menu("Last Bar") {
+            Toggle(
+                "Like the Others", isOn: chosen(model.lastBar(of: section) == nil) { model.setLastBar(nil, of: section) })
+            ForEach(AppModel.times, id: \.self) { time in
+                Toggle(
+                    time.description,
+                    isOn: chosen(model.lastBar(of: section) == time) { model.setLastBar(time, of: section) })
+            }
+        }
+        .disabled(section.bars < 2)
         Button("Rename…") {
             name = section.name
             renaming = section
         }
         Divider()
         Button("Delete") { model.delete(section) }
+    }
+
+    /// A menu item with a tick if it is the one in use.
+    private func chosen(_ on: Bool, choose: @escaping () -> Void) -> Binding<Bool> {
+        Binding { on } set: { _ in choose() }
     }
 
     private func bars(_ section: SongSection) -> String { "\(section.bars) bar\(section.bars == 1 ? "" : "s")" }
