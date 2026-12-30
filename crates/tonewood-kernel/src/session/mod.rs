@@ -3,7 +3,7 @@
 //!
 //! # Signal flow of one block
 //!
-//! raw inputs -> [`crate::CaptureTap`] (before any monitoring);
+//! raw inputs -> [`crate::CaptureTap`] (untouched by any monitoring);
 //! [`crate::StreamVoice`]s -> [`crate::GraphEngine`] -> playback bus; the
 //! [`SongAudio`] on top of it; the click; the MIDI merger; and last the [`crate::MonitorEngine`], the **only**
 //! writer of device outputs. Live input never enters the playback bus: the
@@ -22,7 +22,8 @@
 //! settings. [`SessionController::punch_in`] is refused until the engine has
 //! applied that configuration and, if any captured input is Mic or Unknown, the
 //! latch reports the speakers fully muted. Inputs can only be disarmed after
-//! punch-out.
+//! punch-out. [`SessionController::start_take`] starts the take and the
+//! transport on the same frame, after a count-in.
 //!
 //! # Retrospective Capture
 //!
@@ -222,6 +223,14 @@ enum Command {
         needs_mute: bool,
     },
     PunchOut,
+    /// Starts the transport and the armed take together at `from`, after
+    /// `count_in` frames of click.
+    StartTake {
+        revision: u64,
+        needs_mute: bool,
+        from: u64,
+        count_in: u64,
+    },
     Tone {
         outputs: u64,
         hz: f64,
@@ -262,6 +271,10 @@ struct Shared {
     waiting: AtomicBool,
     song_underruns: AtomicU64,
     commands_done: AtomicU64,
+    /// A take is to start with the transport and has not yet.
+    starting: AtomicBool,
+    /// Frames of its count-in to come.
+    count_in: AtomicU64,
     refused_punch_ins: AtomicU64,
     ping_done: AtomicU64,
     tone_on: AtomicBool,
@@ -270,6 +283,14 @@ struct Shared {
     input_frames: AtomicU64,
     midi_dropped: AtomicU64,
     workgroup_threads: AtomicU64,
+}
+
+/// A take that starts when the transport does.
+struct Starting {
+    revision: u64,
+    needs_mute: bool,
+    /// Frames of count-in to come.
+    count_in: u64,
 }
 
 enum Probe {
@@ -326,6 +347,7 @@ pub struct SessionAudio {
     position: u64,
     /// See [`TransportClock::waiting`].
     waiting: bool,
+    starting: Option<Starting>,
     /// Sample clock of the device since the session started.
     device_frames: u64,
 }
@@ -540,6 +562,7 @@ pub fn build_session(
         playing: false,
         position: 0,
         waiting: false,
+        starting: None,
         device_frames: 0,
     };
     let callback = SessionCallback::new(audio, config.num_inputs, config.num_outputs, chunk);
@@ -574,6 +597,7 @@ impl SessionAudio {
                 out.fill(0.0);
             }
             self.tap.punch_out();
+            self.starting = None;
             self.probe = Probe::Idle;
             self.shared.tone_on.store(false, Ordering::Release);
             self.publish();
@@ -587,7 +611,11 @@ impl SessionAudio {
         let mut start = 0;
         let mut moved = 0;
         while start < frames {
-            let n = (frames - start).min(self.chunk);
+            let mut n = (frames - start).min(self.chunk);
+            // The transport starts on the frame the count-in ends.
+            if let Some(left) = self.counting_in() {
+                n = n.min(usize::try_from(left).unwrap_or(n));
+            }
             moved += self.chunk(inputs, outputs, start, n, time);
             start += n;
         }
@@ -630,6 +658,13 @@ impl SessionAudio {
         self.shared
             .recording
             .store(self.tap.is_recording(), Ordering::Release);
+        // After `recording`, for `SessionController::service_capture`.
+        self.shared
+            .starting
+            .store(self.starting.is_some(), Ordering::Release);
+        self.shared
+            .count_in
+            .store(self.counting_in().unwrap_or(0), Ordering::Relaxed);
         self.shared.workgroup_threads.store(
             self.graph.scheduler().workgroup_joined_workers() as u64,
             Ordering::Relaxed,
@@ -656,13 +691,95 @@ impl SessionAudio {
         self.song_leaving = false;
         self.songs.take_latest(&mut self.song);
         self.shared.song_underruns.store(0, Ordering::Relaxed);
+        let plays = self.playing && self.counting_in().is_none();
         if let Some(song) = self.song.as_mut() {
             song.locate(self.position);
             self.position = song.position();
-            if self.playing {
+            if plays {
                 song.play();
             }
         }
+    }
+
+    /// Frames left of a count-in, if one is running.
+    #[nonblocking]
+    fn counting_in(&self) -> Option<u64> {
+        self.starting
+            .as_ref()
+            .map(|s| s.count_in)
+            .filter(|&n| n > 0)
+    }
+
+    #[nonblocking]
+    fn play_song_and_voices(&mut self) {
+        if let Some(song) = (*self.song).as_mut().filter(|_| !self.song_leaving) {
+            song.play();
+        }
+        for voice in self.voices.iter_mut() {
+            voice.resume();
+        }
+    }
+
+    #[nonblocking]
+    fn halt(&mut self) {
+        self.playing = false;
+        self.waiting = false;
+        if let Some(song) = self.song.as_mut() {
+            song.stop();
+        }
+        for voice in self.voices.iter_mut() {
+            voice.pause();
+        }
+    }
+
+    #[nonblocking]
+    fn locate(&mut self, frame: u64) {
+        self.position = frame;
+        if let Some(song) = self.song.as_mut() {
+            song.locate(frame);
+            self.position = song.position();
+            self.waiting = self.playing;
+        }
+        self.graph.reset();
+        for voice in self.voices.iter_mut() {
+            voice.locate(frame);
+            if self.playing {
+                voice.resume();
+            }
+        }
+    }
+
+    /// Stops a take that was to start, and the transport with it.
+    #[nonblocking]
+    fn cancel_start(&mut self) {
+        if self.starting.take().is_some() {
+            self.halt();
+            self.refuse_take();
+        }
+    }
+
+    #[nonblocking]
+    fn refuse_take(&self) {
+        self.shared
+            .refused_punch_ins
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Starts the armed take at `position`, or counts a refusal.
+    #[nonblocking]
+    fn begin_take(&mut self, revision: u64, needs_mute: bool) -> bool {
+        // The controller checked this; refuse rather than record with open
+        // speakers should that ever be wrong.
+        let safe =
+            self.monitor.applied_now() >= revision && (!needs_mute || self.monitor.muted_now());
+        let begun = safe && self.tap.punch_in(self.position);
+        if begun {
+            // Visible to the controller before the command count.
+            self.shared.recording.store(true, Ordering::Release);
+        } else {
+            self.refuse_take();
+        }
+        begun
     }
 
     #[nonblocking]
@@ -676,59 +793,57 @@ impl SessionAudio {
                     // Until the song has moved it is not known to be ready.
                     self.waiting |= !self.playing && self.song.is_some();
                     self.playing = true;
-                    if let Some(song) = (*self.song).as_mut().filter(|_| !self.song_leaving) {
-                        song.play();
-                    }
-                    for voice in self.voices.iter_mut() {
-                        voice.resume();
+                    // Else the end of the count-in does it.
+                    if self.counting_in().is_none() {
+                        self.play_song_and_voices();
                     }
                 }
                 Command::Stop => {
-                    self.playing = false;
-                    self.waiting = false;
-                    if let Some(song) = self.song.as_mut() {
-                        song.stop();
-                    }
-                    for voice in self.voices.iter_mut() {
-                        voice.pause();
-                    }
+                    self.cancel_start();
+                    self.halt();
                 }
                 Command::Locate(frame) => {
-                    self.position = frame;
-                    if let Some(song) = self.song.as_mut() {
-                        song.locate(frame);
-                        self.position = song.position();
-                        self.waiting = self.playing;
-                    }
-                    self.graph.reset();
-                    for voice in self.voices.iter_mut() {
-                        voice.locate(frame);
-                        if self.playing {
-                            voice.resume();
-                        }
-                    }
+                    self.cancel_start();
+                    self.locate(frame);
                 }
                 Command::Bpm(bpm) => self.click.set_bpm(bpm),
                 Command::PunchIn {
                     revision,
                     needs_mute,
                 } => {
-                    // The controller checked this; refuse rather than record
-                    // with open speakers should that ever be wrong.
-                    // Nor before the song moves: the take would start early.
-                    let safe = !self.waiting
-                        && self.monitor.applied_now() >= revision
-                        && (!needs_mute || self.monitor.muted_now());
-                    if safe && self.tap.punch_in(self.position) {
-                        // Visible to the controller before the command count.
-                        self.shared.recording.store(true, Ordering::Release);
+                    // Not before the song moves: the take would start early.
+                    if self.waiting {
+                        self.refuse_take();
                     } else {
-                        self.shared
-                            .refused_punch_ins
-                            .fetch_add(1, Ordering::Relaxed);
+                        self.begin_take(revision, needs_mute);
                     }
                 }
-                Command::PunchOut => self.tap.punch_out(),
+                Command::PunchOut => {
+                    self.cancel_start();
+                    self.tap.punch_out();
+                }
+                Command::StartTake {
+                    revision,
+                    needs_mute,
+                    from,
+                    count_in,
+                } => {
+                    if self.playing {
+                        self.refuse_take();
+                    } else {
+                        self.locate(from);
+                        self.starting = Some(Starting {
+                            revision,
+                            needs_mute,
+                            count_in,
+                        });
+                        self.playing = true;
+                        self.waiting = true;
+                        if count_in == 0 {
+                            self.play_song_and_voices();
+                        }
+                    }
+                }
                 Command::Tone {
                     outputs,
                     hz,
@@ -764,8 +879,13 @@ impl SessionAudio {
             done += 1;
         }
         if done > 0 {
-            // Before the count, for `SessionController::punch_in`.
+            // Before the count, for `SessionController::settled`.
             self.shared.waiting.store(self.waiting, Ordering::Relaxed);
+            self.shared.playing.store(self.playing, Ordering::Relaxed);
+            self.shared.position.store(self.position, Ordering::Relaxed);
+            self.shared
+                .starting
+                .store(self.starting.is_some(), Ordering::Release);
             self.shared.commands_done.fetch_add(done, Ordering::Release);
         }
     }
@@ -802,16 +922,14 @@ impl SessionAudio {
                 .and_then(|c| c.get(start..c.len().min(start + n)))
                 .unwrap_or(&[])
         });
-        // 1. Capture, before anything can touch the inputs.
+        // 1. What a take records.
         let chosen: [&[f32]; MAX_MONITOR_CHANNELS] = std::array::from_fn(|i| {
             self.capture_inputs
                 .get(i)
                 .and_then(|&ch| raw.get(ch).copied())
                 .unwrap_or(&[])
         });
-        if self.tap.is_recording() {
-            self.tap.push(&chosen, n);
-        }
+        let counting = self.counting_in();
 
         // 2. Streamed voices through the graph to the playback bus.
         let voice_count = self.voices.len();
@@ -853,23 +971,48 @@ impl SessionAudio {
                 }
             }
             next = song.position();
-        } else if self.playing {
+        } else if self.playing && counting.is_none() {
             next = next.saturating_add(n as u64);
         }
         let moved = (next.saturating_sub(self.position) as usize).min(n);
 
-        // 4. Click, for the frames that move it.
+        // 4. Capture. A take that starts with the transport has the frames that
+        // move it, so its first is the one heard at its place.
+        let starting = if moved > 0 {
+            self.starting.take()
+        } else {
+            None
+        };
+        if let Some(start) = starting {
+            if self.begin_take(start.revision, start.needs_mute) {
+                let moving: [&[f32]; MAX_MONITOR_CHANNELS] = std::array::from_fn(|i| {
+                    let input = chosen.get(i).and_then(|c| c.get(n - moved..));
+                    input.unwrap_or(&[])
+                });
+                self.tap.push(&moving, moved);
+            } else {
+                self.halt();
+            }
+        } else if self.tap.is_recording() {
+            self.tap.push(&chosen, n);
+        }
+
+        // 5. Click, for the frames that move it, or before them the count-in.
         if let Some(click) = self.click_buffer.get_mut(..n) {
             let (still, moving) = click.split_at_mut(n - moved);
             still.fill(0.0);
             match self.tempo_map.as_ref() {
+                Some(map) if counting.is_some() => {
+                    let from = self.position as i64 - counting.unwrap_or(0) as i64;
+                    self.map_click.render(map, from, still);
+                }
                 _ if moving.is_empty() => {}
                 Some(map) => self.map_click.render(map, self.position as i64, moving),
                 None => self.click.process(self.position, moving),
             }
         }
 
-        // 5. MIDI, and what is kept of it and the inputs.
+        // 6. MIDI, and what is kept of it and the inputs.
         let offset_ns = self.nanoseconds(start);
         let mut events: &[BlockMidiEvent] = &[];
         if let Some(midi) = self.midi.as_mut() {
@@ -889,10 +1032,10 @@ impl SessionAudio {
             kept.push(&chosen, events, n, moved, self.position);
         }
 
-        // 6. Test signal.
+        // 7. Test signal.
         let probe_outputs = self.generate_probe(&raw, n);
 
-        // 7. Monitoring: the only writer of the outputs.
+        // 8. Monitoring: the only writer of the outputs.
         let count = outputs.len().min(MAX_MONITOR_CHANNELS);
         let mut channels = outputs.iter_mut();
         let mut out: [&mut [f32]; MAX_MONITOR_CHANNELS] = std::array::from_fn(|_| {
@@ -921,6 +1064,12 @@ impl SessionAudio {
 
         self.position = next;
         self.device_frames += n as u64;
+        if let Some(start) = self.starting.as_mut().filter(|s| s.count_in > 0) {
+            start.count_in = start.count_in.saturating_sub(n as u64);
+            if start.count_in == 0 {
+                self.play_song_and_voices();
+            }
+        }
         moved
     }
 
@@ -973,6 +1122,7 @@ impl Drop for SessionAudio {
     fn drop(&mut self) {
         // The tap punches out as it drops.
         self.shared.recording.store(false, Ordering::Release);
+        self.shared.starting.store(false, Ordering::Release);
     }
 }
 
@@ -1200,6 +1350,57 @@ impl SessionController {
     /// Starts the armed take at the transport position. See the module
     /// documentation for when this is refused.
     pub fn punch_in(&mut self) -> Result<(), RecordError> {
+        let (revision, needs_mute) = self.ready_to_record()?;
+        // A take starts at the transport position, so the song must be moving.
+        if self.has_song && !self.settled() {
+            return Err(RecordError::NotApplied);
+        }
+        self.send_take(Command::PunchIn {
+            revision,
+            needs_mute,
+        })
+    }
+
+    /// Starts the armed take together with the transport, which must stand
+    /// still, at frame `from`: after `count_in` frames in which only the click
+    /// runs, towards `from`, if there is a tempo map. The take's first frame is
+    /// the one captured as the transport moves off `from`. Stop, locate and
+    /// punch-out before that call it off, which [`Self::service_capture`] then
+    /// reports as refused; the take stays armed. Refused like
+    /// [`Self::punch_in`], and until earlier commands are done.
+    pub fn start_take(&mut self, from: u64, count_in: u64) -> Result<(), RecordError> {
+        let (revision, needs_mute) = self.ready_to_record()?;
+        if !self.settled() || self.shared.playing.load(Ordering::Relaxed) {
+            return Err(RecordError::NotApplied);
+        }
+        self.send_take(Command::StartTake {
+            revision,
+            needs_mute,
+            from,
+            count_in,
+        })
+    }
+
+    /// Whether the audio thread has done all it was told, and the transport is
+    /// not waiting for the song.
+    pub fn settled(&self) -> bool {
+        self.done(self.sent) && !self.shared.waiting.load(Ordering::Relaxed)
+    }
+
+    /// Frames of count-in still to come before a take starts.
+    pub fn count_in_frames(&self) -> u64 {
+        self.shared.count_in.load(Ordering::Relaxed)
+    }
+
+    fn send_take(&mut self, command: Command) -> Result<(), RecordError> {
+        let command = self.send(command).map_err(|_| RecordError::Busy)?;
+        self.take = Take::In { command };
+        Ok(())
+    }
+
+    /// The arm's revision and whether the speakers must stay muted, once both
+    /// are in force.
+    fn ready_to_record(&self) -> Result<(u64, bool), RecordError> {
         if let Some(fault) = self.faults.get() {
             return Err(RecordError::Faulted(fault));
         }
@@ -1209,23 +1410,11 @@ impl SessionController {
         if self.monitor.applied_revision() < revision {
             return Err(RecordError::NotApplied);
         }
-        // A take starts at the transport position, so the song must be moving.
-        let settled = self.done(self.sent) && !self.shared.waiting.load(Ordering::Relaxed);
-        if self.has_song && !settled {
-            return Err(RecordError::NotApplied);
-        }
         let needs_mute = self.captures_a_microphone();
         if needs_mute && !self.monitor.status().fully_muted {
             return Err(RecordError::NotMuted);
         }
-        let command = self
-            .send(Command::PunchIn {
-                revision,
-                needs_mute,
-            })
-            .map_err(|_| RecordError::Busy)?;
-        self.take = Take::In { command };
-        Ok(())
+        Ok((revision, needs_mute))
     }
 
     /// Ends the take. Also valid after a fault.
@@ -1269,8 +1458,15 @@ impl SessionController {
         match self.writer.service().map_err(RecordError::Wav)? {
             CaptureStatus::Finished(layout) => Ok(Some(layout)),
             CaptureStatus::Running(_) => {
-                if let Take::In { command } = self.take {
+                let sent = match self.take {
+                    Take::In { command } => Some(command),
+                    // Called off before it began.
+                    Take::Out { command } if self.writer.awaits_punch_in() => Some(command),
+                    _ => None,
+                };
+                if let Some(command) = sent {
                     if self.done(command)
+                        && !self.shared.starting.load(Ordering::Acquire)
                         && !self.shared.recording.load(Ordering::Acquire)
                         && self.faults.get().is_none()
                     {
