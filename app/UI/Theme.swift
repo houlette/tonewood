@@ -42,11 +42,11 @@ struct ShellButtonStyle: ButtonStyle {
             .font(.system(size: 13, weight: recording ? .bold : .regular))
             .padding(.horizontal, 12)
             .frame(minHeight: 30)
-            .foregroundStyle(recording ? .white : selected ? Theme.selectedText : Theme.text)
+            .foregroundStyle(recording ? Color.white : selected ? Theme.selectedText : Theme.text)
             .background(
                 recording ? Theme.recording : selected ? Theme.selected.opacity(0.15) : Theme.elevated, in: shape
             )
-            .overlay(shape.strokeBorder(recording ? .white : selected ? Theme.selected : Theme.border))
+            .overlay(shape.strokeBorder(recording ? Color.white : selected ? Theme.selected : Theme.border))
             .contentShape(shape)
             .opacity(!isEnabled ? 0.45 : configuration.isPressed ? 0.7 : 1)
     }

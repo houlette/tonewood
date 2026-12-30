@@ -210,7 +210,7 @@ cargo run -p daw-cli -- project click "River.songproj" --out test-renders/headph
 - **MIDI** is cut so that it plays by itself: pedals, controllers, program and bend start as they were, a key already down at the start is left out, and what is still down at the end is let go.
 - **Memory:** 24 MB for each recording input at 48 kHz (125 seconds, five of them spare for copying), and 2 MB for 131,072 MIDI events. If more were played, the oldest are gone and the capture says so.
 
-**Not there yet:** the app does not switch it on, and it has no button. Songs cannot hold MIDI yet, so captured MIDI is only available in memory. The place in the song is not corrected for the interface's latency, the same as for a normal take. It has not run on an audio interface.
+**Not there yet:** the app does not switch it on, and it has no button. Songs cannot hold MIDI yet, so captured MIDI is only available in memory. The place in the song is not corrected for the interface's latency, as the app does for a take. It has not run on an audio interface.
 
 ### Playing a song (P4.1)
 

@@ -120,11 +120,11 @@ struct TrackView: View {
             if model.isReady {
                 Text(what)
                     .font(.system(size: 56, weight: .semibold))
-                    .foregroundStyle(model.recording == .on ? .white : Theme.secondary)
+                    .foregroundStyle(model.recording == .on ? Color.white : Theme.secondary)
             }
         }
         .padding(.horizontal, model.recording == .on ? 24 : 0)
-        .background(model.recording == .on ? Theme.recording : .clear)
+        .background(model.recording == .on ? Theme.recording : Color.clear)
     }
 
     private var state: String {
