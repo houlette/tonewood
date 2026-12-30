@@ -16,8 +16,10 @@ pub mod cue;
 pub mod de_esser;
 pub mod delay;
 pub mod drum_gate;
+pub mod electric_piano;
 pub mod eq;
 mod impulse;
+pub mod keys;
 pub mod limiter;
 pub mod loudness;
 pub mod map_click;
@@ -74,9 +76,11 @@ pub use drum_gate::{
     DrumGate, Gating, GATE_ATTACK_MS, GATE_HOLD_MS, GATE_HYSTERESIS_DB, GATE_KEY_HIGH_CUT_HZ,
     GATE_KEY_LOW_CUT_HZ, GATE_MOST_DB, GATE_RATIO, GATE_RELEASE_MS, GATE_THRESHOLD_DB,
 };
+pub use electric_piano::{ElectricPiano, PianoKind, PianoSettings, REED_KEYS, TINE_KEYS};
 pub use eq::{
     Band, BandKind, Dynamics, Note, ParametricEq, Placement, EQ_GAIN_DB, EQ_HZ, EQ_Q, MAX_EQ_BANDS,
 };
+pub use keys::{KeyEvent, TimedKeyEvent};
 pub use limiter::{TruePeakLimiter, MAX_CEILING_DBTP, MIN_CEILING_DBTP};
 pub use loudness::{LoudnessMeter, LoudnessReport};
 pub use map_click::MapClick;

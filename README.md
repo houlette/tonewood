@@ -78,6 +78,7 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # convolution reverb null, timing, files and automation,
 # delay timing, null, ducking and automation,
 # tremolo beat and depth, phaser notches, modulation null and automation,
+# electric piano pitch, silence, velocity, block size and cost,
 # tuner notes, strobe and silence,
 # loudness and true-peak limiter)
 cargo run -p daw-cli -- verify
@@ -442,6 +443,33 @@ cargo run -p daw-cli -- project render "River.songproj" --out test-renders/river
 ```
 
 It is not part of live playback or the song file yet, and nobody has judged it by ear.
+
+### Electric piano (P3.4, headless)
+
+`ElectricPiano` models struck tines (Rhodes character) or reeds (Wurlitzer character). Each key has a bar of its own that swings in three modes past its pickup.
+
+- **Velocity:** a soft hammer touches longer and leaves the upper modes alone, and a hard blow swings the bar further past the pickup, which bends the signal. C3's overtones go from 29 dB below the note to as loud as it on the tines, and from 22 to 5 dB below on the reeds.
+- **Polyphony:** every key at once, 73 tines or 64 reeds, so no note is ever cut off. A key struck again strikes a bar that may still be moving.
+- **Dampers and pedal:** notes ring until key and pedal are up. The pedal is up or down, with no half-way.
+- **Settings:** `bark` (how near the pickup is), `bell` (the upper modes), and a tremolo that goes up and down or from side to side.
+- The output is 15 frames late. What comes back as wrong notes from above half the sample rate is more than 120 dB down.
+
+```bash
+# Chords on the tines, hit hard, with the pedal and a stereo tremolo
+cargo run --release -p daw-cli -- electric-piano --output test-renders/tines.wav \
+  --chords C,Am7,Fmaj7,G --velocity 115 --pedal 0-3.9,4-7.9 --tremolo 0.4
+
+# Single notes: name, velocity, start and length
+cargo run --release -p daw-cli -- electric-piano --output test-renders/reed.wav --kind reed \
+  --notes C3:110,G3:60@0.5+0.4,E4:90@1
+
+```
+
+**Cost:** `verify` measures it. On a shared Linux VM, all 73 tines ringing took about 5% of one core.
+
+**Not done:** playing from a keyboard, a MIDI file or a song, saving in the song file, and any UI. There is no volume control, so many hard notes can go over 0 dBFS.
+
+**Simpler than the instruments:** one pickup curve for tines and reeds, no tone bar beating against the tine, no hammer or damper noise, no amplifier or speaker (put `amp` after it for that). Decay times, hammer times and levels are chosen, not measured, and nobody has listened to any of it.
 
 ---
 

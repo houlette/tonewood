@@ -22,10 +22,13 @@ mod eq_cmd;
 mod graph_checks;
 mod hardware;
 mod headphones;
+mod keys_checks;
+mod keys_cmd;
 mod loudness_checks;
 mod modulate_checks;
 mod modulate_cmd;
 mod monitor_checks;
+mod note_list;
 mod playback_checks;
 mod project_checks;
 mod project_cmd;
@@ -440,6 +443,7 @@ fn run_verify(json: bool) -> bool {
         .chain(modulate_checks::run_modulate_checks())
         .chain(tune_checks::run_tune_checks())
         .chain(loudness_checks::run_loudness_checks())
+        .chain(keys_checks::run_keys_checks())
     {
         results.push(GateResult {
             name: c.name.to_string(),
@@ -636,6 +640,11 @@ fn print_usage() {
                       [--feedback 0.3 (phaser)] [--shape 0 (tremolo)] [--blend <0-1>]\n\
                       [--bit-depth 32f|24]\n\
            daw-cli tune --input <PATH> [--a4 440]\n\
+           daw-cli electric-piano --output <PATH> --notes C3[:<velocity>][@<start>[+<secs>]],...\n\
+                      [--chords C,Am7,F [--chord-secs 2]] [--velocity 90] [--pedal 0-3.5]\n\
+                      [--kind tine|reed] [--bark 0.5] [--bell 0.5]\n\
+                      [--tremolo 0 [--tremolo-hz 5] [--pan on|off]]\n\
+                      [--duration-secs 4] [--sample-rate 48000] [--bit-depth 32f|24]\n\
            daw-cli project new <NAME.songproj> [--title <TITLE>]\n\
            daw-cli project info|check <NAME.songproj>\n\
            daw-cli project click <NAME.songproj> --out <PATH> [--sample-rate 48000] [--cues]\n\
@@ -1095,6 +1104,13 @@ fn main() -> ExitCode {
             }
         },
         "transient" => match transient_cmd::run_transient_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        "electric-piano" => match keys_cmd::run_electric_piano_cmd(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");
