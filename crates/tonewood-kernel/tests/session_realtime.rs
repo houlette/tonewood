@@ -34,6 +34,7 @@ fn the_session_callback_does_not_allocate() {
     settings.inputs[1].monitored = true;
     let mut config = config(10, 14, &[0, 1]);
     config.worker_threads = 2;
+    config.retrospective_seconds = 10;
     let (mut callback, mut ctl) =
         build_session(config, settings, voices, Some(merger)).expect("session");
 
@@ -99,6 +100,9 @@ fn the_session_callback_does_not_allocate() {
     assert_eq!(ctl.status().fault, Some(Fault::IoStopped));
     assert_eq!(ctl.status().overloads, 1);
     assert!(ctl.status().position > 0);
+    let kept = ctl.retrospective().expect("kept").take(u64::MAX);
+    assert!(kept.frames > 48_000, "still there after the fault");
+    assert!(!kept.midi.is_empty() && kept.spans.len() > 1);
     let _ = std::fs::remove_file(clip);
     let _ = std::fs::remove_file(take);
 }
