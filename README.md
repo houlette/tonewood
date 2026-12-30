@@ -83,6 +83,7 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # mix changes over a song and its fade-out,
 # organ pitch, silence, block size and cost,
 # gain levels, null and automation,
+# effects in songs: null, timing, sound, block size and edits,
 # loudness and true-peak limiter)
 cargo run -p daw-cli -- verify
 
@@ -207,11 +208,30 @@ To judge "+ Make Room For..." and the studio rooms by ear, build a page that pla
 cargo run --release -p tonewood-playback --example room_listening_test
 ```
 
-The app plays songs through it, from frame 0 on, but has no controls for the mix yet, and **none of it has been heard on an audio interface**. There is no resampling, and the Space control, effects and looping are not applied; `project render` says which of the stored settings it left out. On macOS only its automated tests run. `./scripts/verify-p4-1.sh` runs its gates.
+The app plays songs through it, from frame 0 on, but has no controls for the mix yet, and **none of it has been heard on an audio interface**. There is no resampling, and the Space control and looping are not applied; `project render` says which of the stored settings it left out. On macOS only its automated tests run. `./scripts/verify-p4-1.sh` runs its gates.
 
 ```bash
 cargo run -p daw-cli -- project render "River.songproj" --out test-renders/river.wav --bit-depth 24
 ```
+
+### Effects in songs (P4.3, headless)
+
+A Band Part and each of its lanes can have up to 16 effects in a row, saved in the song and heard when it plays or is rendered: EQ, compressor, de-esser, saturation, delay and reverb. A lane's come before its blend, and a part's before room is made in it and before its fader. Each has a blend with the direct sound and can be bypassed. Delays follow the song's tempo map.
+
+- **Timing:** saturation works 31 samples late, so what goes into it is read that much ahead from disk. Everything still comes out on its frame, whatever the chains around it, and it adds no latency to playing a song.
+- **Editing while it plays:** what is added, moved, bypassed or removed fades, and other parts are not touched.
+- **Endings:** a render goes on until echoes and reverbs have died away. A stop or a locate empties them.
+- **Without effects**, or with all of them bypassed, a song sounds bit for bit as before.
+
+```bash
+cargo run -p daw-cli -- project effects --kinds          # every setting and its range
+cargo run -p daw-cli -- project effects "River.songproj" add --part Vocals \
+  --kind compressor --set character=opto --set threshold_centi_db=-2400
+cargo run -p daw-cli -- project effects "River.songproj" # what there is, with ids
+cargo run -p daw-cli -- project effects "River.songproj" set --id 41 --blend 700
+```
+
+The units, and what each setting means, are in [`docs/SONGPROJ_FORMAT.md`](docs/SONGPROJ_FORMAT.md#effects). There is no UI for it, and nobody has listened to it. The amps, cabinets, convolution reverb, drum gate, transient shaper and modulation cannot be used in songs yet, effects cannot change over a song, and there are none on the master.
 
 ### The channel EQ (P4.3, first headless part)
 
@@ -223,7 +243,7 @@ cargo run -p daw-cli -- eq --input take.wav --output test-renders/take-eq.wav \
   --band lowcut:80:24 --band bell:250:-3:1.2 --band bell:3000:0:2:-30/4/-6
 ```
 
-**No song uses it yet**: it is not in the song file, playback or a UI. The other effects of `[P4.3]` are still to come, and nobody has judged it by ear.
+Songs [can use it](#effects-in-songs-p43-headless), but nothing draws it yet, and nobody has judged it by ear.
 
 ### The spectrum analyzer (P4.3, headless)
 
@@ -254,7 +274,7 @@ cargo run -p daw-cli -- compress --input vocal.wav --output test-renders/vocal-o
   --character opto --threshold -24 --match
 ```
 
-The characters are about movement only: the harmonics that such hardware adds are left to the saturation effect. They are not modeled on particular units, and nobody has judged them by ear. **No song uses it yet**, as with the EQ.
+The characters are about movement only: the harmonics that such hardware adds are left to the saturation effect. They are not modeled on particular units, and nobody has judged them by ear. Songs [can use it](#effects-in-songs-p43-headless).
 
 ### Tape and tube saturation (P4.3, headless)
 
@@ -273,7 +293,7 @@ cargo run -p daw-cli -- saturate --input vocal.wav --output test-renders/vocal-t
   --character tape --drive 9 --match
 ```
 
-These are simple curves, not models of particular machines: there is no hiss, flutter, head bump or hysteresis. Up to 12 dB of drive, wrong notes from a 7.9 kHz tone at -6 dBFS stay about 100 dB below it. At the full 24 dB, on tape, they come up to 44 dB below it; lower tones stay much cleaner. Nobody has judged it by ear. **No song uses it yet**, as with the EQ and the compressor.
+These are simple curves, not models of particular machines: there is no hiss, flutter, head bump or hysteresis. Up to 12 dB of drive, wrong notes from a 7.9 kHz tone at -6 dBFS stay about 100 dB below it. At the full 24 dB, on tape, they come up to 44 dB below it; lower tones stay much cleaner. Nobody has judged it by ear. Songs [can use it](#effects-in-songs-p43-headless).
 
 ### Speaker cabinets (P4.3, headless)
 
@@ -289,7 +309,7 @@ cargo run -p daw-cli -- cabinet --input amp.wav --ir cab.wav \
   --output test-renders/amp-cab.wav --match
 ```
 
-No cabinets are included, and it has only been tested with made-up responses, not recorded ones. **No song uses it yet**, as with the EQ and the compressor.
+No cabinets are included, and it has only been tested with made-up responses, not recorded ones. **No song can use it yet.**
 
 ### Guitar and bass amps (P4.3, headless)
 
@@ -312,7 +332,7 @@ cargo run -p daw-cli -- amp --input guitar-di.wav --output test-renders/guitar-c
   --kind crunch --gain 5 --treble -2 --match
 ```
 
-These are simple stages voiced for a purpose, not models of particular amps: there is no sagging power supply, hum or noise, and no reverb or tremolo. High gain also brings up the noise of the recording. At full gain, wrong notes from tones up to 4.7 kHz at -12 dBFS stay at least 88 dB below them. An amp takes 2 to 3% of one core at 48 kHz on a Linux VM. It has no blend of its own yet. The voicing was set by judgment, **nobody has listened to it**, and it has not been tried with a real guitar or bass. **No song uses it yet**, as with the other effects.
+These are simple stages voiced for a purpose, not models of particular amps: there is no sagging power supply, hum or noise, and no reverb or tremolo. High gain also brings up the noise of the recording. At full gain, wrong notes from tones up to 4.7 kHz at -12 dBFS stay at least 88 dB below them. An amp takes 2 to 3% of one core at 48 kHz on a Linux VM. It has no blend of its own yet. The voicing was set by judgment, **nobody has listened to it**, and it has not been tried with a real guitar or bass. **No song can use it yet.**
 
 ### The de-esser (P4.3, headless)
 
@@ -324,7 +344,7 @@ cargo run -p daw-cli -- de-ess --input vocal.wav --output test-renders/vocal-sof
   --hz 5500 --threshold -8 --most 6
 ```
 
-It has only met synthetic sounds so far: no real vocal, and nobody has judged it by ear. **No song uses it yet**, as with the EQ and the compressor.
+It has only met synthetic sounds so far: no real vocal, and nobody has judged it by ear. Songs [can use it](#effects-in-songs-p43-headless).
 
 ### The drum gate and expander (P4.3, headless)
 
@@ -338,7 +358,7 @@ cargo run -p daw-cli -- drum-gate --input snare.wav --output test-renders/snare-
   --threshold -24 --most 30 --key-low-cut 120 --key-high-cut 2000
 ```
 
-It has only met synthetic drums so far, and nobody has judged it by ear. It listens to its own microphone only: another drum cannot open or close it. **No song uses it yet**, as with the EQ and the compressor.
+It has only met synthetic drums so far, and nobody has judged it by ear. It listens to its own microphone only: another drum cannot open or close it. **No song can use it yet.**
 
 ### The transient shaper (P4.3, headless)
 
@@ -352,7 +372,7 @@ cargo run -p daw-cli -- transient --input snare.wav --output test-renders/snare-
   --attack 9 --sustain -8 --output-gain -6
 ```
 
-Turned up, the front of a hit gets a higher peak: there is no limiter in it. Turned up, the tail also brings up whatever bleed is under it. Following every rise at once gives a swelling tone faint overtones: with a 300 Hz tone swelling by 18 dB five times a second, what they add above 8 kHz peaks 53 to 63 dB below it, the most at the highest settings. It has only met synthetic drums so far, and nobody has judged it by ear. **No song uses it yet**, as with the EQ and the compressor.
+Turned up, the front of a hit gets a higher peak: there is no limiter in it. Turned up, the tail also brings up whatever bleed is under it. Following every rise at once gives a swelling tone faint overtones: with a 300 Hz tone swelling by 18 dB five times a second, what they add above 8 kHz peaks 53 to 63 dB below it, the most at the highest settings. It has only met synthetic drums so far, and nobody has judged it by ear. **No song can use it yet.**
 
 ### The channel reverb (P4.3, headless)
 
@@ -368,7 +388,7 @@ cargo run -p daw-cli -- reverb --input vocal.wav --output test-renders/vocal-pla
   --kind plate --decay 1.6 --predelay 20 --blend 0.2
 ```
 
-It is not modeled on particular rooms, plates or springs, and nobody has judged it by ear. A hall set to much less than a second is not accurate, as its echoes are too far apart. The result is always stereo, also from a mono recording. A real space is the convolution reverb's job, below. **No song uses it yet**, as with the EQ and the compressor.
+It is not modeled on particular rooms, plates or springs, and nobody has judged it by ear. A hall set to much less than a second is not accurate, as its echoes are too far apart. The result is always stereo, also from a mono recording. A real space is the convolution reverb's job, below. Songs [can use it](#effects-in-songs-p43-headless).
 
 ### The convolution reverb (P4.3, headless)
 
@@ -386,7 +406,7 @@ cargo run -p daw-cli -- convolve --input vocal.wav --ir church.wav \
   --output test-renders/vocal-church.wav --predelay 20 --blend 0.2
 ```
 
-No impulse responses are included. It has only been tested with made-up ones, not recorded ones, and nobody has listened to it. **No song uses it yet**, as with the EQ and the compressor.
+No impulse responses are included. It has only been tested with made-up ones, not recorded ones, and nobody has listened to it. **No song can use it yet.**
 
 ### The channel delay (P4.3, headless)
 
@@ -403,7 +423,7 @@ cargo run -p daw-cli -- delay --input vocal.wav --output test-renders/vocal-dela
   --note 1/8d --bpm 96 --feedback 0.35 --duck 9 --blend 0.25
 ```
 
-`--note` takes `1/2`, `1/4`, `1/8` or `1/16`, with `d` for dotted or `t` for triplet; `--time` takes milliseconds instead. The command has one tempo for the whole file and does not read a song's tempo map. Nobody has judged the defaults by ear. **No song uses it yet**, as with the EQ and the compressor.
+`--note` takes `1/2`, `1/4`, `1/8` or `1/16`, with `d` for dotted or `t` for triplet; `--time` takes milliseconds instead. The command has one tempo for the whole file and does not read a song's tempo map. Nobody has judged the defaults by ear. Songs [can use it](#effects-in-songs-p43-headless).
 
 ### Chorus, phaser and tremolo (P4.3, headless)
 
@@ -421,7 +441,7 @@ cargo run -p daw-cli -- modulate --kind tremolo --input guitar.wav \
   --output test-renders/guitar-tremolo.wav --note 1/8 --bpm 96 --depth 0.6
 ```
 
-The command takes the start of the file as a beat, has one tempo for the whole file and does not read a song's tempo map. The slowest note is a dotted half; anything slower has to be set in Hz. The chorus's second voice loses some of the highest treble. Nobody has judged the defaults by ear. **No song uses it yet**, as with the EQ and the compressor.
+The command takes the start of the file as a beat, has one tempo for the whole file and does not read a song's tempo map. The slowest note is a dotted half; anything slower has to be set in Hz. The chorus's second voice loses some of the highest treble. Nobody has judged the defaults by ear. **No song can use it yet.**
 
 ### The strobe tuner (P4.3, headless)
 

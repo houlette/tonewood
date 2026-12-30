@@ -14,6 +14,10 @@
 //! studio room as far as its distance says. A part that makes room for another
 //! is carved before its fader.
 //!
+//! A lane's effects come before its blend, and a part's between the sum of its
+//! lanes and its carves. Sound is read ahead by as much as they are late, so
+//! nothing else has to wait for them.
+//!
 //! Settings that change over the song (snapshots, curves, section adjustments,
 //! the fade-out) are worked out in frames off the audio thread and swapped in
 //! with the plan. The audio thread only looks up where a frame lies in them.
@@ -30,6 +34,7 @@ mod audio;
 mod automation;
 mod carve;
 mod disk;
+mod effects;
 mod envelope;
 mod mix;
 mod plan;
