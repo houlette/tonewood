@@ -2,7 +2,11 @@
 
 **A musician-first native macOS Digital Audio Workstation (DAW)** for solo folk-rock and Americana production—built to capture multi-part vocal harmonies, layered acoustic and electric guitars, live V-Drums, piano, Wurlitzer, and Hammond B3 organ without spreadsheet track sprawl or 1970s patchbay routing.
 
-> **Status:** Phase 1 in progress — P1.1 (Rust workspace, lock-free queues, RTSan gate, headless `daw-cli`) and P1.2 (dynamic RCU-swapped audio DAG, automatic PDC, parallel scheduler) merged; P1.3 (direct-from-disk SSD streaming, BWF capture, sample-accurate click & Tap Tempo) merged; P1.4 (monitoring, CoreAudio and CoreMIDI) implemented, hardware testing pending for `#4`. P2.1 (`#5`) has the C bridge and a first version of the macOS app, which opens and saves songs but **cannot play their recordings or record yet**.
+> **Status (2026-12-30):** The sound engine is well ahead of the app.
+>
+> - **Engine:** recording, monitoring, streaming, tempo, the song file, song playback, the studio effects, three instruments, a sampler, the master chain and export are built, and tested automatically without audio hardware. Not all of it can be used in a song yet; each section below says what is missing.
+> - **macOS app:** opens, saves and edits songs, and plays their recordings. It **cannot record yet**, show a song's recordings, or change its mix.
+> - **Not tested:** nothing has run on an audio interface or MIDI device yet (`#4`), and nobody has judged the sound by ear.
 
 ---
 
@@ -481,7 +485,7 @@ cargo run -p daw-cli -- gain --input snare-bottom.wav \
   --output test-renders/snare-bottom-flipped.wav --gain -3 --invert both
 ```
 
-It flips polarity only: it does not shift a microphone in time or turn its phase by part of a cycle. There is no limiter in it. **No song uses it yet**, as with the EQ and the compressor.
+It flips polarity only: it does not shift a microphone in time or turn its phase by part of a cycle. There is no limiter in it. **No song can use it yet.**
 
 ### The streaming multi-sampler (P3.5, headless)
 
