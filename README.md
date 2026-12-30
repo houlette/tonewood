@@ -84,6 +84,7 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # organ pitch, silence, block size and cost,
 # gain levels, null and automation,
 # effects in songs: null, timing, sound, block size and edits,
+# notes in songs: sound, timing, null, block size, locate and edits,
 # sampler null, pitch, choice of regions, block size and broken files,
 # export dither, rate conversion, block size and stems,
 # loudness and true-peak limiter)
@@ -245,6 +246,32 @@ cargo run -p daw-cli -- project effects "River.songproj" set --id 41 --blend 700
 ```
 
 The units, and what each setting means, are in [`docs/SONGPROJ_FORMAT.md`](docs/SONGPROJ_FORMAT.md#effects). There is no UI for it, and nobody has listened to it. The amps, cabinets, convolution reverb, drum gate, transient shaper and modulation cannot be used in songs yet, effects cannot change over a song, and there are none on the master.
+
+### Notes and instruments in songs (P3.4, headless)
+
+A song can hold notes, and a Band Part or lane an instrument that plays them: the [organ](#tonewheel-organ-and-rotary-speaker-p34-headless) with its rotary speaker, the [electric piano or the synth](#electric-piano-and-synth-p34-headless). They are heard when the song plays, is rendered or is split into stems, and go through effects, blend, room and fader as recordings do.
+
+- **Timing:** notes follow the tempo map and move with their section. Each sounds on its frame, though the organ works 31 and the electric piano 15 frames late.
+- **Pedal:** controller 64 is the sustain pedal, and on the organ it switches the rotary speaker between slow and fast, as controller 1 does too.
+- **On the disk thread:** instruments are played ahead of time into the same buffers as recordings, so they add nothing to the audio thread. The disk thread has to keep up instead: ten held keys took it about 2% of one core per instrument on a shared Linux VM.
+- **The same from anywhere:** after a rest long enough for all sound to die away, an instrument starts afresh. So a render, a locate and an edit while playing all give the same samples. A locate far into a passage without such a rest takes a moment: up to about 0.2 seconds for each instrument.
+- **Songs without notes** sound bit for bit as before.
+
+```bash
+cargo run -p daw-cli -- project instrument --kinds       # every setting and its range
+cargo run -p daw-cli -- project instrument "River.songproj" set --part Vocals \
+  --kind electric_piano --set model=reed --set bark=700
+# Times are in quarter notes, from the start or from a --section
+cargo run -p daw-cli -- project notes "River.songproj" add --part Vocals \
+  --chords C,Am7,Fmaj7,G --pedal 0-3.9,4-7.9
+cargo run -p daw-cli -- project notes "River.songproj" add --part Vocals --at 16 \
+  --notes C4:100,E4@1+0.5
+cargo run -p daw-cli -- project render "River.songproj" --out test-renders/river.wav
+```
+
+The rules and units are in [`docs/SONGPROJ_FORMAT.md`](docs/SONGPROJ_FORMAT.md#notes-and-instruments).
+
+**Not done:** playing or recording from a keyboard, reading MIDI files, the piano roll and any other UI, and the sampler in songs. Settings cannot change over a song, and there is no pitch bend. After a live edit more than 60 seconds into a passage without a rest, or after a live locate more than 10 seconds into one, the sound may not continue exactly, which could click. Nobody has listened to it.
 
 ### The channel EQ (P4.3, first headless part)
 
@@ -559,7 +586,7 @@ cargo run --release -p daw-cli -- organ --output test-renders/organ.wav --notes 
 cargo run --release -p daw-cli -- rotary --input guitar.wav --output test-renders/guitar-rotary.wav --speed fast
 ```
 
-**Not done:** reading MIDI files, playing from a keyboard or in a song, saving in the song file, and any UI. Nothing maps the sustain pedal, mod wheel or controller knobs to the rotor speed yet.
+Songs [can use it](#notes-and-instruments-in-songs-p34-headless), with the pedal or mod wheel for the rotor speed. **Not done:** reading MIDI files, playing from a keyboard, controller knobs, and any UI.
 
 **Simpler than the instrument:** pure, equally loud wheels with no leakage or crosstalk; one wheel for each pedal drawbar; vibrato for the whole organ rather than per manual; percussion leaves the drawbars' volume alone; no cabinet or amplifier in the speaker. Speeds, inertia, decay times, vibrato depths and levels are chosen, not measured from an organ or a speaker, and nobody has listened to any of it.
 
@@ -595,7 +622,7 @@ cargo run --release -p daw-cli -- synth --output test-renders/pad.wav --preset p
 
 **Cost:** `verify` measures it. On a shared Linux VM, all 73 tines ringing took about 5% of one core, and so did 16 synth voices with five copies each.
 
-**Not done:** playing from a keyboard, a MIDI file or a song, saving in the song file, and any UI. There is no pitch bend, mod wheel or glide between notes in the synth, and no volume control in either, so many hard notes can go over 0 dBFS.
+Songs [can use both](#notes-and-instruments-in-songs-p34-headless). **Not done:** playing from a keyboard or a MIDI file, and any UI. There is no pitch bend, mod wheel or glide between notes in the synth, and no volume control in either, so many hard notes can go over 0 dBFS.
 
 **Simpler than the instruments:** one pickup curve for tines and reeds, no tone bar beating against the tine, no hammer or damper noise, no amplifier or speaker (put `amp` after it for that). Decay times, hammer times, levels and presets are chosen, not measured, and nobody has listened to any of it.
 

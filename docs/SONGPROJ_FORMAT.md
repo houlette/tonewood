@@ -25,7 +25,8 @@ git, commit `project.json` and ignore `journal/` and `.lock`.
 `song` holds `title`, `key`, `tempo_milli_bpm`, `time_signature`,
 `active_arrangement`, an optional `studio_room` and these lists: `parts` (each with its `lanes`),
 `sections`, `arrangements`, `takes`, `clips`, `lines` (chords and lyrics),
-`mix_snapshots`, `snapshot_assignments`, `adjustments` and `curves`.
+`mix_snapshots`, `snapshot_assignments`, `adjustments`, `curves` and, left out
+when empty, `note_clips`.
 
 - Every object has an integer `id`, unique in the song and never reused.
 - There are no floating-point numbers. Musical time is in ticks, 960 per
@@ -41,6 +42,8 @@ git, commit `project.json` and ignore `journal/` and `.lock`.
   this field can remove it; such an entry does nothing.
 - A part or lane may have `effects`, left out when empty; see
   [Effects](#effects).
+- A part or lane may have an `instrument`; see
+  [Notes and instruments](#notes-and-instruments).
 - `tempo_milli_bpm` is thousandths of a **quarter note** per minute, whatever
   the time signature, from 20000 to 400000.
 - A position is `{ "section": id, "tick": n }`, or without `section` it counts
@@ -170,6 +173,104 @@ A version from before `effects` keeps the field like any other it does not
 know, and plays without it. It cannot use an id twice either, as `next_id` is
 in the file. So this field needed no new format version.
 
+## Notes and instruments
+
+`note_clips` places notes on the timeline, for a part or one of its lanes:
+
+```json
+"note_clips": [
+  { "id": 43, "part": 3, "lane": 12, "at": { "section": 20, "tick": 0 },
+    "length_ticks": 3840,
+    "notes": [ { "tick": 0, "length_ticks": 960, "key": 60, "velocity": 100 } ],
+    "controls": [ { "tick": 0, "controller": 64, "value": 127 } ] }
+]
+```
+
+Ticks in `notes` and `controls` count from the start of the clip and are not
+negative. `length_ticks` is 1 or more, `key` is 0 to 127 with 60 as middle C,
+`velocity` is 1 to 127, and `controller` and its `value` are 0 to 127, as in
+MIDI. Notes may be in any order; `controls`, left out when empty, are in the
+order of their ticks. `part`, `lane` and the section of `at` may name something
+that is gone, as a version without `note_clips` can remove it; such a clip
+plays nothing.
+
+`instrument`, on a part or lane, is what plays them:
+
+```json
+"instrument": { "kind": "electric_piano", "settings": { "model": "reed" } }
+```
+
+A new one is written with all of its settings. The presets of the synth are
+only places to start from, and the song does not say which it was. What each
+setting is when left out:
+
+| Kind | Setting | Range | Left out |
+| --- | --- | --- | --- |
+| `organ` | `manual` | `upper`, `lower`, `pedals` | `upper` |
+| | `upper` | 9 digits, each 0 to 8, as text | `"888000000"` |
+| | `lower` | 9 digits, each 0 to 8, as text | `"888000000"` |
+| | `pedals` | 2 digits, each 0 to 8, as text | `"80"` |
+| | `percussion` | `true`, `false` | `false` |
+| | `percussion_harmonic` | `second`, `third` | `second` |
+| | `percussion_soft` | `true`, `false` | `false` |
+| | `percussion_slow` | `true`, `false` | `false` |
+| | `vibrato` | `off`, `v1`, `v2`, `v3`, `c1`, `c2`, `c3` | `off` |
+| | `click` | 0 to 1000 | 700 |
+| | `drive` | 0 to 1000 | 0 |
+| | `rotary` | `true`, `false` | `true` |
+| | `rotary_speed` | `slow`, `fast`, `brake` | `slow` |
+| | `level_centi_db` | -6000 to 1200 | 0 |
+| `electric_piano` | `model` | `tine`, `reed` | `tine` |
+| | `bark` | 0 to 1000 | 500 |
+| | `bell` | 0 to 1000 | 500 |
+| | `tremolo` | 0 to 1000 | 0 |
+| | `tremolo_milli_hz` | 50 to 12000 | 5000 |
+| | `pan` | `true`, `false` | `true` |
+| | `level_centi_db` | -6000 to 1200 | 0 |
+| `synth` | `osc1_wave` | `analog`, `pulse`, `vocal`, `glass` | `analog` |
+| | `osc1_position` | 0 to 1000 | 667 |
+| | `osc1_level` | 0 to 1000 | 700 |
+| | `osc1_semitones` | -36 to 36 | 0 |
+| | `osc1_cents` | -100 to 100 | 0 |
+| | `osc2_wave` | `analog`, `pulse`, `vocal`, `glass` | `analog` |
+| | `osc2_position` | 0 to 1000 | 667 |
+| | `osc2_level` | 0 to 1000 | 700 |
+| | `osc2_semitones` | -36 to 36 | 0 |
+| | `osc2_cents` | -100 to 100 | 7 |
+| | `unison_voices` | 1 to 5 | 1 |
+| | `detune_cents` | 0 to 100 | 12 |
+| | `width` | 0 to 1000 | 800 |
+| | `filter` | `low_24`, `low_12`, `band`, `high` | `low_24` |
+| | `cutoff_centi_hz` | 2000 to 2000000 | 400000 |
+| | `resonance` | 0 to 1000 | 100 |
+| | `filter_envelope_centi_octaves` | -1000 to 1000 | 0 |
+| | `filter_follow_keys` | 0 to 1000 | 500 |
+| | `filter_velocity_centi_octaves` | 0 to 500 | 100 |
+| | `filter_attack_us` | 1000 to 20000000 | 2000 |
+| | `filter_decay_us` | 5000 to 60000000 | 800000 |
+| | `filter_sustain` | 0 to 1000 | 0 |
+| | `filter_release_us` | 5000 to 60000000 | 300000 |
+| | `attack_us` | 1000 to 20000000 | 4000 |
+| | `decay_us` | 5000 to 60000000 | 1000000 |
+| | `sustain` | 0 to 1000 | 800 |
+| | `release_us` | 5000 to 60000000 | 250000 |
+| | `lfo_milli_hz` | 20 to 20000 | 5000 |
+| | `lfo_cents` | 0 to 100 | 0 |
+| | `lfo_centi_octaves` | 0 to 400 | 0 |
+| | `lfo_position` | 0 to 1000 | 0 |
+| | `velocity` | 0 to 1000 | 600 |
+| | `level_centi_db` | -6000 to 1200 | 0 |
+
+Units, and values and kinds that are not known, are as for effects; the notes of
+an unknown instrument are silent. The digits of the drawbars go from 16' to 1',
+on the pedals 16' and 8'.
+
+A version from before these fields keeps the notes and instruments in
+`project.json`, and plays without them. Going from one to the other, either way,
+such a song loses its undo history, and so do edits that were still only in the
+journal; `project check` reports both, and the files are set aside. Close a song
+properly before opening it in another version.
+
 ## How a song plays
 
 `crates/tonewood-playback` plays the active arrangement.
@@ -183,7 +284,37 @@ every take that plays must be at the playback rate. A mono take feeds both
 sides; of more than two channels the first two play.
 
 **Sources.** Each lane is a source, and so are a part's clips without a lane.
-Clips of one source that overlap are added together.
+Clips of one source that overlap are added together, and so is what its
+instrument plays.
+
+**Notes.** A lane's notes are played by the lane's instrument, and those without
+a lane by the part's. Without one they are silent, and playback says so. Where a
+note clip plays, and when, is as for clips, but its notes follow the tempo. A
+note sounds on the timeline's sample for its tick, on any instrument, plus what
+time the instrument itself takes to speak. Notes at or after the clip's end are
+not played, and what is held there is let go. All note clips of a source play
+one instrument: a key that several notes hold is struck at the start of each and
+let go when the last of them ends. In one sample, keys are let go first, then
+pedals move, then keys are struck, and the hardest of several strikes of one key
+counts.
+
+Controller 64 is the sustain pedal of the electric piano and the synth, down
+from 64 up; each clip has its own, which is up at its end, and the sound is held
+while any is down. On the organ, 64 and 1 set the speed of the rotary speaker,
+fast from 64 up and slow below; the last one counts, also after its clip. Other
+controllers, and keys that the instrument does not have, are kept and not
+played, and playback says so.
+
+Where everything has been let go and has had time to die away (0.1 s for the
+organ, 0.5 s with drive; 0.8 s for the electric piano; 5/3 of `release_us` for
+the synth, and 10 ms), the instrument starts afresh with the next note, its
+wheels, rotors and LFOs included. So playing from anywhere sounds the same as
+playing through. The one exception is a live locate to more than 10 seconds, or
+an edit made more than 60 seconds, into notes without such a rest: the
+instrument then starts that much before, with the keys that are held struck
+again.
+
+A render goes on until the last note has died away.
 
 **Gains**, in the order applied:
 
@@ -191,6 +322,7 @@ Clips of one source that overlap are added together.
 | --- | --- |
 | clip `gain_centi_db` | `10^(value / 2000)` |
 | clip fades | `sqrt(s)`, `s = x * x * (3 - 2x)` |
+| instrument `level_centi_db` | `10^(value / 2000)` |
 | lane `effects` | not a gain: see below |
 | lane `blend` | `blend / 500` (500 unity, 0 silent, 1000 +6 dB) |
 | part `effects`, then making room | not a gain: see below |
@@ -207,8 +339,8 @@ the near side at either end. Mute wins over solo, and with any part soloed the
 others are silent. Lanes are summed into their part and parts into the master,
 both at 64 bits; there is no limiter.
 
-**Effects.** A lane's effects work on the sum of its clips, before its blend; a
-part's on the sum of its lanes and other clips. Those that work late are fed
+**Effects.** A lane's effects work on the sum of its clips and notes, before its blend; a
+part's on the sum of its lanes and what is in none. Those that work late are fed
 early by as much, so nothing is moved. Each is defined by its processor in
 [`tonewood-dsp`](../crates/tonewood-dsp/src) and may be retuned. A delay set to
 a note takes the tempo from the song's tempo map, looked up every 64 frames.

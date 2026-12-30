@@ -5,6 +5,7 @@ use serde::{de::Error, Deserialize, Deserializer};
 use tonewood_dsp::{ClearBand, StudioRoom};
 
 use crate::effects::{EffectKind, Settings};
+use crate::instruments::InstrumentKind;
 use crate::model::*;
 
 /// One edit. New objects receive ids from the song; see
@@ -203,6 +204,26 @@ pub enum Op {
         effect: Id,
     },
 
+    /// Gives a part or lane an instrument, in place of any it has. What neither
+    /// `settings` nor `preset` names starts at the kind's own values.
+    SetInstrument {
+        owner: Id,
+        #[serde(deserialize_with = "instrument_kind")]
+        kind: InstrumentKind,
+        #[serde(default)]
+        preset: Option<String>,
+        #[serde(default)]
+        settings: Settings,
+    },
+    /// Changes the settings named of the instrument there is.
+    ChangeInstrument {
+        owner: Id,
+        settings: Settings,
+    },
+    RemoveInstrument {
+        owner: Id,
+    },
+
     /// Lists a file already in `Audio/`. Use
     /// [`Project::adopt_take`](crate::Project::adopt_take) for a new one.
     AddTake {
@@ -252,6 +273,35 @@ pub enum Op {
     },
     RemoveClip {
         clip: Id,
+    },
+
+    AddNoteClip {
+        part: Id,
+        #[serde(default)]
+        lane: Option<Id>,
+        at: Position,
+        length_ticks: i64,
+        notes: Vec<Note>,
+        #[serde(default)]
+        controls: Vec<ControlChange>,
+    },
+    MoveNoteClip {
+        note_clip: Id,
+        part: Id,
+        #[serde(default)]
+        lane: Option<Id>,
+        at: Position,
+    },
+    /// Replaces the length, the notes and the controller changes.
+    SetNoteClip {
+        note_clip: Id,
+        length_ticks: i64,
+        notes: Vec<Note>,
+        #[serde(default)]
+        controls: Vec<ControlChange>,
+    },
+    RemoveNoteClip {
+        note_clip: Id,
     },
 
     AddLine {
@@ -336,6 +386,7 @@ finder!(section, sections, Section, "section");
 finder!(arrangement, arrangements, Arrangement, "arrangement");
 finder!(take, takes, Take, "take");
 finder!(clip, clips, Clip, "clip");
+finder!(note_clip, note_clips, NoteClip, "note clip");
 finder!(line, lines, Line, "line");
 finder!(snapshot, mix_snapshots, MixSnapshot, "mix snapshot");
 
@@ -358,6 +409,33 @@ fn chain(song: &mut Song, owner: Id) -> Result<&mut Vec<Effect>, String> {
         }
     }
     Err(format!("no band part or lane {owner}"))
+}
+
+/// The place for the instrument of the part or lane `owner`.
+fn instrument(song: &mut Song, owner: Id) -> Result<&mut Option<Instrument>, String> {
+    for p in &mut song.parts {
+        if p.id == owner {
+            return Ok(&mut p.instrument);
+        }
+        if let Some(l) = p.lanes.iter_mut().find(|l| l.id == owner) {
+            return Ok(&mut l.instrument);
+        }
+    }
+    Err(format!("no band part or lane {owner}"))
+}
+
+/// Refuses a place for notes that is not there. Validation lets one pass, as a
+/// version that does not know them can leave them behind.
+fn check_place(song: &Song, part: Id, lane: Option<Id>, at: &Position) -> Result<(), String> {
+    let found = song.part(part);
+    let found = found.ok_or_else(|| format!("no band part {part}"))?;
+    if let Some(lane) = lane.filter(|id| found.lanes.iter().all(|l| l.id != *id)) {
+        return Err(format!("lane {lane} is not in band part {part}"));
+    }
+    match at.section {
+        Some(s) if song.section(s).is_none() => Err(format!("no section {s}")),
+        _ => Ok(()),
+    }
 }
 
 /// The chain that effect `id` is in, and its place there.
@@ -431,6 +509,13 @@ fn effect_kind<'de, D: Deserializer<'de>>(from: D) -> Result<EffectKind, D::Erro
     EffectKind::from_name(&name).ok_or_else(|| D::Error::custom(format!("no effect {name:?}")))
 }
 
+/// By [`InstrumentKind::name`], as in song files.
+fn instrument_kind<'de, D: Deserializer<'de>>(from: D) -> Result<InstrumentKind, D::Error> {
+    let name = String::deserialize(from)?;
+    let kind = InstrumentKind::from_name(&name);
+    kind.ok_or_else(|| D::Error::custom(format!("no instrument {name:?}")))
+}
+
 fn check_index(index: usize, len: usize) -> Result<(), String> {
     if index <= len {
         Ok(())
@@ -487,6 +572,11 @@ fn duplicate_section(song: &mut Song, arr: Id, from: Id, ids: &mut Ids) -> Resul
         |x: &mut Clip| x.at.section = Some(to)
     );
     copy_rows!(
+        note_clips,
+        |x: &&NoteClip| x.at.section == Some(from),
+        |x: &mut NoteClip| x.at.section = Some(to)
+    );
+    copy_rows!(
         lines,
         |x: &&Line| x.at.section == Some(from),
         |x: &mut Line| x.at.section = Some(to)
@@ -520,6 +610,7 @@ fn forget_section(song: &mut Song, arr: Id, sec: Id) {
     if song.arrangements.iter().all(|a| !a.order.contains(&sec)) {
         song.sections.retain(|s| s.id != sec);
         song.clips.retain(|c| c.at.section != Some(sec));
+        song.note_clips.retain(|c| c.at.section != Some(sec));
         song.lines.retain(|l| l.at.section != Some(sec));
     }
 }
@@ -703,7 +794,8 @@ pub(crate) fn perform(
             song.parts.push(Part::new(id, &name));
         }
         Op::RemovePart { part: p } => {
-            if song.clips.iter().any(|c| c.part == p) {
+            let notes = song.note_clips.iter().any(|c| c.part == p);
+            if notes || song.clips.iter().any(|c| c.part == p) {
                 return Err("move or remove the band part's clips first".to_string());
             }
             let mut gone: Vec<Id> = part(song, p)?.lanes.iter().map(|l| l.id).collect();
@@ -767,6 +859,7 @@ pub(crate) fn perform(
                 id,
                 name,
                 blend: 500,
+                instrument: None,
                 effects: Vec::new(),
                 extra: Extra::new(),
             });
@@ -774,7 +867,8 @@ pub(crate) fn perform(
         Op::RenameLane { lane: l, name } => lane(song, l)?.name = name,
         Op::SetBlend { lane: l, blend } => lane(song, l)?.blend = blend,
         Op::RemoveLane { lane: l } => {
-            if song.clips.iter().any(|c| c.lane == Some(l)) {
+            let notes = song.note_clips.iter().any(|c| c.lane == Some(l));
+            if notes || song.clips.iter().any(|c| c.lane == Some(l)) {
                 return Err("move or remove the lane's clips first".to_string());
             }
             lane(song, l)?;
@@ -829,6 +923,33 @@ pub(crate) fn perform(
         Op::RemoveEffect { effect: e } => {
             let (list, at) = chain_of(song, e)?;
             list.remove(at);
+        }
+
+        Op::SetInstrument {
+            owner,
+            kind,
+            preset,
+            settings,
+        } => {
+            kind.check_new(&settings)?;
+            *instrument(song, owner)? = Some(Instrument {
+                kind: kind.name().to_string(),
+                settings: kind.starting_settings(preset.as_deref(), &settings)?,
+                extra: Extra::new(),
+            });
+        }
+        Op::ChangeInstrument { owner, settings } => {
+            let there = instrument(song, owner)?.as_mut();
+            let there = there.ok_or_else(|| format!("{owner} has no instrument"))?;
+            let kind = there
+                .known_kind()
+                .map_err(|name| format!("this version has no instrument {name:?}"))?;
+            kind.check_new(&settings)?;
+            there.settings.extend(settings);
+        }
+        Op::RemoveInstrument { owner } => {
+            let gone = instrument(song, owner)?.take();
+            gone.ok_or_else(|| format!("{owner} has no instrument"))?;
         }
 
         Op::AddTake {
@@ -911,6 +1032,54 @@ pub(crate) fn perform(
         }
         Op::SetClipGain { clip: c, centi_db } => clip(song, c)?.gain_centi_db = centi_db,
         Op::RemoveClip { clip: c } => remove(&mut song.clips, |x| x.id == c, "clip")?,
+
+        Op::AddNoteClip {
+            part,
+            lane,
+            at,
+            length_ticks,
+            notes,
+            controls,
+        } => {
+            check_place(song, part, lane, &at)?;
+            song.note_clips.push(NoteClip {
+                id: ids.mint(),
+                part,
+                lane,
+                at,
+                length_ticks,
+                notes,
+                controls,
+                extra: Extra::new(),
+            });
+        }
+        Op::MoveNoteClip {
+            note_clip: c,
+            part,
+            lane,
+            at,
+        } => {
+            check_place(song, part, lane, &at)?;
+            let c = note_clip(song, c)?;
+            c.part = part;
+            c.lane = lane;
+            c.at.section = at.section;
+            c.at.tick = at.tick;
+        }
+        Op::SetNoteClip {
+            note_clip: c,
+            length_ticks,
+            notes,
+            controls,
+        } => {
+            let c = note_clip(song, c)?;
+            c.length_ticks = length_ticks;
+            c.notes = notes;
+            c.controls = controls;
+        }
+        Op::RemoveNoteClip { note_clip: c } => {
+            remove(&mut song.note_clips, |x| x.id == c, "note clip")?;
+        }
 
         Op::AddLine { kind, at, text } => song.lines.push(Line {
             id: ids.mint(),

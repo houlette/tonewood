@@ -226,15 +226,20 @@ fn file_safe(name: &str) -> String {
     out.trim().trim_end_matches('.').to_string()
 }
 
-/// The parts with a clip in the active arrangement, numbered as in the song.
+/// The parts with a clip, or notes and something to play them, in the active
+/// arrangement, numbered as in the song.
 fn stem_parts(document: &Song) -> Result<Vec<(usize, Id, String)>, String> {
     let arrangement = document.header.active_arrangement;
     let timeline = Timeline::new(document, arrangement, SampleRate::Hz48000)?;
-    let playing: BTreeSet<Id> = document
-        .clips
-        .iter()
-        .filter(|c| timeline.tick_of(&c.at).is_some())
-        .map(|c| c.part)
+    let clips = document.clips.iter().map(|c| (c.part, &c.at));
+    let notes = document.note_clips.iter().filter(|c| {
+        let instrument = document.instrument(c.lane.unwrap_or(c.part));
+        instrument.is_some_and(|i| i.sound().is_some())
+    });
+    let playing: BTreeSet<Id> = clips
+        .chain(notes.map(|c| (c.part, &c.at)))
+        .filter(|(_, at)| timeline.tick_of(at).is_some())
+        .map(|(part, _)| part)
         .collect();
     Ok(document
         .parts

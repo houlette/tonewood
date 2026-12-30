@@ -1,5 +1,5 @@
-//! The disk side: fills each source's ring from the playhead onwards. Never
-//! runs on the audio thread.
+//! The disk side: fills each source's ring from the playhead onwards, with its
+//! clips and what its instrument plays. Never runs on the audio thread.
 //!
 //! Files are opened when the writing position reaches a clip, which is a ring
 //! ahead of the sound, and closed when it has passed. At most
@@ -15,9 +15,10 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use tonewood_dsp::decode_interleaved;
+use tonewood_dsp::{decode_interleaved, SampleRate};
 use tonewood_project::Id;
 
+use crate::notes::NotePlayer;
 use crate::ring::{Cursor, Ring};
 use crate::schedule::{AudioFile, Identity, Problem, ProblemKind, Schedule, ScheduledClip};
 
@@ -95,6 +96,10 @@ pub(crate) struct Producer {
     write: i64,
     /// Clips that failed since the last locate, not retried until the next.
     failed: HashSet<Id>,
+    /// Made when first needed.
+    instrument: Option<NotePlayer>,
+    /// Whether it was sent elsewhere after it was first placed.
+    located: bool,
 }
 
 impl Producer {
@@ -110,6 +115,8 @@ impl Producer {
             generation: 0,
             write: 0,
             failed: HashSet::new(),
+            instrument: None,
+            located: false,
         }
     }
 }
@@ -168,7 +175,24 @@ pub(crate) struct Disk {
     files: Files,
     scratch: Scratch,
     generation: u32,
+    reach: Reach,
 }
+
+/// How many frames back a phrase of notes may have begun to be played from its
+/// start when playing starts inside it. Nothing is heard until then.
+#[derive(Clone, Copy)]
+struct Reach {
+    /// After an edit, while the old sound plays on. Beyond this the new sound
+    /// may not go on where the old one was.
+    edit: i64,
+    /// After a locate, which has to be quick.
+    locate: i64,
+}
+
+/// The same for live playback, in seconds. Instruments play some 50 times as
+/// fast as they sound.
+const LIVE_EDIT_SECS: f64 = 60.0;
+const LIVE_LOCATE_SECS: f64 = 10.0;
 
 impl Disk {
     pub fn new(shared: Arc<DiskShared>, open_limit: usize) -> Self {
@@ -181,14 +205,28 @@ impl Disk {
             },
             scratch: Scratch::default(),
             generation: 0,
+            reach: Reach {
+                edit: i64::MAX,
+                locate: i64::MAX,
+            },
         }
+    }
+
+    /// From now on someone waits for the sound.
+    pub fn go_live(&mut self, rate: SampleRate) {
+        let frames = |secs: f64| (secs * rate.as_f64()) as i64;
+        self.reach = Reach {
+            edit: frames(LIVE_EDIT_SECS),
+            locate: frames(LIVE_LOCATE_SECS),
+        };
     }
 
     pub fn add(&mut self, producer: Producer) {
         self.producers.push(producer);
     }
 
-    /// Writes at most one chunk for each source. Returns frames written.
+    /// Writes at most one chunk for each source, or plays as much unheard where
+    /// an instrument has to catch up. Returns the frames of both.
     pub fn service(&mut self) -> usize {
         // A ring nobody else holds is no longer played.
         self.producers.retain(|p| Arc::strong_count(&p.ring) > 1);
@@ -201,9 +239,13 @@ impl Disk {
                 self.files.open.clear();
             }
             if generation != producer.generation {
+                producer.located = producer.generation != 0;
                 producer.generation = generation;
                 producer.write = position;
                 producer.failed.clear();
+                if let Some(instrument) = &mut producer.instrument {
+                    instrument.jump();
+                }
                 // SAFETY: the one producer; nothing is written.
                 unsafe { producer.ring.write(generation, position, &[]) };
             }
@@ -217,6 +259,18 @@ impl Disk {
             }
             let from = producer.write;
             let to = from + chunk as i64;
+            if let Some(notes) = &producer.schedule.notes {
+                let instrument = &mut producer.instrument;
+                let instrument = instrument.get_or_insert_with(|| NotePlayer::new(notes));
+                let reach = match producer.located {
+                    true => self.reach.locate,
+                    false => self.reach.edit,
+                };
+                if !instrument.catch_up(notes, from, chunk, reach) {
+                    written += chunk;
+                    continue;
+                }
+            }
             self.scratch.sum.clear();
             self.scratch.sum.resize(chunk, [0.0; 2]);
             for clip in producer.schedule.overlapping(from, to) {
@@ -243,6 +297,12 @@ impl Disk {
                 if clip.end() <= to {
                     self.files.close(audio);
                 }
+            }
+            let schedule = &producer.schedule;
+            if let Some((notes, instrument)) =
+                schedule.notes.as_ref().zip(producer.instrument.as_mut())
+            {
+                instrument.add(notes, &mut self.scratch.sum);
             }
             self.scratch.frames.clear();
             self.scratch
