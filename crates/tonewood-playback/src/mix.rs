@@ -53,6 +53,10 @@ pub(crate) fn pan_sides(pan: f64) -> [f32; 2] {
     [(1.0 - p).sqrt() as f32, (1.0 + p).sqrt() as f32]
 }
 
+/// How far other voices step back while one of a stack is recorded, in
+/// hundredths of a dB. By judgment.
+pub const STEP_BACK_CENTI_DB: i32 = -900;
+
 /// A part's direct sound and what it sends to the studio room, for its
 /// distance, `0..=1000`. Close up is exactly the direct sound alone. Moving
 /// back takes up to 9 dB off it, evenly in dB, as the room comes up linearly.

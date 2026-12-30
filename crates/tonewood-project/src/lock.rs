@@ -90,10 +90,14 @@ impl Lock {
         matches!(is_file(&path), Ok(true))
             && OpenOptions::new().read(true).open(&path).is_ok_and(|f| {
                 // Shared, so two readers do not see each other as writers.
-                matches!(
-                    sys::lock(&f, sys::SHARED),
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock
-                )
+                match sys::lock(&f, sys::SHARED) {
+                    // Explicitly, as when a `Lock` is dropped.
+                    Ok(()) => {
+                        unlock(&f);
+                        false
+                    }
+                    Err(e) => e.kind() == io::ErrorKind::WouldBlock,
+                }
             })
     }
 }

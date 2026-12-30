@@ -22,8 +22,13 @@ use crate::carve::SharedCarve;
 use crate::disk::{Disk, DiskShared, Producer};
 use crate::effects::{merge, Chain, Late, Setting, Stage, MAX_AHEAD};
 use crate::envelope::Envelope;
-use crate::mix::{blend_gain, distance_gains, level_gain, pan_gains, strip_gains, FADE_MS};
-use crate::plan::{Control, Moving, Plan, PlanCarve, PlanSource, PlanStrip, Strip, Tap, STRIP};
+use crate::mix::{
+    blend_gain, distance_gains, gain_from_centi_db, level_gain, pan_gains, strip_gains, FADE_MS,
+    STEP_BACK_CENTI_DB,
+};
+use crate::plan::{
+    Control, Moving, Plan, PlanCarve, PlanSource, PlanStrip, Sides, Strip, Tap, STRIP,
+};
 use crate::ring::{Cursor, Ring};
 use crate::room::SharedRoom;
 use crate::schedule::{schedule, PlaybackError, Problem, Schedule, SongSchedule, SourceKey};
@@ -55,6 +60,8 @@ pub struct PlayerConfig {
     /// apply, and a render covers the same frames. The stems of all parts add
     /// up to the mix, to rounding.
     pub stem: Option<Id>,
+    /// The lane being recorded: see [`Player::set_recording`].
+    pub recording: Option<Id>,
 }
 
 impl Default for PlayerConfig {
@@ -69,6 +76,7 @@ impl Default for PlayerConfig {
             prime_timeout: Duration::from_secs(2),
             song_fade: true,
             stem: None,
+            recording: None,
         }
     }
 }
@@ -102,6 +110,7 @@ pub struct Player {
     /// The order of the sources in the latest plan.
     order: Vec<SourceKey>,
     blends: HashMap<Id, Arc<Control>>,
+    sides: HashMap<Id, Sides>,
     strips: HashMap<Id, Strip>,
     /// Every carve of a part in the latest plan, and what it listens to. One
     /// that the song no longer asks for stays, at amount 0, so that it can let
@@ -131,6 +140,7 @@ type PlayerCarve = (Tap, Option<Arc<Late>>, Arc<SharedCarve>);
 /// The controls of a plan, which the next one takes over.
 struct Assembled {
     blends: HashMap<Id, Arc<Control>>,
+    sides: HashMap<Id, Sides>,
     strips: HashMap<Id, Strip>,
     carves: BTreeMap<CarveKey, PlayerCarve>,
     chains: HashMap<Id, Vec<Stage>>,
@@ -181,6 +191,8 @@ struct CarveKey {
 struct Mix {
     /// Per lane.
     blends: HashMap<Id, f32>,
+    /// Per lane, on top of its blend.
+    sides: HashMap<Id, [f32; 2]>,
     /// Per part, as in [`Strip`].
     strips: HashMap<Id, [f32; STRIP]>,
     /// The amount of each carve, 0 while what it is for is not heard.
@@ -212,7 +224,8 @@ fn slowest_bpm(song: &Song) -> f64 {
 }
 
 impl Mix {
-    fn of(song: &Song, rate: SampleRate) -> Result<Self, PlaybackError> {
+    /// `recording` is as in [`PlayerConfig`].
+    fn of(song: &Song, rate: SampleRate, recording: Option<Id>) -> Result<Self, PlaybackError> {
         let automation = Automation::of(song, rate).map_err(PlaybackError::Timeline)?;
         let any_solo = song.parts.iter().any(|p| p.solo);
         let level = |part: &Part| {
@@ -255,6 +268,18 @@ impl Mix {
                 strip_gains(level(part), pan_gains(part.pan), distance),
             )
         });
+        let mut sides = HashMap::new();
+        for part in &song.parts {
+            let back = recording.map(|lane| part.stepping_back_for(lane));
+            let back = back.unwrap_or_default();
+            for (lane, pan) in part.lane_pans() {
+                let step = match back.contains(&lane) {
+                    true => gain_from_centi_db(STEP_BACK_CENTI_DB),
+                    false => 1.0,
+                };
+                sides.insert(lane, pan_gains(pan).map(|g| g * step));
+            }
+        }
         let lanes = song.parts.iter().flat_map(|p| &p.lanes);
         let ever_distant = |p: &Part| match automation.parts.get(&p.id) {
             Some(curves) => curves.is_ever_distant(),
@@ -286,6 +311,7 @@ impl Mix {
             tails,
             tempo,
             blends: lanes.map(|l| (l.id, blend_gain(l.blend))).collect(),
+            sides,
             strips: strips.collect(),
             carves,
             at_times,
@@ -329,7 +355,7 @@ impl Player {
             problems: Mutex::new(BTreeSet::new()),
             peak_open: AtomicUsize::new(0),
         });
-        let mut mix = Mix::of(song, spec.rate)?;
+        let mut mix = Mix::of(song, spec.rate, config.recording)?;
         let room = Arc::new(SharedRoom::new(mix.room, spec.rate));
         let disk = Disk::new(Arc::clone(&disk_shared), config.max_open_files);
         let (publisher, swaps) = swap_channel(DEFAULT_SWAP_CAPACITY);
@@ -349,6 +375,7 @@ impl Player {
             sources: BTreeMap::new(),
             order: Vec::new(),
             blends: HashMap::new(),
+            sides: HashMap::new(),
             strips: HashMap::new(),
             carves: BTreeMap::new(),
             chains: HashMap::new(),
@@ -391,13 +418,26 @@ impl Player {
         Ok((player, audio))
     }
 
+    /// Says which lane is being recorded, if any. If that is a double or a
+    /// harmony, the other ones of its part step back by
+    /// [`STEP_BACK_CENTI_DB`] until told otherwise, so that whoever sings hears
+    /// the lead and their own voice. The gains glide, as for
+    /// [`Self::update_mix`], which this does with `song`.
+    ///
+    /// This player's sound changes wherever it goes, so call it only while the
+    /// speakers are off, as they are with a microphone armed.
+    pub fn set_recording(&mut self, song: &Song, lane: Option<Id>) {
+        self.config.recording = lane;
+        self.update_mix(song);
+    }
+
     /// Takes in level, pan, distance, blend, mute, solo, the studio room, the
     /// amounts of room made and the effects, which the audio thread ramps to,
     /// and what changes any of the mix over the song. Cheap enough to call
     /// while a control is dragged. Other edits take [`Self::update`].
     pub fn update_mix(&mut self, song: &Song) {
         // Neither fails for a valid song; if one did, playback goes on as is.
-        let Ok(mut mix) = Mix::of(song, self.rate) else {
+        let Ok(mut mix) = Mix::of(song, self.rate, self.config.recording) else {
             return;
         };
         let (order, sources) = (self.order.clone(), self.sources.clone());
@@ -414,6 +454,7 @@ impl Player {
 
     fn adopt(&mut self, new: Assembled) {
         self.blends = new.blends;
+        self.sides = new.sides;
         self.strips = new.strips;
         self.carves = new.carves;
         self.chains = new.chains;
@@ -443,6 +484,13 @@ impl Player {
         for (id, control) in &self.blends {
             if let Some(&gain) = mix.blends.get(id) {
                 control.set(gain);
+            }
+        }
+        for (id, sides) in &self.sides {
+            if let Some(gains) = mix.sides.get(id) {
+                for (control, &gain) in sides.iter().zip(gains) {
+                    control.set(gain);
+                }
             }
         }
         for (id, strip) in &self.strips {
@@ -554,6 +602,7 @@ impl Player {
         // Only what the plan uses has controls, so a source that appears
         // later starts at its settings instead of ramping to them.
         let mut blends = HashMap::new();
+        let mut all_sides = HashMap::new();
         let mut strips = HashMap::new();
         let mut parts: Vec<PlanStrip> = Vec::new();
         let mut planned = Vec::with_capacity(order.len());
@@ -588,6 +637,14 @@ impl Player {
                 blends.insert(lane, Arc::clone(&control));
                 control
             });
+            let sides = key.lane.map(|lane| {
+                let sides = self.sides.get(&lane).cloned().unwrap_or_else(|| {
+                    let new = |gain| Arc::new(Control::new(gain, 0, self.rate));
+                    mix.sides[&lane].map(new)
+                });
+                all_sides.insert(lane, sides.clone());
+                sides
+            });
             let chain = key.lane.and_then(|lane| {
                 let sounding = self.blends.contains_key(&lane);
                 chain(lane, sounding, &mut changed)
@@ -597,6 +654,7 @@ impl Player {
                 ring: Arc::clone(&sources[key].1),
                 blend,
                 blend_curve,
+                sides,
                 part: parts.len() - 1,
             });
         }
@@ -659,6 +717,7 @@ impl Player {
         };
         let assembled = Assembled {
             blends,
+            sides: all_sides,
             strips,
             carves,
             chains,
@@ -676,7 +735,7 @@ impl Player {
     /// [`PlayerConfig::prime_timeout`]. On an error nothing changes.
     pub fn update(&mut self, song: &Song) -> Result<(), PlaybackError> {
         let spec = schedule(&self.bundle, song, Some(self.rate))?;
-        let mut mix = Mix::of(song, self.rate)?;
+        let mut mix = Mix::of(song, self.rate, self.config.recording)?;
         let (plan, fresh) = self.plan(spec, &mut mix, false)?;
         self.set_mix(&mix);
         if let Some(plan) = plan {

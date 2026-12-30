@@ -31,6 +31,7 @@ mod hardware;
 mod headphones;
 mod keys_checks;
 mod keys_cmd;
+mod lanes_cmd;
 mod loudness_checks;
 mod master_checks;
 mod master_cmd;
@@ -61,6 +62,7 @@ mod transient_checks;
 mod transient_cmd;
 mod tune_checks;
 mod tune_cmd;
+mod vocal_checks;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -452,6 +454,7 @@ fn run_verify(json: bool) -> bool {
         .chain(tempo_checks::run_tempo_checks())
         .chain(bridge_checks::run_bridge_checks())
         .chain(playback_checks::run_playback_checks())
+        .chain(vocal_checks::run_vocal_checks())
         .chain(eq_checks::run_eq_checks())
         .chain(spectrum_checks::run_spectrum_checks())
         .chain(compress_checks::run_compress_checks())
@@ -715,6 +718,10 @@ fn print_usage() {
                                   [set --id <ID>] [move --id <ID> --at <N>] [remove --id <ID>]\n\
                                   [--set <NAME>=<VALUE>].. [--band <N>] [--blend 0-1000]\n\
                                   [--on | --off]\n\
+           daw-cli project lanes <NAME.songproj>\n\
+                                  [add --part <NAME> --name <NAME>] [set --id <ID>]\n\
+                                  [--voice lead|double|high|mid|low|none]\n\
+                                  [--pan -1000..1000|auto] [--blend 0-1000]\n\
            daw-cli project instrument --kinds\n\
            daw-cli project instrument <NAME.songproj>\n\
                                   [set --kind <KIND> [--preset <NAME>] | change | remove]\n\
@@ -726,6 +733,7 @@ fn print_usage() {
                                   [--pedal <DOWN>-<UP>,...] [--length <N>], all in quarter notes\n\
            daw-cli project render <NAME.songproj> --out <PATH.wav|.aif|.flac>\n\
                                   [--allow-missing] [--gain-db 0.0] [--limit <CEILING dBTP>]\n\
+                                  [--recording <LANE ID>]\n\
                                   [--stems [--format wav|aiff|flac], --out <FOLDER>]\n\
                                   and the FILE options below",
         export_cmd::USAGE

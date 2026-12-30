@@ -282,6 +282,14 @@ fn unevaluated(song: &Song) -> Vec<String> {
             ));
         }
     }
+    for lane in song.parts.iter().flat_map(|p| &p.lanes) {
+        if let (Some(Err(voice)), None) = (lane.known_voice(), lane.pan) {
+            said.push(format!(
+                "{:?} is a voice this version does not have, {voice:?}; it is in the middle",
+                lane.name
+            ));
+        }
+    }
     said.extend(effects::notes(song));
     said.extend(notes::notes(song));
     said.extend(automation::notes(song));

@@ -703,3 +703,42 @@ fn one_writer_at_a_time_and_a_killed_one_does_not_block() {
     assert!(!inspect(t.song()).expect("read").in_use);
     Project::open(t.song()).expect("not stale");
 }
+
+/// A child holds copies of this process's files from its fork until its exec.
+/// One of those must not keep the lock that a look at the song takes.
+#[cfg(unix)]
+#[test]
+fn a_look_while_a_child_is_starting_does_not_keep_the_song_locked() {
+    use std::os::unix::process::CommandExt;
+
+    let t = Temp::new("look-fork");
+    Project::create(t.song(), "x")
+        .expect("create")
+        .close(WAIT)
+        .expect("close");
+    let done = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        for _ in 0..2 {
+            s.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    let mut child = Command::new("true");
+                    // SAFETY: sleeping is all it does between fork and exec.
+                    unsafe {
+                        child.pre_exec(|| {
+                            std::thread::sleep(Duration::from_millis(3));
+                            Ok(())
+                        })
+                    };
+                    child.status().expect("child");
+                }
+            });
+        }
+        let refused = (0..1500).find_map(|i| {
+            inspect(t.song()).expect("inspect");
+            let opened = Project::open(t.song()).and_then(|p| p.close(WAIT));
+            opened.err().map(|e| format!("look {i}: {e}"))
+        });
+        done.store(true, Ordering::Relaxed);
+        assert_eq!(refused, None);
+    });
+}

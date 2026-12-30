@@ -7,6 +7,7 @@ use tonewood_dsp::{ClearBand, StudioRoom};
 use crate::effects::{EffectKind, Settings};
 use crate::instruments::InstrumentKind;
 use crate::model::*;
+use crate::voices::Voice;
 
 /// One edit. New objects receive ids from the song; see
 /// [`Applied::created`](crate::Applied). The app sends them as JSON, such as
@@ -161,6 +162,18 @@ pub enum Op {
     SetBlend {
         lane: Id,
         blend: i32,
+    },
+    /// Says which voice of a stack a lane is, or with `None` that it is none.
+    SetLaneVoice {
+        lane: Id,
+        #[serde(deserialize_with = "voice")]
+        voice: Option<Voice>,
+    },
+    /// Puts a lane somewhere within its part, or with `None` where its voice
+    /// belongs.
+    SetLanePan {
+        lane: Id,
+        pan: Option<i32>,
     },
     RemoveLane {
         lane: Id,
@@ -523,6 +536,17 @@ fn band<'de, D: Deserializer<'de>>(from: D) -> Result<ClearBand, D::Error> {
     ClearBand::from_name(&name).ok_or_else(|| D::Error::custom(format!("no band {name:?}")))
 }
 
+/// By [`Voice::name`], as in song files, or null.
+fn voice<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Voice>, D::Error> {
+    let Some(name) = Option::<String>::deserialize(from)? else {
+        return Ok(None);
+    };
+    let voice = Voice::from_name(&name);
+    voice
+        .map(Some)
+        .ok_or_else(|| D::Error::custom(format!("no voice {name:?}")))
+}
+
 /// By [`EffectKind::name`], as in song files.
 fn effect_kind<'de, D: Deserializer<'de>>(from: D) -> Result<EffectKind, D::Error> {
     let name = String::deserialize(from)?;
@@ -879,6 +903,8 @@ pub(crate) fn perform(
                 id,
                 name,
                 blend: 500,
+                voice: None,
+                pan: None,
                 instrument: None,
                 effects: Vec::new(),
                 extra: Extra::new(),
@@ -886,6 +912,10 @@ pub(crate) fn perform(
         }
         Op::RenameLane { lane: l, name } => lane(song, l)?.name = name,
         Op::SetBlend { lane: l, blend } => lane(song, l)?.blend = blend,
+        Op::SetLaneVoice { lane: l, voice } => {
+            lane(song, l)?.voice = voice.map(|v| v.name().to_string());
+        }
+        Op::SetLanePan { lane: l, pan } => lane(song, l)?.pan = pan,
         Op::RemoveLane { lane: l } => {
             let notes = song.note_clips.iter().any(|c| c.lane == Some(l));
             if notes || song.clips.iter().any(|c| c.lane == Some(l)) {

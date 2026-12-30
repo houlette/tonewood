@@ -66,6 +66,16 @@ impl Control {
         self.target.store(value, Ordering::Relaxed);
     }
 
+    /// Whether it is 1 and staying there.
+    ///
+    /// # Safety
+    /// Audio thread only.
+    #[nonblocking]
+    pub unsafe fn is_unity(&self) -> bool {
+        // SAFETY: as the caller promises.
+        self.target.load(Ordering::Relaxed) == 1.0 && unsafe { self.is_idle_at(1.0) }
+    }
+
     /// The gain for each of the next `out.len()` frames.
     ///
     /// # Safety
@@ -149,11 +159,17 @@ pub(crate) struct PlanSource {
     pub blend: Option<Arc<Control>>,
     /// Set if the blend changes over the song.
     pub blend_curve: Option<Arc<Moving<Envelope>>>,
+    /// The lane's pan, and what it steps back by while another is recorded:
+    /// gains of left and right on top of the blend. `None` as for `blend`.
+    pub sides: Option<Sides>,
     /// Index into the parts of the plan.
     pub part: usize,
     /// The lane's effects, before its blend.
     pub chain: Option<Arc<Chain>>,
 }
+
+/// Left and right.
+pub(crate) type Sides = [Arc<Control>; 2];
 
 /// A Band Part's fader, with level, pan, mute, solo and distance together:
 /// left and right of its direct sound, then of what it sends to the room.
@@ -207,8 +223,8 @@ pub(crate) struct Plan {
     pub fade: Option<Moving<SongFade>>,
     pub graph: CompiledGraph,
     /// Planar graph inputs: two channels per source, then [`STRIP`] per part
-    /// carrying its fader's ramps, then two alike per source with effects,
-    /// for its blend, then two alike per entry of `heard`.
+    /// carrying its fader's ramps, then two per source with effects,
+    /// for its blend and pan, then two alike per entry of `heard`.
     pub staging: Vec<f32>,
     /// Room for a slice per input, refilled each block without allocating.
     pub inputs: Vec<&'static [f32]>,

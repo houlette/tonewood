@@ -40,6 +40,10 @@ when empty, `note_clips`.
   thousandths. A pair of `for` and `band` appears once per part. An unknown
   band is kept. `for` may name something that is gone, as a version without
   this field can remove it; such an entry does nothing.
+- A lane may have a `voice`, what it is in a vocal stack: `lead`, `double`,
+  `high`, `mid` or `low`. An unknown one is kept. It may have a `pan` within its
+  part, in the part's units; left out, its voice decides (see
+  [How a song plays](#how-a-song-plays)).
 - A part or lane may have `effects`, left out when empty; see
   [Effects](#effects).
 - A part or lane may have an `instrument`; see
@@ -334,6 +338,7 @@ A render goes on until the last note has died away.
 | instrument `level_centi_db` | `10^(value / 2000)` |
 | lane `effects` | not a gain: see below |
 | lane `blend` | `blend / 500` (500 unity, 0 silent, 1000 +6 dB) |
+| lane `pan`, its own or its voice's | as for a part |
 | part `effects`, then making room | not a gain: see below |
 | part `level_centi_db` | `10^(value / 2000)`; -12000 is silence |
 | part `pan`, `p = pan / 1000` | left `sqrt(1 - p)`, right `sqrt(1 + p)` |
@@ -348,7 +353,26 @@ the near side at either end. Mute wins over solo, and with any part soloed the
 others are silent. Lanes are summed into their part and parts into the master,
 both at 64 bits; there is no limiter.
 
-**Effects.** A lane's effects work on the sum of its clips and notes, before its blend; a
+**The vocal stack.** A lane with a `pan` is there. Without one, its `voice` puts
+it somewhere within its part:
+
+- Doubles go in pairs, in lane order: the first at -800, the second at 800. One
+  left over stays in the middle.
+- Two harmonies of the same kind are such a pair, at -500 and 500. Of what is
+  left over, at most one of each kind, two go to -500 and 500 from the highest
+  down, and with three the `mid` stays in the middle. One alone is in the middle.
+- The lead, a lane without a voice and one with an unknown voice are in the
+  middle.
+
+Every lane with a voice counts, whether or not it has clips or a pan of its own.
+These places are not stored, and may be retuned.
+
+While a double or a harmony is recorded, playback can turn the other doubles and
+harmonies of its part down by 9 dB for whoever is singing. The lead and the lane
+itself stay as they are. That is never stored in the song, and not in a render
+unless asked for.
+
+**Effects.** A lane's effects work on the sum of its clips and notes, before its blend and pan; a
 part's on the sum of its lanes and what is in none. Those that work late are fed
 early by as much, so nothing is moved. Each is defined by its processor in
 [`tonewood-dsp`](../crates/tonewood-dsp/src) and may be retuned. A delay set to
@@ -369,7 +393,7 @@ band, the part is turned down there, before its level, pan and distance: by
 (there 600 is 2.4 dB). The bands are 1 to 3.5 kHz for `vocal` and 50 to 110 Hz
 for `kick`. Left and right are turned down alike, with no delay. How far
 depends on the level of the other sound within the band, after its clip gain,
-fades, effects and blend but before its part's fader, so moving that fader does
+fades, effects, blend and lane pan but before its part's fader, so moving that fader does
 not change it; muted, not soloed or at -12000 it gets no room. Two parts may make room for each other, as each is
 listened to before its own cuts. At 0, or once the other sound has been quiet
 for a while, the part is left exactly as is. The levels and times are defined

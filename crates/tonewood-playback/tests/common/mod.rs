@@ -100,6 +100,8 @@ impl Rig {
             id,
             name: format!("Lane {id}"),
             blend,
+            voice: None,
+            pan: None,
             instrument: None,
             effects: Vec::new(),
             extra: Extra::new(),
@@ -420,6 +422,10 @@ impl Reference {
                 clips.sort_by_key(|c| (c.start, c.id));
                 if let Some(lane) = lane {
                     self.targets.insert((lane.id, 0), lane.blend as f32 / 500.0);
+                    let pan = f64::from(lane.pan.unwrap_or(0)) / 1000.0;
+                    for (side, x) in [(3, 1.0 - pan), (4, 1.0 + pan)] {
+                        self.targets.insert((lane.id, side), x.sqrt() as f32);
+                    }
                 }
                 sources.push((id, clips));
             }
@@ -481,10 +487,13 @@ impl Reference {
                     }
                 }
                 for (out, x) in bus.iter_mut().zip(sum) {
-                    let gain = lane.map(|lane| self.ramp((lane, 0)));
+                    let gains = lane.map(|lane| {
+                        let blend = self.ramp((lane, 0));
+                        [3, 4].map(|side| blend * self.ramp((lane, side)))
+                    });
                     for side in 0..2 {
                         let sample = x[side] as f32;
-                        out[side] += f64::from(gain.map_or(sample, |g| sample * g));
+                        out[side] += f64::from(gains.map_or(sample, |g| sample * g[side]));
                     }
                 }
             }
