@@ -2,7 +2,7 @@
 
 **A musician-first native macOS Digital Audio Workstation (DAW)** for solo folk-rock and Americana production—built to capture multi-part vocal harmonies, layered acoustic and electric guitars, live V-Drums, piano, Wurlitzer, and Hammond B3 organ without spreadsheet track sprawl or 1970s patchbay routing.
 
-> **Status:** Phase 1 in progress — P1.1 (Rust workspace, lock-free queues, RTSan gate, headless `daw-cli`) and P1.2 (dynamic RCU-swapped audio DAG, automatic PDC, parallel scheduler) merged; P1.3 (direct-from-disk SSD streaming, BWF capture, sample-accurate click & Tap Tempo) merged; P1.4 (monitoring, CoreAudio and CoreMIDI) implemented, hardware testing pending for `#4`. P2.1 (`#5`) has the C bridge and a first version of the macOS app, which opens and saves songs but **cannot play their recordings or record yet**.
+> **Status:** Phase 1 in progress — P1.1 (Rust workspace, lock-free queues, RTSan gate, headless `daw-cli`) and P1.2 (dynamic RCU-swapped audio DAG, automatic PDC, parallel scheduler) merged; P1.3 (direct-from-disk SSD streaming, BWF capture, sample-accurate click & Tap Tempo) merged; P1.4 (monitoring, CoreAudio and CoreMIDI) implemented, hardware testing pending for `#4`. P2.1 (`#5`) has the C bridge and a first version of the macOS app, which opens, saves and plays songs and records takes into them, but **has not been tried on an audio interface yet**.
 
 ---
 
@@ -66,7 +66,7 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # .songproj round trip, undo across restarts, torn journal, newer format,
 # tempo map round trip, curves, odd bars, block size, cues off the mains,
 # song playback null, clip placement, crossfade power, locate,
-# click-free play/stop/locate, a song through the app bridge, 1000 clips, studio room, making room,
+# click-free play/stop/locate, a song and a take through the app bridge, 1000 clips, studio room, making room,
 # EQ curves, null, dynamics and automation, spectrum levels and masking,
 # compressor curves, null, release and automation, saturation harmonics, null,
 # wrong notes and automation, cabinet null, timing, sample rates, files and
@@ -156,7 +156,9 @@ Recordings play as mixed in the song file, and edits are heard without stopping.
 
 Every change saves itself. The app opens the last song when it starts, and asks before quitting if changes could not be saved.
 
-**What does not:** recording, and showing a song's recordings, sections, words and chords; the timeline stays empty. Those places say so. The layout follows the UI prototype.
+**Recording:** Record (`R`) counts one bar in and then records on the selected part, from the start of the bar the playhead is in, until Record, Stop or Space. The menu beside it chooses the part and the input, or a pair for stereo. The take is recorded straight into the song's folder and placed where it was played, moved earlier by the latency the interface reports. Undo takes it out of the song and never deletes the file. A take that is cut short by the interface or a full disk is kept up to there. While recording, the song and the interface can't be changed. A second take on the same part plays along with the first; choosing between takes is still to come (`#8`).
+
+**What does not:** showing a song's recordings, sections, words and chords; the timeline stays empty. Those places say so. The layout follows the UI prototype.
 
 The app has no logic for audio: `app/Shell` asks the Rust engine through the bridge below and holds what the windows show, `app/UI` draws it, `app/App` starts it. `app/Shell` has no UI in it and is also tested on Linux:
 
@@ -173,6 +175,7 @@ On a Mac, `TONEWOOD_PICTURES=<folder> swift test` also saves a picture of every 
 - **One control thread** owns the device, session and MIDI. The app queues commands (each returns a request id, answered by exactly one result event), polls events, and copies a tear-free status struct every frame: state, latch, playhead with its host time, peak meters. No call waits for the control thread except destroy. The app never processes audio.
 - **Safety** stays with the session: the bridge only retries a punch-in while the speakers are muting. A new input kind or output role on an open device applies at the next open; until then the status says so, software monitoring is switched off (a take in progress carries on), and arm, punch-in and turning monitoring on are refused. Saving labels never replaces a file that was not loaded first.
 - **Songs** (`tonewood_song_*`) are handles beside the bridge: create, open, edit, undo, save, and the song as JSON. Those that wait for the disk say so, and belong on a thread that may wait. Handed to the bridge, a song plays, with its tempo map driving the click. A thread of its own reads songs and takes in edits, so that no disk holds up Stop or a take. Until a song is ready the transport waits (`waiting` in the status), so the click and the recordings start on the same frame, and `TONEWOOD_EVENT_SONG` tells which recordings cannot be played.
+- **Takes:** `tonewood_start_take` starts the armed take and the transport on the same frame, after a count-in on the song's own click. `tonewood_song_take_path` gives a free file in the song's folder, and `tonewood_song_add_take` places the finished take there, less `latency_frames` from the status. That is what the device reports; it has not been compared with a measured round trip.
 - **Events** that are never polled are eventually dropped and counted. Read meters and events from one place each, since reading consumes them.
 - **Simulated device** (`tonewood-simulated`): listed only when asked for at creation and marked as simulated, for tests, previews and Linux. Its inputs are silent, or loop its outputs back.
 - The header is generated: `TONEWOOD_WRITE_HEADER=1 cargo test -p tonewood-ffi --test c_abi` rewrites it, and the same test fails if it is stale.

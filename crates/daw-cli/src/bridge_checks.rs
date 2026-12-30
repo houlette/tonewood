@@ -162,6 +162,17 @@ fn lifecycle() -> Result<String, String> {
 /// Two seconds in a song file, played by the bridge and recorded from the
 /// outputs, which the device loops back a block later.
 fn song() -> Result<String, String> {
+    in_folder(song_in)
+}
+
+/// The same song recorded into itself, after a count-in, as the app does.
+fn take() -> Result<String, String> {
+    in_folder(take_in)
+}
+
+fn in_folder(
+    check: impl FnOnce(&std::path::Path) -> Result<String, String>,
+) -> Result<String, String> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -171,13 +182,45 @@ fn song() -> Result<String, String> {
         std::process::id()
     ));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let result = song_in(&dir);
+    let result = check(&dir);
     let _ = std::fs::remove_dir_all(&dir);
     result
 }
 
-fn song_in(dir: &std::path::Path) -> Result<String, String> {
-    const WAIT: Duration = Duration::from_secs(20);
+const WAIT: Duration = Duration::from_secs(20);
+
+fn c_path(path: &std::path::Path) -> Result<CString, String> {
+    CString::new(path.to_string_lossy().into_owned()).map_err(|e| e.to_string())
+}
+
+/// A song given to a bridge.
+struct Studio {
+    bridge: Bridge,
+    song: *mut TonewoodSong,
+    audio: Vec<f32>,
+}
+
+impl Drop for Studio {
+    fn drop(&mut self) {
+        // SAFETY: the only owner.
+        unsafe { tonewood_song_close(self.song) };
+    }
+}
+
+impl Studio {
+    fn wait(&self, what: &str, done: &dyn Fn(&TonewoodStatus) -> bool) -> Result<(), String> {
+        let start = Instant::now();
+        while start.elapsed() < WAIT {
+            if done(&self.bridge.status()?) {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Err(format!("never {what}"))
+    }
+}
+
+fn studio(dir: &std::path::Path) -> Result<Studio, String> {
     let audio: Vec<f32> = (0..96_000_u32)
         .map(|i| (i.wrapping_mul(2_654_435_761) >> 16) as f32 / 131_072.0 - 0.25)
         .collect();
@@ -210,24 +253,11 @@ fn song_in(dir: &std::path::Path) -> Result<String, String> {
     let bridge = TonewoodBridge::new(options).ok_or("no control thread")?;
     let bridge = Bridge(Box::into_raw(Box::new(bridge)), false);
     let b = bridge.0;
-    let c = |s: &std::path::Path| CString::new(s.to_string_lossy().into_owned());
     let (uid, name) = (
         CString::new(TONEWOOD_SIMULATED_UID).map_err(|e| e.to_string())?,
         CString::new("line").map_err(|e| e.to_string())?,
     );
-    let bundle = c(&bundle).map_err(|e| e.to_string())?;
-    let file = dir.join("heard.wav");
-    let path = c(&file).map_err(|e| e.to_string())?;
-    let wait = |what: &str, done: &dyn Fn(&TonewoodStatus) -> bool| {
-        let start = Instant::now();
-        while start.elapsed() < WAIT {
-            if done(&bridge.status()?) {
-                return Ok(());
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        Err(format!("never {what}"))
-    };
+    let bundle = c_path(&bundle)?;
     // SAFETY: live bridge, song and strings (here and below). A line input, so
     // that recording leaves the speakers on.
     bridge.done("label", unsafe {
@@ -238,20 +268,33 @@ fn song_in(dir: &std::path::Path) -> Result<String, String> {
     if song.is_null() {
         return Err("the song did not open".into());
     }
+    let studio = Studio {
+        bridge,
+        song,
+        audio,
+    };
     let given = unsafe { tonewood_set_song(b, song) };
-    unsafe { tonewood_song_close(song) };
-    bridge.done("song", given)?;
-    wait("open speakers", &|s| s.latch_reason == TONEWOOD_LATCH_OPEN)?;
+    studio.bridge.done("song", given)?;
+    studio.wait("open speakers", &|s| s.latch_reason == TONEWOOD_LATCH_OPEN)?;
+    Ok(studio)
+}
+
+fn song_in(dir: &std::path::Path) -> Result<String, String> {
+    let studio = studio(dir)?;
+    let (bridge, audio) = (&studio.bridge, &studio.audio);
+    let b = bridge.0;
+    let file = dir.join("heard.wav");
+    let path = c_path(&file)?;
+    // SAFETY: live bridge and strings (here and below).
     bridge.done("play", unsafe { tonewood_play(b) })?;
     // Past the fade-in.
-    wait("played", &|s| s.transport_frame > 2_000)?;
+    studio.wait("played", &|s| s.transport_frame > 2_000)?;
     bridge.done("arm", unsafe { tonewood_arm(b, path.as_ptr()) })?;
     bridge.done("punch in", unsafe { tonewood_punch_in(b) })?;
     let from = bridge.status()?.transport_frame;
-    wait("played on", &|s| s.transport_frame > from + 24_000)?;
+    studio.wait("played on", &|s| s.transport_frame > from + 24_000)?;
     bridge.done("punch out", unsafe { tonewood_punch_out(b) })?;
     let missed = bridge.status()?.song_missed_frames;
-    drop(bridge);
 
     let heard = read_bwf_wav(&file).map_err(|e| e.to_string())?;
     let at = heard.spec.time_reference as usize;
@@ -264,6 +307,55 @@ fn song_in(dir: &std::path::Path) -> Result<String, String> {
     Ok(format!(
         "{} frames from a song file, bit for bit on the speakers",
         samples.len()
+    ))
+}
+
+fn take_in(dir: &std::path::Path) -> Result<String, String> {
+    let studio = studio(dir)?;
+    let bridge = &studio.bridge;
+    let b = bridge.0;
+    let done = |result: &TonewoodSongResult| match result.code {
+        TONEWOOD_SONG_OK => Ok(()),
+        code => Err(format!("the song answered {code}")),
+    };
+    // SAFETY: zero is a valid result; live bridge, song and strings throughout.
+    let mut result: TonewoodSongResult = unsafe { std::mem::zeroed() };
+    let path = unsafe { tonewood_song_take_path(studio.song, c"Vocals 1".as_ptr(), &mut result) };
+    done(&result)?;
+    bridge.done("arm", unsafe { tonewood_arm(b, path) })?;
+    bridge.done("take", unsafe { tonewood_start_take(b, 1) })?;
+    studio.wait("played", &|s| s.transport_frame > 48_000)?;
+    let out = bridge.done("punch out", unsafe { tonewood_punch_out(b) })?;
+    bridge.done("stop", unsafe { tonewood_stop(b) })?;
+    bridge.done("disarm", unsafe { tonewood_disarm(b) })?;
+    let latency = bridge.status()?.latency_frames;
+    unsafe {
+        let name = c"Vocals 1".as_ptr();
+        tonewood_song_add_take(studio.song, path, 1, name, name, latency, &mut result);
+        tonewood_string_free(path);
+        done(&result)?;
+        tonewood_song_save(studio.song, &mut result);
+        done(&result)?;
+    }
+    let saved = tonewood_project::inspect(dir.join("Play.songproj")).map_err(|e| e.to_string())?;
+    let song = &saved.document.song;
+    let (Some(clip), Some(take)) = (song.clips.last(), song.takes.last()) else {
+        return Err("no take in the song".into());
+    };
+    let file =
+        read_bwf_wav(dir.join("Play.songproj").join(&take.file)).map_err(|e| e.to_string())?;
+    let heard = &file.channels[0][clip.source_offset_frames as usize..];
+    // Past the fade the transport starts with.
+    let fade = 2_000;
+    if song.clips.len() != 2 || clip.at != Position::in_song(0) || out.value1 != 0 {
+        return Err(format!("the take is not at the start: {:?}", clip.at));
+    }
+    if heard.len() < 40_000 || studio.audio.get(fade..heard.len()) != Some(&heard[fade..]) {
+        return Err("the take does not lie with what was heard".into());
+    }
+    Ok(format!(
+        "{} frames counted in, in the song and {latency} frames of latency taken off",
+        heard.len()
     ))
 }
 
@@ -285,5 +377,6 @@ pub fn run_bridge_checks() -> Vec<GraphCheck> {
         check("session_peak_meters", meters()),
         check("bridge_lifecycle_simulated", lifecycle()),
         check("bridge_song_playback", song()),
+        check("bridge_take_in_song", take()),
     ]
 }

@@ -18,7 +18,29 @@ public final class AppModel {
     /// Questions only a file dialog can answer.
     public enum FileQuestion { case newSong, openSong }
 
-    public enum Key { case space, escape, enter, up, down }
+    public enum Key { case space, escape, enter, up, down, record }
+
+    public enum Recording: Equatable {
+        case off
+        /// Beats left of the count-in; 0 while the speakers go quiet or the
+        /// song is read.
+        case countIn(Int)
+        case on
+        /// Going into the song.
+        case finishing
+    }
+
+    /// The take that is counted in, recorded or put into the song.
+    private struct Take {
+        var name: String
+        var path: String
+        var part: BandPart.ID
+        var file: SongFile
+        /// The engine's count of lost frames before it.
+        var lostBefore: UInt64
+        /// The user ended it.
+        var stopped = false
+    }
 
     // What is on screen.
     public var lens = Lens.write
@@ -46,6 +68,14 @@ public final class AppModel {
     public private(set) var devices: [AudioDevice] = []
     public private(set) var labels: [ChannelLabel] = []
 
+    public private(set) var recording = Recording.off
+    /// What the take being recorded is called, or else the next one.
+    public var takeName: String { take?.name ?? nextTakeName }
+    /// The part it is on, or will be.
+    public var recordingPart: BandPart { parts.first { $0.id == take?.part } ?? part }
+    /// The inputs a take records, counted from 0: one, or a pair for stereo.
+    public private(set) var recordInputs = [0]
+
     // The open song.
     public private(set) var song: Song?
     public private(set) var saveState = SaveState.saved
@@ -69,7 +99,14 @@ public final class AppModel {
 
     /// Shows a file dialog, then calls `newSong(at:)` or `openSong(at:)`.
     @ObservationIgnored public var ask: ((FileQuestion) -> Void)?
+    /// Whether macOS lets the app use inputs; without, they are silent.
+    @ObservationIgnored public var mayRecord: () -> Bool = { true }
     @ObservationIgnored private var file: SongFile?
+    private var take: Take?
+    /// Waits for the take to be in the song.
+    @ObservationIgnored private var afterTake: (() -> Void)?
+    @ObservationIgnored private var latency: UInt32 = 0
+    @ObservationIgnored private var lostFrames: UInt64 = 0
     /// Asked for while waiting for the disk.
     @ObservationIgnored private var nextSong: URL?
     /// Something the user should know about the song just opened.
@@ -101,6 +138,7 @@ public final class AppModel {
     private static let reverbLevel: Float = 0.35
     private static let deviceKey = "audioDevice"
     private static let songKey = "openSong"
+    private static let recordInputsKey = "recordInputs"
     private static let recentKey = "recentSongs"
     private static let steadyBars = [Int](repeating: Meter.beatsPerBar, count: Timeline.barsPerPage)
 
@@ -110,7 +148,11 @@ public final class AppModel {
         self.settings = settings
         self.labelFile = labelFile
         deviceUID = settings.string(forKey: Self.deviceKey)
+        recordInputs = savedRecordInputs
         listRecentSongs()
+        engine?.onTake = { [weak self] report in
+            MainActor.assumeIsolated { self?.takeEnded(report) }
+        }
         engine?.onSong = { [weak self] report in
             MainActor.assumeIsolated { self?.heardOf(report) }
         }
@@ -142,6 +184,8 @@ public final class AppModel {
         if let file { set(\.saveState, waitingForDisk ? .saving : file.saveState) }
         guard let engine else { return set(\.state, .failed) }
         let listsChanged = engine.poll()
+        // It said all it had to say about the take before it failed.
+        if state == .failed, take != nil, recording != .finishing { takeEnded(TakeReport()) }
         guard let status = engine.status() else { return }
         if listsChanged || status.listGeneration != listGeneration {
             listGeneration = status.listGeneration
@@ -151,13 +195,16 @@ public final class AppModel {
         openSavedDevice()
 
         transport = status.transport
+        latency = status.latency
+        lostFrames = status.lostFrames
+        if case .countIn = recording { set(\.recording, .countIn(status.countIn)) }
         set(\.state, status.state)
         set(\.playing, status.state == .open && status.transport.playing)
         set(\.speakersMuted, status.speakersMuted)
         set(\.simulated, status.simulated)
         showPosition(at: now)
         let before = waited
-        waited = playing && status.transport.waiting ? waited + seconds : 0
+        waited = playing && recording == .off && status.transport.waiting ? waited + seconds : 0
         if before < 1, waited >= 1 { say("Reading the song's recordings…") }
         var level = self.level
         level.update(peak: status.inputPeaks.max() ?? 0, seconds: seconds)
@@ -230,6 +277,7 @@ public final class AppModel {
     }
 
     public func fix(_ fix: Notice.Fix) {
+        guard fix == .dismiss || notRecording() else { return }
         switch fix {
         case .reopen: reopen()
         case .setUp: setUp()
@@ -240,6 +288,7 @@ public final class AppModel {
     }
 
     public func setUp() {
+        guard notRecording() else { return }
         palette = nil
         settingUp = true
         engine?.refreshDevices()
@@ -247,8 +296,9 @@ public final class AppModel {
 
     /// Uses `device` from now on.
     public func use(_ device: AudioDevice) {
-        guard device.isUsable, !reopening else { return }
+        guard device.isUsable, !reopening, notRecording() else { return }
         deviceUID = device.uid
+        recordInputs = savedRecordInputs
         settings.set(device.uid, forKey: Self.deviceKey)
         reopen()
     }
@@ -261,7 +311,8 @@ public final class AppModel {
         open(device)
     }
 
-    private func reopen() {
+    /// `keeping` what the player set up, for a change that isn't about that.
+    private func reopen(keeping kept: Kept? = nil) {
         guard let engine, !reopening else { return }
         triedSavedDevice = true
         reopening = true
@@ -271,7 +322,7 @@ public final class AppModel {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 if let device = self.device {
-                    self.open(device)
+                    self.open(device, keeping: kept)
                 } else {
                     self.reopening = false
                     self.say("The interface isn't there. Check its cable and power.")
@@ -281,11 +332,17 @@ public final class AppModel {
         }
     }
 
-    private func open(_ device: AudioDevice) {
+    /// What closing the interface would forget.
+    private struct Kept {
+        var heard: Set<Int>
+        var transport: Transport
+    }
+
+    private func open(_ device: AudioDevice, keeping kept: Kept? = nil) {
         reopening = true
         heard = []
         let rate = rate(for: device)
-        engine?.open(device, rate: rate) { [weak self] outcome in
+        engine?.open(device, rate: rate, recording: recordInputs) { [weak self] outcome in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.reopening = false
@@ -295,6 +352,10 @@ public final class AppModel {
                 self.openRate = rate
                 self.engine?.setTempo(self.meter.bpm)
                 self.sendHeadphones()
+                if let kept {
+                    kept.heard.forEach { self.setHeard(true, input: $0) }
+                    if kept.transport.sampleRate == Double(rate) { self.engine?.locate(kept.transport.frame) }
+                }
                 self.followSongRate()
             }
         }
@@ -350,7 +411,7 @@ public final class AppModel {
     }
 
     public func setUse(_ use: ChannelUse, channel: Int) {
-        guard let engine, let deviceUID else { return }
+        guard let engine, let deviceUID, notRecording() else { return }
         guard labelsLoaded else {
             return say("Not changed: your saved names for inputs and outputs could not be read.")
         }
@@ -417,6 +478,7 @@ public final class AppModel {
 
     /// Creates a song named after its file.
     public func newSong(at url: URL) {
+        guard notRecording() else { return }
         let name = Self.name(of: url)
         if FileManager.default.fileExists(atPath: url.path) {
             return say("There is already something called “\(name)” there. Choose another name.")
@@ -428,7 +490,7 @@ public final class AppModel {
     }
 
     public func openSong(at url: URL) {
-        guard file?.url.standardizedFileURL != url.standardizedFileURL else { return }
+        guard file?.url.standardizedFileURL != url.standardizedFileURL, notRecording() else { return }
         guard !waitingForDisk else { return nextSong = url }
         change(to: url) { SongFile.open(url) } explain: { Self.whyNotOpened(Self.name(of: url), $0) }
     }
@@ -597,6 +659,7 @@ public final class AppModel {
             say("Open a song first.")
             return false
         }
+        guard notRecording() else { return false }
         // The song is locked while it is written.
         guard !waitingForDisk else {
             say(Self.stillWaiting)
@@ -631,7 +694,7 @@ public final class AppModel {
     /// Songs save themselves; this is for trying again, and for the habit.
     public func save() {
         guard let file else { return say("Open a song first.") }
-        guard !waitingForDisk else { return }
+        guard notRecording(), !waitingForDisk else { return }
         waitForDisk {
             file.save()
         } then: { model, problem in
@@ -640,9 +703,13 @@ public final class AppModel {
         }
     }
 
-    /// Saves before the app quits. `done` gets what is wrong if changes would be
-    /// lost.
+    /// Saves before the app quits, first ending a take. `done` gets what is wrong
+    /// if changes would be lost.
     public func finish(_ done: @escaping (String?) -> Void) {
+        if take != nil {
+            afterTake = { [weak self] in self?.finish(done) }
+            return stopRecording()
+        }
         guard let file else { return done(nil) }
         waitForDisk {
             file.save()
@@ -654,6 +721,7 @@ public final class AppModel {
     // MARK: Transport
 
     public func playOrStop() {
+        guard recording == .off else { return stopRecording() }
         guard !reopening else { return say("Still connecting to the interface. Try again in a moment.") }
         guard isReady else {
             return say("Nothing to play through yet. Set up your inputs and outputs first.")
@@ -668,9 +736,200 @@ public final class AppModel {
     }
 
     public func goToStart() {
+        guard notRecording() else { return }
         engine?.locate(0) { [weak self] outcome in
             MainActor.assumeIsolated { self?.report(outcome, "The playhead did not move.") }
         }
+    }
+
+    // MARK: Recording
+
+    private var savedRecordInputs: [Int] {
+        let saved = settings.dictionary(forKey: Self.recordInputsKey) as? [String: [Int]]
+        return saved?[deviceUID ?? ""] ?? [0]
+    }
+
+    /// Each input, and each pair for stereo.
+    public var recordChoices: [[Int]] {
+        let count = device?.inputs ?? 0
+        return (0..<count).map { [$0] } + stride(from: 0, to: count - 1, by: 2).map { [$0, $0 + 1] }
+    }
+
+    public func describe(inputs: [Int]) -> String {
+        guard inputs.count == 1 else { return "Inputs \(inputs.map { "\($0 + 1)" }.joined(separator: " + ")), stereo" }
+        let kind = inputKind(inputs[0])
+        return channelName(inputs[0], input: true) + (kind == .unknown ? "" : " (\(kind.title))")
+    }
+
+    public func setRecordInputs(_ inputs: [Int]) {
+        guard inputs != recordInputs, recordChoices.contains(inputs), !reopening, notRecording(),
+            let deviceUID
+        else { return }
+        recordInputs = inputs
+        var saved = settings.dictionary(forKey: Self.recordInputsKey) as? [String: [Int]] ?? [:]
+        saved[deviceUID] = inputs
+        settings.set(saved, forKey: Self.recordInputsKey)
+        // The engine is told what to record when it opens the interface.
+        if state == .open { reopen(keeping: Kept(heard: heard, transport: transport)) }
+    }
+
+    /// Says to stop first if a take is on its way.
+    private func notRecording() -> Bool {
+        if recording != .off { say("Stop recording first.") }
+        return recording == .off
+    }
+
+    private var nextTakeName: String {
+        // The engine takes no longer names.
+        let part = part.name.utf8.count > 100 ? "Take" : part.name
+        let used = Set(song?.takes.map(\.name) ?? [])
+        return (1...).lazy.map { "\(part) \($0)" }.first { !used.contains($0) } ?? part
+    }
+
+    /// Records on the selected part from the start of the bar the playhead is
+    /// in, after counting a bar in; or stops.
+    public func recordOrStop() {
+        guard recording == .off else { return stopRecording() }
+        guard let engine, let file, let song else {
+            return say("Open a song first, so that the take has somewhere to go.")
+        }
+        guard !reopening else { return say("Still connecting to the interface. Try again in a moment.") }
+        if state == .faulted(.unplugged) { return say("Can't record: the interface is unplugged.") }
+        guard isReady else { return say("Can't record: Tonewood isn't connected to your audio interface.") }
+        guard recordInputs.allSatisfy({ $0 < device?.inputs ?? 0 }) else {
+            return say("Can't record: this interface doesn't have the input you chose. Choose another.")
+        }
+        guard mayRecord() else {
+            return say(
+                "Can't record: macOS doesn't let Tonewood use the microphone. Turn it on in System Settings, under Privacy & Security.")
+        }
+        guard !waitingForDisk else { return say(Self.stillWaiting) }
+        if case .failed = saveState { return say("Can't record: your latest changes aren't saved yet.") }
+        if let openRate, let rate = song.sampleRates.first(where: { $0 != openRate }) {
+            // Neither the take nor the others could be heard together.
+            return say(
+                "Can't record: this song's recordings were made at \(Double(rate) / 1000) kHz, and the interface runs at \(Double(openRate) / 1000) kHz.")
+        }
+        let name = nextTakeName
+        let path: String
+        switch file.takePath(named: name) {
+        case .success(let free): path = free
+        case .failure(let problem): return say("Can't record: \(problem.text)")
+        }
+        take = Take(name: name, path: path, part: part.id, file: file, lostBefore: lostFrames)
+        recording = .countIn(0)
+        palette = nil
+        showsSongSettings = false
+        lens = .track
+        message = nil
+        // A bar, or two where one is too short to feel the tempo.
+        let bar = file.beatsInBars(from: max(0, position.bar - 1), count: 1)?.first ?? Meter.beatsPerBar
+        engine.stop()
+        engine.arm(path) { [weak self] outcome in
+            MainActor.assumeIsolated {
+                guard let self, let take = self.take, take.path == path, !take.stopped else { return }
+                guard outcome.isOK else { return self.takeRefused(outcome) }
+                self.engine?.startTake(countIn: bar < 3 ? 2 * bar : min(bar, 32)) { [weak self] outcome in
+                    MainActor.assumeIsolated {
+                        guard let self, let take = self.take, take.path == path, !take.stopped else { return }
+                        if outcome.isOK { self.recording = .on } else { self.takeRefused(outcome) }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The take did not start, so there is nothing of it.
+    private func takeRefused(_ outcome: Engine.Outcome) {
+        engine?.disarm()
+        switch outcome.code {
+        case TONEWOOD_CODE_NOT_MUTED:
+            say("Can't record yet: the speakers are still on, and the mic would hear them. Try again in a moment.")
+        case TONEWOOD_CODE_FAULTED, TONEWOOD_CODE_NOT_OPEN:
+            say("The interface stopped, so nothing was recorded.")
+        case TONEWOOD_CODE_FILE_ERROR:
+            say("Can't record: \(Self.whyNotWritten(outcome.text)).")
+        default:
+            say("The take did not start, so nothing was recorded. \(outcome.text)")
+        }
+        takeIsOver()
+    }
+
+    private static func whyNotWritten(_ text: String) -> String {
+        text.contains("os error 28") ? "the disk is full" : "the disk could not be written to (\(text))"
+    }
+
+    private func stopRecording() {
+        guard let engine, take?.stopped == false else { return }
+        take?.stopped = true
+        recording = .finishing
+        // `takeEnded` has been told by the time this is answered.
+        engine.punchOut { [weak self] outcome in
+            MainActor.assumeIsolated {
+                guard let self, self.take != nil, !self.waitingForDisk else { return }
+                if outcome.isOK ? outcome.frames == 0 : outcome.code == TONEWOOD_CODE_NOT_ARMED {
+                    self.say("Count-in cancelled. Nothing was recorded.")
+                    self.takeIsOver()
+                } else if !outcome.isOK, outcome.code != TONEWOOD_CODE_TIMEOUT {
+                    self.takeRefused(outcome)
+                }
+            }
+        }
+        engine.stop()
+        engine.disarm()
+    }
+
+    /// The take's file is complete, or as complete as it will be: puts it into
+    /// the song.
+    private func takeEnded(_ report: TakeReport) {
+        guard let take, !waitingForDisk else { return }
+        recording = .finishing
+        if !take.stopped {
+            engine?.stop()
+            engine?.disarm()
+        }
+        let (latency, lost) = (latency, lostFrames > take.lostBefore)
+        waitForDisk {
+            take.file.addTake(at: take.path, to: take.part, name: take.name, latency: latency)
+        } then: { model, problem in
+            let song = model.refreshSong()?.song
+            let isThere = song?.takes.contains { $0.name == take.name } ?? false
+            if !isThere {
+                let file = URL(fileURLWithPath: take.path)
+                let kept = FileManager.default.fileExists(atPath: take.path)
+                let why = problem?.text ?? report.problem ?? "it could not be added"
+                model.songNotice = Notice(
+                    title: "\(take.name) is not in the song.",
+                    detail: "\(why.prefix(1).uppercased())\(why.dropFirst())."
+                        + (kept ? " What was recorded is in the song's folder, in \(file.lastPathComponent)." : ""),
+                    fix: .dismiss)
+            } else if let why = report.problem {
+                model.songNotice = Notice(
+                    title: "\(take.name) ended early: \(Self.whyNotWritten(why)).",
+                    detail: "What was recorded up to then is in the song.", fix: .dismiss)
+            } else if !take.stopped {
+                model.songNotice = Notice(
+                    title: "\(take.name) ended early, because the interface stopped.",
+                    detail: "What was recorded up to then is in the song.", fix: .dismiss)
+            } else if lost {
+                model.songNotice = Notice(
+                    title: "\(take.name) has gaps in it.",
+                    detail: "The disk could not keep up. Listen to it before you keep it.", fix: .dismiss)
+            } else {
+                model.say("\(take.name) is in the song. Play to hear it, or undo to take it out.")
+            }
+            // Back to where it starts, to hear it.
+            if let start = report.start { model.engine?.locate(start) }
+            model.takeIsOver()
+        }
+    }
+
+    private func takeIsOver() {
+        take = nil
+        recording = .off
+        let next = afterTake
+        afterTake = nil
+        next?()
     }
 
     // MARK: Keys and commands
@@ -694,13 +953,17 @@ public final class AppModel {
             case .enter: if let chosen = palette?.chosen { run(chosen) }
             case .up: palette?.move(-1)
             case .down: palette?.move(1)
-            case .space: return false
+            case .space, .record: return false
             }
             return true
         }
-        // Space always plays or stops, except while typing.
-        guard key == .space, !typing, !settingUp else { return false }
-        if !repeated { playOrStop() }
+        // These always do the same, except while typing.
+        guard !typing, !settingUp else { return false }
+        switch key {
+        case .space: if !repeated { playOrStop() }
+        case .record: if !repeated { recordOrStop() }
+        default: return false
+        }
         return true
     }
 
@@ -715,6 +978,7 @@ public final class AppModel {
         case .redo: redo()
         case .go(let lens): go(to: lens)
         case .playOrStop: playOrStop()
+        case .record: recordOrStop()
         case .toStart: goToStart()
         case .reverb: setReverb(!reverb)
         case .setUp: setUp()

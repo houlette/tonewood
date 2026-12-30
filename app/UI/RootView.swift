@@ -49,6 +49,7 @@ public struct RootView: View {
 struct TopBar: View {
     var model: AppModel
     @State private var showsHeadphones = false
+    @State private var showsRecordChoices = false
 
     var body: some View {
         HStack(spacing: 8) {
@@ -78,12 +79,20 @@ struct TopBar: View {
 
             Button(model.playing ? "■ Stop" : "▶ Play") { model.playOrStop() }
                 .buttonStyle(ShellButtonStyle())
-                .disabled(!model.isReady)
+                .disabled(!model.isReady || model.recording == .finishing)
                 .help("Play or stop (Space)")
-            Button("○ Record") {}
-                .buttonStyle(ShellButtonStyle())
-                .disabled(true)
-                .help("Recording isn't in the app yet")
+            HStack(spacing: 2) {
+                Button(recordTitle) { model.recordOrStop() }
+                    .buttonStyle(ShellButtonStyle(recording: model.recording == .on))
+                    .disabled(model.recording == .finishing)
+                    .help("Record \(model.takeName), or stop (R)")
+                Button("▾") { showsRecordChoices.toggle() }
+                    .buttonStyle(ShellButtonStyle())
+                    .disabled(model.recording != .off)
+                    .help("Choose the part and the input to record")
+                    .accessibilityLabel("Choose what to record")
+                    .popover(isPresented: $showsRecordChoices, arrowEdge: .bottom) { RecordView(model: model) }
+            }
             Text(model.position.description)
                 .font(.system(size: 13, weight: .semibold, design: .monospaced))
                 .frame(minWidth: 72, minHeight: 28)
@@ -114,6 +123,15 @@ struct TopBar: View {
                 .buttonStyle(ShellButtonStyle())
                 .help("Find a command (⌘K)")
                 .accessibilityLabel("Commands")
+        }
+    }
+
+    private var recordTitle: String {
+        switch model.recording {
+        case .off: "○ Record"
+        case .countIn: "○ Cancel"
+        case .on: "● Recording"
+        case .finishing: "Saving…"
         }
     }
 

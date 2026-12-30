@@ -81,12 +81,12 @@ struct TrackView: View {
         HStack(spacing: 24) {
             LevelBar(level: model.level)
             VStack(alignment: .leading) {
-                Text(model.playing ? "Playing" : model.isReady ? "Ready" : "Not connected")
-                    .font(.system(size: 72, weight: .bold))
+                banner
                 Spacer()
-                Text(model.position.description)
-                    .font(.system(size: 220, weight: .bold))
+                Text(middle)
+                    .font(.system(size: isCounting ? 360 : 220, weight: .bold))
                     .monospacedDigit()
+                    .frame(maxWidth: .infinity, alignment: isCounting ? .center : .leading)
                 Spacer()
                 HStack(spacing: 48) {
                     Text(verdict)
@@ -106,6 +106,51 @@ struct TrackView: View {
         .padding(.horizontal, 18)
         .padding(.vertical, 24)
         .background(Color(hex: 0x0D0B09))
+        .overlay {
+            if model.recording == .on {
+                Rectangle().strokeBorder(Theme.recording, lineWidth: 10).allowsHitTesting(false)
+            }
+        }
+    }
+
+    private var banner: some View {
+        HStack(spacing: 48) {
+            Text(state).font(.system(size: 72, weight: .bold)).layoutPriority(1)
+            Spacer()
+            if model.isReady {
+                Text(what)
+                    .font(.system(size: 56, weight: .semibold))
+                    .foregroundStyle(model.recording == .on ? .white : Theme.secondary)
+            }
+        }
+        .padding(.horizontal, model.recording == .on ? 24 : 0)
+        .background(model.recording == .on ? Theme.recording : .clear)
+    }
+
+    private var state: String {
+        switch model.recording {
+        case .on: "● Recording"
+        case .countIn: "Count-in"
+        case .finishing: "Saving the take…"
+        case .off: model.playing ? "Playing" : model.isReady ? "Ready" : "Not connected"
+        }
+    }
+
+    /// The take there is, or what Record would make one of.
+    private var what: String {
+        if model.recording != .off { return model.takeName }
+        if model.playing { return "" }
+        let inputs = model.recordInputs.map { "\($0 + 1)" }.joined(separator: " + ")
+        return "\(model.takeName) from input \(inputs)"
+    }
+
+    private var isCounting: Bool {
+        if case .countIn = model.recording { true } else { false }
+    }
+
+    private var middle: String {
+        guard case .countIn(let left) = model.recording else { return model.position.description }
+        return left > 0 ? "\(left)" : "Get ready"
     }
 
     private var warns: Bool { model.level.verdict == .tooLoud }
