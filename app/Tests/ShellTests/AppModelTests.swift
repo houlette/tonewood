@@ -441,6 +441,59 @@ final class AppModelTests: XCTestCase {
         XCTAssertNil(model.message)
     }
 
+    func testRecordingsAreOnTheTimeline() async throws {
+        let url = try await recordedSong("Seen", rates: [48_000])
+        let model = try makeModel()
+        model.openSong(at: url)
+        try await wait(model, "opened") { model.song != nil }
+        // Before any of the recording has been read.
+        XCTAssertEqual(model.recordings.map(\.title), ["Take 3000"])
+        XCTAssertEqual(model.recordings[0].part, model.parts[0].id)
+        // Two seconds at 120 are one bar of the twelve.
+        XCTAssertEqual(model.recordings[0].to, 1.0 / 12, accuracy: 1e-6)
+        let timeline = Timeline(width: 1200, height: 600)
+        let unread = model.background(of: timeline).count
+        try await wait(model, "its outline") { model.outlinesRead == 1 }
+        XCTAssertEqual(model.background(of: timeline).count, unread + 100)
+        XCTAssertNil(model.recordings[0].problem)
+
+        // A piece that is not the next one, or of a recording undone meanwhile.
+        let take = try XCTUnwrap(model.song?.takes.first)
+        var gone = take
+        gone.id = 1
+        for (take, first) in [(take, 0), (take, 4096), (gone, 0)] {
+            model.took(.success([.zero]), of: take, from: first, opened: model.songsOpened)
+        }
+        XCTAssertEqual(model.outlinesRead, 1)
+
+        // It lasts as long at any tempo, so it takes up more bars.
+        model.setTempo("240")
+        XCTAssertEqual(model.recordings[0].to, 2.0 / 12, accuracy: 1e-6)
+        XCTAssertEqual(model.background(of: timeline).count, unread + 200, "read again for nothing")
+        model.undo()
+        XCTAssertEqual(model.recordings[0].to, 1.0 / 12, accuracy: 1e-6)
+
+        model.newSong(at: try songURL("Empty"))
+        try await wait(model, "another") { model.song?.title == "Empty" }
+        XCTAssertEqual(model.recordings, [])
+    }
+
+    func testARecordingThatIsMissingSaysSoOnTheTimeline() async throws {
+        let url = try await recordedSong("Lost", rates: [48_000, 48_000])
+        try FileManager.default.removeItem(at: url.appendingPathComponent("Audio/Take 3002.wav"))
+        let model = try makeModel()
+        model.openSong(at: url)
+        try await wait(model, "both looked at") { model.outlinesRead == 2 }
+        XCTAssertEqual(model.recordings.map(\.title), ["Take 3000 and 1 more: 1 can't be played"])
+        XCTAssertEqual(model.recordings[0].problem, "“Take 3002” can't be played: its file is missing.")
+        // Nothing keeps trying.
+        for _ in 0..<20 {
+            model.tick()
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertEqual(model.outlinesRead, 2)
+    }
+
     func testRecordingsThatCannotBePlayedAreExplained() async throws {
         let url = try await recordedSong("Mixed", rates: [44_100, 48_000])
         let model = try makeModel()

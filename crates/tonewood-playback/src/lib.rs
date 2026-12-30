@@ -42,6 +42,7 @@ mod player;
 mod ring;
 mod room;
 mod schedule;
+mod waveform;
 
 pub use audio::PlayerAudio;
 pub use automation::{SongFade, SECTION_RAMP_MS};
@@ -50,6 +51,7 @@ pub use mix::{
 };
 pub use player::{Player, PlayerConfig};
 pub use schedule::{PlaybackError, Problem, ProblemKind};
+pub use waveform::waveform;
 
 #[cfg(test)]
 mod tests {

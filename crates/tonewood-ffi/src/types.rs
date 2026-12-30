@@ -318,6 +318,15 @@ pub const TONEWOOD_SONG_BAD_ARGUMENT: i32 = 10;
 pub const TONEWOOD_SONG_INTERNAL: i32 = 11;
 /// There was nothing to undo or redo.
 pub const TONEWOOD_SONG_NOTHING: i32 = 12;
+/// The recording's file is not in the song.
+pub const TONEWOOD_SONG_AUDIO_MISSING: i32 = 13;
+/// The recording's file is damaged, too short or not the one that was
+/// recorded; `text` says which.
+pub const TONEWOOD_SONG_AUDIO_UNUSABLE: i32 = 14;
+
+/// Frames a second in what `tonewood_song_layout` and `tonewood_song_grid`
+/// return.
+pub const TONEWOOD_LAYOUT_RATE: u32 = 48_000;
 
 /// `TonewoodSaveStatus.state`.
 pub const TONEWOOD_SAVE_SAVED: u32 = 0;

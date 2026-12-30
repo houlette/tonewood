@@ -1,0 +1,164 @@
+import Foundation
+
+/// The outline of a recording, as far as it has been read.
+struct Waveform {
+    static let framesPerPeak = 256
+
+    var take: Song.Take
+    /// The lowest and highest sample in each `framesPerPeak` frames.
+    var peaks: [SIMD2<Float>] = []
+    /// Why there is nothing to draw, nor to hear.
+    var problem: SongFile.Problem?
+
+    var peakCount: Int { Int((take.frames + Int64(Self.framesPerPeak) - 1) / Int64(Self.framesPerPeak)) }
+    var isRead: Bool { problem != nil || peaks.count >= peakCount }
+
+    /// The lowest and highest between two frames of the recording; nil where it
+    /// has not been read, or outside it.
+    func range(from: Double, to: Double) -> SIMD2<Float>? {
+        let size = Double(Self.framesPerPeak)
+        let first = Int(max(0, from) / size)
+        let last = min(peaks.count, max(first + 1, Int((to / size).rounded(.up))))
+        guard to > 0, first < last else { return nil }
+        return peaks[first..<last].reduce(SIMD2(0, 0)) { SIMD2(min($0.x, $1.x), max($0.y, $1.y)) }
+    }
+}
+
+/// When the bars of a timeline's page go by. Places on it run from 0, its left
+/// edge, to 1.
+struct TimelinePage: Equatable {
+    static let pointsPerBar = 8
+
+    /// `pointsPerBar` moments in each bar, evenly spaced, and the page's end.
+    var frames: [Int64]
+
+    var start: Double { Double(frames.first ?? 0) }
+    var end: Double { Double(frames.last ?? 0) }
+
+    /// Before the page is 0, and after it 1.
+    func place(ofFrame frame: Double) -> Double {
+        guard frame > start else { return 0 }
+        guard frame < end else { return 1 }
+        // The last point at or before it.
+        var (low, high) = (0, frames.count - 1)
+        while high - low > 1 {
+            let middle = (low + high) / 2
+            if Double(frames[middle]) <= frame { low = middle } else { high = middle }
+        }
+        let (from, to) = (Double(frames[low]), Double(frames[high]))
+        return (Double(low) + (frame - from) / max(1, to - from)) / Double(frames.count - 1)
+    }
+
+    func frame(at place: Double) -> Double {
+        let point = min(max(place, 0), 1) * Double(frames.count - 1)
+        let low = min(Int(point), frames.count - 2)
+        let (from, to) = (Double(frames[low]), Double(frames[low + 1]))
+        return from + (to - from) * (point - Double(low))
+    }
+}
+
+/// Recordings of one part that sound together, such as two mics or a stack of
+/// harmonies, drawn as one.
+public struct RecordingBlock: Equatable, Identifiable {
+    struct Clip: Equatable {
+        var id: UInt64
+        var take: UInt64
+        /// In frames at `SongFile.layoutRate`.
+        var start: Double
+        var end: Double
+        /// Frame of the recording at `start`, and how many go by for each of
+        /// the layout's.
+        var source: Double
+        var speed: Double
+        var gain: Float
+    }
+
+    public var id: UInt64
+    public var part: UInt64
+    /// Its edges on the page, from 0 to 1.
+    public var from: Double
+    public var to: Double
+    public var title: String
+    /// Why some of it cannot be played.
+    public var problem: String?
+    var clips: [Clip]
+
+    private var start: Double { clips.map(\.start).min() ?? 0 }
+    private var end: Double { clips.map(\.end).max() ?? 0 }
+
+    /// Clips that share most of their time belong together. A crossfade from
+    /// one to the next does not make them one.
+    private func belongs(_ clip: Clip) -> Bool {
+        let shared = min(end, clip.end) - max(start, clip.start)
+        return shared > min(end - start, clip.end - clip.start) / 2
+    }
+
+    /// Those of the song that are on `page`, part by part and from the left.
+    static func all(
+        song: Song, layout: SongFile.Layout, page: TimelinePage, waveforms: [UInt64: Waveform]
+    ) -> [RecordingBlock] {
+        let takes = Dictionary(song.takes.map { ($0.id, $0) }) { first, _ in first }
+        let places = Dictionary(layout.clips.map { ($0.id, $0) }) { first, _ in first }
+        var clips: [UInt64: [Clip]] = [:]
+        for clip in song.clips {
+            guard let take = takes[clip.take], let place = places[clip.id] else { continue }
+            clips[clip.part, default: []].append(
+                Clip(
+                    id: clip.id, take: take.id, start: Double(place.start), end: place.end,
+                    source: Double(clip.sourceOffsetFrames),
+                    speed: Double(take.sampleRate) / SongFile.layoutRate,
+                    gain: Float(pow(10, Double(clip.gainCentiDb) / 2000))))
+        }
+        return song.parts.flatMap { part -> [RecordingBlock] in
+            var blocks: [RecordingBlock] = []
+            for clip in (clips[part.id] ?? []).sorted(by: { ($0.start, $0.id) < ($1.start, $1.id) }) {
+                if let last = blocks.last, last.belongs(clip) {
+                    blocks[blocks.count - 1].clips.append(clip)
+                } else {
+                    blocks.append(
+                        RecordingBlock(id: clip.id, part: part.id, from: 0, to: 0, title: "", clips: [clip]))
+                }
+            }
+            return blocks.compactMap { block in
+                guard block.end > page.start, block.start < page.end else { return nil }
+                var block = block
+                block.from = page.place(ofFrame: block.start)
+                block.to = page.place(ofFrame: block.end)
+                block.name(takes: takes, waveforms: waveforms)
+                return block
+            }
+        }
+    }
+
+    private mutating func name(takes: [UInt64: Song.Take], waveforms: [UInt64: Waveform]) {
+        var used: [UInt64] = []
+        for clip in clips where !used.contains(clip.take) { used.append(clip.take) }
+        let name = { (take: UInt64) in takes[take]?.name ?? "" }
+        title = name(used[0]) + (used.count > 1 ? " and \(used.count - 1) more" : "")
+        let problems = used.compactMap { take in
+            waveforms[take]?.problem.map { "“\(name(take))” can't be played: its file \($0.text)." }
+        }
+        problem = problems.isEmpty ? nil : problems.joined(separator: " ")
+        if used.count == 1, let found = waveforms[used[0]]?.problem {
+            title += found.isMissingAudio ? ": file is missing" : ": can't be played"
+        } else if !problems.isEmpty {
+            title += ": \(problems.count) can't be played"
+        }
+    }
+
+    /// The lowest and highest that sounds between two frames of the layout.
+    func range(from: Double, to: Double, waveforms: [UInt64: Waveform]) -> SIMD2<Float>? {
+        var found: SIMD2<Float>?
+        for clip in clips {
+            let (first, last) = (max(from, clip.start), min(to, clip.end))
+            guard first < last,
+                let range = waveforms[clip.take]?.range(
+                    from: clip.source + (first - clip.start) * clip.speed,
+                    to: clip.source + (last - clip.start) * clip.speed)
+            else { continue }
+            let (low, high) = (range.x * clip.gain, range.y * clip.gain)
+            found = SIMD2(min(found?.x ?? 0, low), max(found?.y ?? 0, high))
+        }
+        return found.map { SIMD2(max($0.x, -1), min($0.y, 1)) }
+    }
+}

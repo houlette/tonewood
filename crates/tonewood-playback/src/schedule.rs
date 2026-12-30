@@ -201,7 +201,7 @@ pub(crate) struct SongSchedule {
     pub notes: Vec<String>,
 }
 
-fn check_file(bundle: &Path, take: &Take) -> Result<AudioFile, ProblemKind> {
+pub(crate) fn check_file(bundle: &Path, take: &Take) -> Result<AudioFile, ProblemKind> {
     let path = bundle.join(&take.file);
     let failed = |e: io::Error| match e.kind() {
         io::ErrorKind::NotFound => ProblemKind::Missing,

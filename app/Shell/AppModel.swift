@@ -38,6 +38,10 @@ public final class AppModel {
     public private(set) var firstBar = 0
     /// The beats in each bar of that page.
     public private(set) var beatsInBars = AppModel.steadyBars
+    /// The recordings on that page.
+    public private(set) var recordings: [RecordingBlock] = []
+    /// Goes up when more of their outlines has been read.
+    public private(set) var outlinesRead = 0
     public private(set) var level = InputLevel()
     public private(set) var speakersMuted = false
     public private(set) var simulated = false
@@ -48,6 +52,8 @@ public final class AppModel {
 
     // The open song.
     public private(set) var song: Song?
+    /// In playing order.
+    public private(set) var sections: [SongSection] = []
     public private(set) var saveState = SaveState.saved
     /// The change that undo would take back, and redo make again.
     public private(set) var undoLabel: String?
@@ -79,6 +85,13 @@ public final class AppModel {
     @ObservationIgnored private var toldUnheard: Notice?
     /// Recordings that were missing when the song was opened.
     @ObservationIgnored private var missingRecordings = 0
+    @ObservationIgnored private var layout = SongFile.Layout(sections: [], clips: [])
+    @ObservationIgnored private var page: TimelinePage?
+    /// By recording, for as long as the song is open.
+    @ObservationIgnored private var waveforms: [UInt64: Waveform] = [:]
+    @ObservationIgnored private var readingOutlines = false
+    /// How many songs were opened: what is read may be of the one before.
+    @ObservationIgnored private(set) var songsOpened = 0
     /// Everything that waits for the disk, one thing at a time.
     @ObservationIgnored private let disk = DispatchQueue(label: "tonewood.songs", qos: .userInitiated)
 
@@ -189,6 +202,74 @@ public final class AppModel {
 
     private func showBars() {
         set(\.beatsInBars, file?.beatsInBars(from: firstBar, count: Timeline.barsPerPage) ?? Self.steadyBars)
+        page = file?.page(from: firstBar)
+        showRecordings()
+    }
+
+    // MARK: Recordings on the timeline
+
+    private func showRecordings() {
+        guard let song, let page else { return set(\.recordings, []) }
+        set(\.recordings, RecordingBlock.all(song: song, layout: layout, page: page, waveforms: waveforms))
+    }
+
+    /// Everything on the timeline but its playhead.
+    public func background(of timeline: Timeline) -> [Quad] {
+        timeline.background(
+            beatsInBars: beatsInBars, parts: parts, selected: selectedPart, page: page, blocks: recordings,
+            waveforms: waveforms)
+    }
+
+    /// Peaks read at a time: some 20 seconds of sound.
+    private static let peaksAtOnce = 4096
+
+    /// Reads on until the outline of every recording in use is there, one
+    /// piece at a time, so that nothing else waits long for the disk.
+    private func readOutlines() {
+        guard !readingOutlines, let file, let take = nextToRead() else { return }
+        readingOutlines = true
+        let waveform = waveforms[take.id] ?? Waveform(take: take)
+        let (first, opened) = (waveform.peaks.count, songsOpened)
+        let count = min(Self.peaksAtOnce, waveform.peakCount - first)
+        // Only the block holds on to the file, so that it is closed before
+        // whatever comes next on this queue, such as opening it again.
+        disk.async { [weak self] in
+            let read = file.peaks(of: take.id, from: first, count: count)
+            Task { @MainActor in self?.took(read, of: take, from: first, opened: opened) }
+        }
+    }
+
+    /// What is on screen comes first.
+    private func nextToRead() -> Song.Take? {
+        guard let song else { return nil }
+        let playing = Set(layout.clips.map(\.id))
+        let used = Set(song.clips.filter { playing.contains($0.id) }.map(\.take))
+        let shown = Set(recordings.flatMap(\.clips).map(\.take))
+        let waiting = song.takes.filter {
+            used.contains($0.id) && !(waveforms[$0.id] ?? Waveform(take: $0)).isRead
+        }
+        return waiting.first { shown.contains($0.id) } ?? waiting.first
+    }
+
+    func took(
+        _ read: Result<[SIMD2<Float>], SongFile.Problem>, of take: Song.Take, from first: Int, opened: Int
+    ) {
+        readingOutlines = false
+        // Undo may have taken the recording away meanwhile, and redo brought
+        // it back with nothing read.
+        if opened == songsOpened, song?.takes.contains(take) == true,
+            (waveforms[take.id]?.peaks.count ?? 0) == first
+        {
+            switch read {
+            case .success(let peaks):
+                waveforms[take.id, default: Waveform(take: take)].peaks += peaks
+            case .failure(let problem):
+                waveforms[take.id] = Waveform(take: take, problem: problem)
+                showRecordings()
+            }
+            outlinesRead += 1
+        }
+        readOutlines()
     }
 
     // MARK: The audio device
@@ -489,6 +570,8 @@ public final class AppModel {
         engine?.stop()
         engine?.locate(0)
         file = new
+        songsOpened += 1
+        waveforms = [:]
         showsSongSettings = false
         songNotice = nil
         let found = refreshSong()
@@ -514,6 +597,12 @@ public final class AppModel {
     @discardableResult private func refreshSong() -> SongFile.Contents? {
         guard let file, let contents = file.contents() else { return nil }
         set(\.song, contents.song)
+        layout = file.layout() ?? SongFile.Layout(sections: [], clips: [])
+        set(\.sections, layout.sections)
+        // An undone recording's number may be given to another.
+        waveforms = waveforms.filter { id, waveform in
+            contents.song.takes.first { $0.id == id }.map { $0 == waveform.take } ?? false
+        }
         set(\.undoLabel, contents.undo)
         set(\.redoLabel, contents.redo)
         set(\.saveState, file.saveState)
@@ -523,6 +612,7 @@ public final class AppModel {
         }
         followSongRate()
         showBars()
+        readOutlines()
         return contents
     }
 

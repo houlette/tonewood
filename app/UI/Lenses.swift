@@ -147,7 +147,7 @@ struct SculptView: View {
             } content: {
                 NotBuiltYet(
                     text: model.hasRecordings(model.part)
-                        ? "\(model.part.name) has recordings. The app can't show them yet."
+                        ? "The editor for \(model.part.name)'s recordings will be here."
                         : "Nothing is recorded for \(model.part.name) yet. Its editor will be here.")
             }
             .frame(minHeight: 110, maxHeight: 230)
@@ -156,16 +156,33 @@ struct SculptView: View {
         .padding(12)
     }
 
+    /// A section's name is where it starts.
+    private func barLabel(_ bar: Int) -> String {
+        guard let section = model.sections.first(where: { $0.firstBar == bar }) else { return "\(bar)" }
+        return "\(bar) · \(section.name)"
+    }
+
     private var timeline: some View {
         VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                Text("Whole song")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.faint)
+                    .padding(.leading, 12)
+                    .frame(width: Self.headerWidth, alignment: .leading)
+                WholeSong(sections: model.sections)
+            }
+            .frame(height: 26)
+            Theme.border.frame(height: 1)
             HStack(spacing: 0) {
                 Text("Band parts")
                     .padding(.leading, 12)
                     .frame(width: Self.headerWidth, alignment: .leading)
                 ForEach(0..<Timeline.barsPerPage, id: \.self) { bar in
-                    Text("\(model.firstBar + bar + 1)")
+                    Text(barLabel(model.firstBar + bar + 1))
+                        .lineLimit(1)
                         .padding(.leading, 6)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 }
             }
             .font(.system(size: 12, design: .monospaced))
@@ -181,12 +198,89 @@ struct SculptView: View {
                     }
                 }
                 .frame(width: Self.headerWidth)
-                TimelineCanvas(model: model)
+                TimelineCanvas(model: model).overlay { RecordingNames(model: model) }
             }
         }
         .background(Theme.surface)
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.border))
+    }
+}
+
+/// The song's sections, each as wide as it is long.
+private struct WholeSong: View {
+    var sections: [SongSection]
+
+    /// A shorter one has no room for its name.
+    private static let barsForName = 8
+
+    var body: some View {
+        GeometryReader { space in
+            let bars = sections.reduce(0) { $0 + $1.bars }
+            let barWidth = Double(space.size.width) / Double(max(1, bars))
+            HStack(spacing: 0) {
+                ForEach(sections) { section in
+                    Text(section.bars >= Self.barsForName ? section.name : "")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.secondary)
+                        .lineLimit(1)
+                        .padding(.horizontal, 5)
+                        .frame(
+                            width: barWidth * Double(section.bars), height: space.size.height,
+                            alignment: .leading)
+                        .overlay(alignment: .leading) { Theme.border.frame(width: 1) }
+                        .contentShape(Rectangle())
+                        .help(section.name)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("\(section.name), from bar \(section.firstBar), \(section.bars) bars")
+                }
+            }
+        }
+    }
+}
+
+/// The words on the timeline: Metal draws only rectangles.
+private struct RecordingNames: View {
+    var model: AppModel
+
+    var body: some View {
+        GeometryReader { space in
+            let lane = Double(space.size.height) / Double(max(1, model.parts.count))
+            let width = Double(space.size.width)
+            ZStack(alignment: .topLeading) {
+                ForEach(Array(model.parts.enumerated()), id: \.element.id) { index, part in
+                    let top = lane * Double(index)
+                    if model.song != nil, !model.hasRecordings(part) {
+                        Text("Nothing recorded yet")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.faint)
+                            .padding(.leading, 12)
+                            .frame(height: lane)
+                            .offset(y: top)
+                    }
+                    ForEach(model.recordings.filter { $0.part == part.id }) { block in
+                        name(of: block, width: (block.to - block.from) * width, lane: lane)
+                            .offset(x: block.from * width, y: top + Timeline.blockInset)
+                    }
+                }
+            }
+        }
+    }
+
+    private func name(of block: RecordingBlock, width: Double, lane: Double) -> some View {
+        Text((block.problem == nil ? "" : "▲ ") + block.title)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(block.problem == nil ? Theme.text : Theme.amber)
+            .lineLimit(1)
+            .padding(.horizontal, 7)
+            .frame(width: max(0, width), height: Timeline.nameHeight, alignment: .leading)
+            .clipped()
+            // The whole block says why, not only its name.
+            .frame(height: max(Timeline.nameHeight, lane - 2 * Timeline.blockInset), alignment: .top)
+            .contentShape(Rectangle())
+            .help(block.problem ?? block.title)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(block.problem ?? block.title)
     }
 }
 
