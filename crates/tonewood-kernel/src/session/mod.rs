@@ -24,6 +24,12 @@
 //! latch reports the speakers fully muted. Inputs can only be disarmed after
 //! punch-out.
 //!
+//! # Retrospective Capture
+//!
+//! With [`SessionConfig::retrospective_seconds`] the captured inputs and all
+//! MIDI are kept from the first block on, armed or not, playing or not
+//! ([`crate::retrospective`]). What was kept can still be taken after a fault.
+//!
 //! # Faults
 //!
 //! After any [`Fault`] the callback outputs silence and ends the take. Nothing
@@ -67,6 +73,9 @@ use crate::monitor::{
 };
 use crate::queue::{spsc_channel, SpscConsumer, SpscProducer};
 use crate::rcu::{swap_channel, SwapPublisher, SwapReceiver, DEFAULT_SWAP_CAPACITY};
+use crate::retrospective::{
+    retrospective, RetrospectiveConfig, RetrospectiveReader, RetrospectiveTap,
+};
 use crate::sample_ring::{sample_ring, SampleRingConsumer, SampleRingProducer};
 use crate::scheduler::WorkgroupHandle;
 use crate::seqlock::SeqCell;
@@ -90,6 +99,9 @@ pub struct SessionConfig {
     /// Device input channels recorded by a take, in file channel order.
     pub capture_inputs: Vec<usize>,
     pub capture_ring_frames: usize,
+    /// How much of the captured inputs and MIDI to keep without recording; 0
+    /// for none. Costs about 25 MB a channel for 120 seconds at 48 kHz.
+    pub retrospective_seconds: u32,
     /// Extra DSP threads of the graph scheduler.
     pub worker_threads: usize,
     /// The device's IO thread workgroup, for those threads. Must outlive the
@@ -111,6 +123,7 @@ impl SessionConfig {
             chunk_frames: 512,
             capture_inputs: Vec::new(),
             capture_ring_frames: 1 << 17,
+            retrospective_seconds: 0,
             worker_threads: 0,
             workgroup: None,
             ping_frames: sample_rate.as_hz() as usize / 2,
@@ -281,6 +294,7 @@ pub struct SessionAudio {
     shared: Arc<Shared>,
     commands: SpscConsumer<Command>,
     tap: CaptureTap,
+    retrospective: Option<RetrospectiveTap>,
     capture_inputs: Box<[usize]>,
     voices: Box<[StreamVoice]>,
     /// Two channels per voice, `chunk` frames each.
@@ -361,6 +375,7 @@ pub struct SessionController {
     monitor: MonitorController,
     graph: GraphController,
     writer: CaptureWriter,
+    retrospective: Option<RetrospectiveReader>,
     commands: SpscProducer<Command>,
     tempo_maps: SwapPublisher<Option<TempoMap>>,
     songs: SwapPublisher<SessionSong>,
@@ -448,6 +463,14 @@ pub fn build_session(
         ring_frames: config.capture_ring_frames,
         max_block_frames: chunk,
     });
+    let (kept_tap, kept) = (config.retrospective_seconds > 0)
+        .then(|| {
+            retrospective(RetrospectiveConfig {
+                seconds: config.retrospective_seconds,
+                ..RetrospectiveConfig::new(rate, config.capture_inputs.len())
+            })
+        })
+        .unzip();
     let (command_tx, command_rx) = spsc_channel(COMMANDS);
     let (map_tx, map_rx) = swap_channel(DEFAULT_SWAP_CAPACITY);
     let (song_tx, song_rx) = swap_channel(DEFAULT_SWAP_CAPACITY);
@@ -461,6 +484,7 @@ pub fn build_session(
         monitor: monitor_ctl,
         graph: graph_ctl,
         writer,
+        retrospective: kept,
         commands: command_tx,
         tempo_maps: map_tx,
         songs: song_tx,
@@ -488,6 +512,7 @@ pub fn build_session(
         shared,
         commands: command_rx,
         tap,
+        retrospective: kept_tap,
         capture_inputs: config.capture_inputs.into_boxed_slice(),
         voices: voices.into_boxed_slice(),
         voice_buffer,
@@ -778,13 +803,13 @@ impl SessionAudio {
                 .unwrap_or(&[])
         });
         // 1. Capture, before anything can touch the inputs.
+        let chosen: [&[f32]; MAX_MONITOR_CHANNELS] = std::array::from_fn(|i| {
+            self.capture_inputs
+                .get(i)
+                .and_then(|&ch| raw.get(ch).copied())
+                .unwrap_or(&[])
+        });
         if self.tap.is_recording() {
-            let chosen: [&[f32]; MAX_MONITOR_CHANNELS] = std::array::from_fn(|i| {
-                self.capture_inputs
-                    .get(i)
-                    .and_then(|&ch| raw.get(ch).copied())
-                    .unwrap_or(&[])
-            });
             self.tap.push(&chosen, n);
         }
 
@@ -844,18 +869,24 @@ impl SessionAudio {
             }
         }
 
-        // 5. MIDI.
+        // 5. MIDI, and what is kept of it and the inputs.
         let offset_ns = self.nanoseconds(start);
+        let mut events: &[BlockMidiEvent] = &[];
         if let Some(midi) = self.midi.as_mut() {
             let anchor = ClockAnchor {
                 host_ns: time.host_ns.saturating_add(offset_ns),
                 sample_time: self.device_frames,
             };
-            for &event in midi.collect(anchor, self.device_frames, n) {
+            events = midi.collect(anchor, self.device_frames, n);
+            for &event in events {
                 if self.midi_out.try_push(event).is_err() {
                     self.shared.midi_dropped.fetch_add(1, Ordering::Relaxed);
                 }
             }
+        }
+
+        if let Some(kept) = self.retrospective.as_mut() {
+            kept.push(&chosen, events, n, moved, self.position);
         }
 
         // 6. Test signal.
@@ -1094,6 +1125,12 @@ impl SessionController {
     /// Frames lost to a full capture ring since the session started.
     pub fn capture_dropped_frames(&self) -> u64 {
         self.writer.dropped_frames()
+    }
+
+    /// Takes what was played without recording, if the session keeps it. Clone
+    /// it to another thread to copy and write there.
+    pub fn retrospective(&self) -> Option<&RetrospectiveReader> {
+        self.retrospective.as_ref()
     }
 
     /// Shared with device listeners, which raise faults on it.

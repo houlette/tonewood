@@ -198,6 +198,17 @@ cargo run -p daw-cli -- project info "River.songproj"    # section start times
 cargo run -p daw-cli -- project click "River.songproj" --out test-renders/headphones.wav --cues
 ```
 
+### Retrospective Capture (P2.4, headless)
+
+`tonewood-kernel/src/retrospective.rs` keeps the last 120 seconds of the recording inputs and all MIDI, so something played without recording can still be taken. A hardware session does this once `SessionConfig::retrospective_seconds` is set, armed or not, playing or stopped.
+
+- **Taking it** copies the audio while the audio thread keeps writing; neither waits for the other. Nothing is removed, so it can be taken again, also after a device fault.
+- **Its place in the song:** the transport's starts, stops and jumps are noted. `position()` lines the capture up with the last stretch played along with the song, and `write_wav` stamps it into a new Broadcast WAV. If the transport stood still throughout, there is no place.
+- **MIDI** is cut so that it plays by itself: pedals, controllers, program and bend start as they were, a key already down at the start is left out, and what is still down at the end is let go.
+- **Memory:** 24 MB for each recording input at 48 kHz (125 seconds, five of them spare for copying), and 2 MB for 131,072 MIDI events. If more were played, the oldest are gone and the capture says so.
+
+**Not there yet:** the app does not switch it on, and it has no button. Songs cannot hold MIDI yet, so captured MIDI is only available in memory. The place in the song is not corrected for the interface's latency, the same as for a normal take. It has not run on an audio interface.
+
 ### Playing a song (P4.1)
 
 `tonewood-playback` plays a saved song's active arrangement: clips streamed from disk per source (a lane, or a part's clips without one) and mixed into Band Parts and the master, with level, pan, blend, mute and solo, clip gain and equal-power fades. Each part's distance moves it back into the song's one studio room (Wood Barn Studio, Tight 70s Dry Booth or Warm Vocal Plate); at distance 0 it is untouched. A part can make room for another part or lane ("+ Make Room For..."): it is turned down in the vocal presence or kick band only while the other is heard. Play, stop and locate fade for 10 ms instead of clicking. Edits, locates and mix changes work while it plays, and the number of open audio files is bounded however many clips there are. What the values mean is in [`docs/SONGPROJ_FORMAT.md`](docs/SONGPROJ_FORMAT.md#how-a-song-plays).

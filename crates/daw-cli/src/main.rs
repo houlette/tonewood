@@ -44,6 +44,7 @@ mod playback_checks;
 mod project_checks;
 mod project_cmd;
 mod project_render;
+mod retrospective_checks;
 mod reverb_checks;
 mod reverb_cmd;
 mod sampler_checks;
@@ -433,6 +434,7 @@ fn run_verify(json: bool) -> bool {
     // 85-89. P4.3 chorus, phaser, tremolo: beat, depth, notches, null, automation
     // 90-92. P4.3 tuner: notes, strobe, silence and block size
     // 93-97. P6.1 automation: rule, block size and locate, sections, null, fade
+    // After the streaming checks: P2.4 retrospective capture: audio and MIDI
     // 98-100. P4.3 gain, trim and polarity: levels, null, automation
     // 101-105. P4.3 effects in songs: null, alignment, processors, block size, edits
     // 106-110. P3.5 sampler: null, pitch, which regions play, block size, bad files
@@ -441,6 +443,7 @@ fn run_verify(json: bool) -> bool {
     for c in graph_checks::run_graph_checks()
         .into_iter()
         .chain(stream_checks::run_stream_checks())
+        .chain(retrospective_checks::run_retrospective_checks())
         .chain(monitor_checks::run_monitor_checks())
         .chain(project_checks::run_project_checks())
         .chain(tempo_checks::run_tempo_checks())
