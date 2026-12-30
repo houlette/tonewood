@@ -196,6 +196,9 @@ final class AppModelTests: XCTestCase {
                 try await wait(model, "recorded again") { model.recording == .off }
                 XCTAssertEqual(model.song?.takes.count, 2)
                 XCTAssertEqual(model.song?.clips.count, 1)
+            case .keepPlayed:
+                try await wait(model, "kept or not") { !model.keeping }
+                XCTAssertTrue(model.message?.hasPrefix("Nothing to keep: Input 1") ?? false, model.message ?? "none")
             case .toStart:
                 try await wait(model, "bar 1") { model.position.bar == 1 }
             case .nextSection, .previousSection:
@@ -539,6 +542,74 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(try files(of: model), ["Bass 1.wav"], "undo deleted a recording")
         model.redo()
         XCTAssertTrue(model.hasRecordings(model.parts[4]))
+    }
+
+    // MARK: Keeping what was played without recording
+
+    /// The click is what is played: the first input hears it.
+    func testWhatWasPlayedAlongWithTheSongIsKeptWhereItWasPlayed() async throws {
+        let model = try await studio("Along")
+        model.selectedPart = model.parts[4].id
+        model.go(toBar: 3)
+        try await wait(model, "bar 3") { model.position.bar == 3 }
+        model.playOrStop()
+        try await wait(model, "bar 5") { model.position.bar == 5 }
+        model.keepWhatIPlayed()
+        XCTAssertTrue(model.keeping)
+        // The song stays as it is until it is in.
+        model.setTempo("90")
+        XCTAssertEqual(model.message, "Still keeping what you played. Try again in a moment.")
+        model.recordOrStop()
+        XCTAssertEqual(model.recording, .off)
+        try await wait(model, "in the song") { !model.keeping }
+        XCTAssertEqual(
+            model.message, "Kept what you just played as Bass 1 at bar 3, where you played it. Undo takes it out.")
+        XCTAssertTrue(model.playing, "keeping it stopped the song")
+        XCTAssertEqual(model.song?.tempo, "240")
+        XCTAssertEqual(model.song?.takes.map(\.name), ["Bass 1"])
+        XCTAssertEqual(model.recordings.first?.part, model.parts[4].id)
+        XCTAssertEqual(model.recordings.first?.from ?? 0, 2, accuracy: 0.001)
+        XCTAssertEqual(try files(of: model), ["Bass 1.wav"])
+        XCTAssertEqual(model.undoLabel, "Kept Bass 1")
+        model.playOrStop()
+        model.undo()
+        XCTAssertEqual(model.recordings, [])
+        XCTAssertEqual(try files(of: model), ["Bass 1.wav"], "undo deleted it")
+        XCTAssertNil(model.notice)
+    }
+
+    func testWhyNothingWasKept() async throws {
+        let model = try makeModel()
+        model.keepWhatIPlayed()
+        XCTAssertEqual(model.message, "Open a song first, so that what you played has somewhere to go.")
+        model.newSong(at: try songURL("None"))
+        try await wait(model, "a song") { model.song != nil }
+        model.keepWhatIPlayed()
+        try await wait(model, "not connected") { !model.keeping }
+        XCTAssertEqual(model.message, "Nothing to keep: Tonewood isn't connected to your audio interface.")
+        try await openSimulated(model)
+        model.keepWhatIPlayed()
+        try await wait(model, "silence") { !model.keeping }
+        XCTAssertEqual(model.message, "Nothing to keep: Input 1 was silent for the last two minutes.")
+        model.mayRecord = { false }
+        model.keepWhatIPlayed()
+        XCTAssertFalse(model.keeping)
+        XCTAssertTrue(model.message?.contains("System Settings") ?? false, model.message ?? "none")
+        XCTAssertEqual(try files(of: model), [])
+        XCTAssertEqual(model.song?.takes, [])
+    }
+
+    func testQuittingWaitsForWhatIsBeingKept() async throws {
+        let model = try await studio("Quit")
+        model.playOrStop()
+        try await wait(model, "bar 2") { model.position.bar == 2 }
+        model.keepWhatIPlayed()
+        var quit: String?? = nil
+        model.finish { quit = $0 }
+        XCTAssertTrue(quit == nil, "it did not wait")
+        try await wait(model, "saved") { quit != nil }
+        XCTAssertEqual(quit, .some(nil))
+        XCTAssertEqual(model.song?.takes.map(\.name), ["Vocals 1"])
     }
 
     func testACountInCanBeCancelled() async throws {

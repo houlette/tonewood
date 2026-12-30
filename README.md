@@ -165,6 +165,8 @@ Every change saves itself. The app opens the last song when it starts, and asks 
 
 **Try again** (`Shift+R`, the ↺ beside Record, or `Cmd+K`) plays the same bars again with one press, while recording or after a take: it sets the last take on the selected part aside, goes back to the bar it started in, counts in and records the next. During the count-in it only starts the count over. A take set aside is off the timeline but stays in the song and its folder, and undo brings it back.
 
+**Keeping what you just played:** while the interface is connected, the last two minutes of the input chosen for recording are held in memory, whether you record or not. "Keep what I just played" (in Write, the Transport menu and `Cmd+K`) puts the last stretch that holds a few seconds of sound on the selected part: where it was played, if that was along with the song, or else at the start of the bar the playhead is in. The file in the song's folder holds all of the two minutes. Choosing another input or connecting again starts afresh. Nothing reaches the disk unless you ask.
+
 **What does not:** editing recordings, zooming the timeline, and showing a song's words and chords. The layout follows the UI prototype.
 
 The app has no logic for audio: `app/Shell` asks the Rust engine through the bridge below and holds what the windows show, `app/UI` draws it, `app/App` starts it. `app/Shell` has no UI in it and is also tested on Linux:
@@ -183,6 +185,7 @@ On a Mac, `TONEWOOD_PICTURES=<folder> swift test` also saves a picture of every 
 - **Safety** stays with the session: the bridge only retries a punch-in while the speakers are muting. A new input kind or output role on an open device applies at the next open; until then the status says so, software monitoring is switched off (a take in progress carries on), and arm, punch-in and turning monitoring on are refused. Saving labels never replaces a file that was not loaded first.
 - **Songs** (`tonewood_song_*`) are handles beside the bridge: create, open, edit, undo, save, and the song as JSON. For drawing, they also give where sections and clips lie, when bars go by, and a recording's waveform piece by piece. Those that wait for the disk say so, and belong on a thread that may wait. Handed to the bridge, a song plays, with its tempo map driving the click. A thread of its own reads songs and takes in edits, so that no disk holds up Stop or a take. Until a song is ready the transport waits (`waiting` in the status), so the click and the recordings start on the same frame, and `TONEWOOD_EVENT_SONG` tells which recordings cannot be played.
 - **Takes:** `tonewood_start_take` starts the armed take and the transport on the same frame, after a count-in on the song's own click. `tonewood_song_take_path` gives a free file in the song's folder, and `tonewood_song_add_take` places the finished take there, less `latency_frames` from the status. That is what the device reports; it has not been compared with a measured round trip.
+- **Without recording:** `tonewood_keep_played` writes the last two minutes of the capture inputs to a file, on a thread of its own, and says which part of it was just played and where; `tonewood_song_add_played` puts that part in the song.
 - **Events** that are never polled are eventually dropped and counted. Read meters and events from one place each, since reading consumes them.
 - **Simulated device** (`tonewood-simulated`): listed only when asked for at creation and marked as simulated, for tests, previews and Linux. Its inputs are silent, or loop its outputs back.
 - The header is generated: `TONEWOOD_WRITE_HEADER=1 cargo test -p tonewood-ffi --test c_abi` rewrites it, and the same test fails if it is stale.
@@ -208,16 +211,19 @@ cargo run -p daw-cli -- project info "River.songproj"    # section start times
 cargo run -p daw-cli -- project click "River.songproj" --out test-renders/headphones.wav --cues
 ```
 
-### Retrospective Capture (P2.4, headless)
+### Retrospective Capture (P2.4)
 
 `tonewood-kernel/src/retrospective.rs` keeps the last 120 seconds of the recording inputs and all MIDI, so something played without recording can still be taken. A hardware session does this once `SessionConfig::retrospective_seconds` is set, armed or not, playing or stopped.
 
 - **Taking it** copies the audio while the audio thread keeps writing; neither waits for the other. Nothing is removed, so it can be taken again, also after a device fault.
 - **Its place in the song:** the transport's starts, stops and jumps are noted. `position()` lines the capture up with the last stretch played along with the song, and `write_wav` stamps it into a new Broadcast WAV. If the transport stood still throughout, there is no place.
+- **What was just played:** `played()` finds the last stretch, with the song or without, that holds three seconds of sound above -50 dBFS, or else the one that holds most, and leaves out the silence around it. The level and the length were chosen by judgment.
 - **MIDI** is cut so that it plays by itself: pedals, controllers, program and bend start as they were, a key already down at the start is left out, and what is still down at the end is let go.
 - **Memory:** 24 MB for each recording input at 48 kHz (125 seconds, five of them spare for copying), and 2 MB for 131,072 MIDI events. If more were played, the oldest are gone and the capture says so.
 
-**Not there yet:** the app does not switch it on, and it has no button. Songs cannot hold MIDI yet, so captured MIDI is only available in memory. The place in the song is not corrected for the interface's latency, as the app does for a take. It has not run on an audio interface.
+The app keeps audio with it (see "Keeping what you just played" above), corrected for the latency the interface reports.
+
+**Not there yet:** the app does not use the captured MIDI. It has not run on an audio interface.
 
 ### Playing a song (P4.1)
 

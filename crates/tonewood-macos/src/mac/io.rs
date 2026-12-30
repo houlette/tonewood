@@ -298,6 +298,7 @@ impl HardwareSession {
         let workgroup = Workgroup::of(device);
         let session = SessionConfig {
             capture_inputs: config.capture_inputs,
+            retrospective_seconds: config.retrospective_seconds,
             chunk_frames: (buffer as usize).clamp(16, 4096),
             worker_threads: config.worker_threads,
             meters: config.meters,

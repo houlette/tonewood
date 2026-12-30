@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use tonewood_dsp::{Beat, SampleRate, TempoMap, MAX_MAP_TICK};
-use tonewood_project::{Op, Project, ProjectError, SaveStatus, Song, Timeline};
+use tonewood_project::{Heard, Op, Project, ProjectError, SaveStatus, Song, Timeline};
 
 use crate::bridge::{Command, TonewoodBridge};
 use crate::player::SongRef;
@@ -480,6 +480,46 @@ pub unsafe extern "C" fn tonewood_song_add_take(
                 let latency = u64::from(latency_frames);
                 project
                     .place_take(path, part, &name, &label, latency, DISK_WAIT)
+                    .map(|_| Some(()))
+            })
+        });
+    }
+}
+
+/// As `tonewood_song_add_take`, for a file of which only `frames` from
+/// `first_frame` on are to be heard, at transport frame `at_frame`: what
+/// `tonewood_keep_played` wrote. For something played along with the song, add
+/// `TonewoodStatus.latency_frames` to `first_frame`. The rest stays in the file.
+///
+/// # Safety
+/// As for `tonewood_song_add_take`.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_song_add_played(
+    song: *const TonewoodSong,
+    path: *const c_char,
+    part: u64,
+    name: *const c_char,
+    label: *const c_char,
+    at_frame: u64,
+    first_frame: u64,
+    frames: u64,
+    result: *mut TonewoodSongResult,
+) {
+    // SAFETY: per the caller.
+    unsafe {
+        report(result, || {
+            let song = song.as_ref().ok_or_else(|| bad("no song"))?;
+            let path = input(path, TONEWOOD_PATH_MAX).ok_or_else(|| bad("the path is too long"))?;
+            let name = input(name, TONEWOOD_NAME_MAX).ok_or_else(|| bad("bad name"))?;
+            let label = input(label, TONEWOOD_NAME_MAX).ok_or_else(|| bad("bad label"))?;
+            let heard = Heard {
+                at: at_frame,
+                offset: first_frame,
+                frames,
+            };
+            song.change(|project| {
+                project
+                    .place_part(path, part, &name, &label, heard, DISK_WAIT)
                     .map(|_| Some(()))
             })
         });
