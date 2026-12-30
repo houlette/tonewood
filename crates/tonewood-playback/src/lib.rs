@@ -14,6 +14,10 @@
 //! studio room as far as its distance says. A part that makes room for another
 //! is carved before its fader.
 //!
+//! Settings that change over the song (snapshots, curves, section adjustments,
+//! the fade-out) are worked out in frames off the audio thread and swapped in
+//! with the plan. The audio thread only looks up where a frame lies in them.
+//!
 //! Rings are addressed by timeline frame. A late disk therefore costs
 //! silence, never a shift, and a locate starts a new generation so nothing
 //! read for the old position can be heard.
@@ -23,8 +27,10 @@
 //! stop and locate are left out of a render.
 
 mod audio;
+mod automation;
 mod carve;
 mod disk;
+mod envelope;
 mod mix;
 mod plan;
 mod player;
@@ -33,6 +39,7 @@ mod room;
 mod schedule;
 
 pub use audio::PlayerAudio;
+pub use automation::{SongFade, SECTION_RAMP_MS};
 pub use mix::{
     blend_gain, distance_gains, fade_gain, gain_from_centi_db, level_gain, pan_gains, FADE_MS,
 };

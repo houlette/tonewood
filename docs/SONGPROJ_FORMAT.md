@@ -48,9 +48,11 @@ git, commit `project.json` and ignore `journal/` and `.lock`.
   (measured back from its end), snapshot assignments, adjustments and curves.
 - Take paths are exactly `Audio/<file name>`. Links, `..` and absolute paths
   are refused.
-- `mix_snapshots`, `snapshot_assignments`, `adjustments`, `curves` and
-  `fade_out` are stored and follow their sections, but nothing evaluates them
-  yet (spec Section 8.1).
+- `mix_snapshots`, `snapshot_assignments`, `adjustments` and `curves` change
+  the mix over the song; see [Changes over the song](#changes-over-the-song).
+  Each value has a `target`, `{ "owner": id, "control": "level" }`, whose
+  `owner` is a part or a lane, or is left out for the master. Any control name
+  is kept.
 
 ## Tempo and signatures
 
@@ -159,13 +161,73 @@ fade out over the audio that follows the playhead, but the reported position
 does not move with that fade: it stays where playback stopped, or shows the new
 place at once. A render has no such fades.
 
-**Not yet applied:** mix snapshots, adjustments, curves and the
-fade-out. Playback says which of these a song uses.
-
 **Audio that cannot be played** (missing, unreadable, shorter than its take,
 or changed since the song was read) leaves its clip silent, is reported, and
 does not stop playback. Before a render this is an error unless
 `--allow-missing`.
+
+### Changes over the song
+
+These controls can change while the song plays, by the rule of spec Section
+8.1:
+
+| `owner` | `control` | Range | Unit |
+| --- | --- | --- | --- |
+| part | `level` | -12000 to 1200 | hundredths of a dB |
+| part | `pan` | -1000 to 1000 | as `pan` |
+| part | `distance` | 0 to 1000 | as `distance` |
+| part | `mute` | 0 or 1 | a switch: 1 is muted |
+| lane | `blend` | 0 to 1000 | as `blend` |
+
+Values outside a range are kept in the file and limited when played. Any other
+control, or one of the master, is kept and left out, and playback says so.
+That includes the studio room, solo and the amounts of `make_room`.
+
+**The rule.** In each section a control starts from the value in the mix
+snapshot assigned to the section, or from the song's own where there is no
+snapshot or it does not list the control. A curve for the control replaces
+that. The section's adjustment is added, and the sum is limited to the range.
+For a switch the adjustment is the setting itself. What comes before the first
+section belongs to the first, and what comes after the last to the last. With
+no sections there are only curves counted from the start of the song.
+
+**Curves.** A curve is straight lines between its points, in the control's own
+units (so dB for a level) and even in musical time, whatever the tempo does.
+Before the first point it stays at that point's value and after the last at
+that one's. So it covers all of its section, or all of the song if it counts
+from the song's start. A section's own curve wins over one across the song.
+Points of a section's curve may lie outside the section; they shape the line up
+to its edge and are not heard beyond it. Two points on one tick are a jump. For
+a switch every point is one, to 1 for any value but 0. Points are only joined
+by straight lines; a curve with fields this version does not know is played
+without them, and playback says so.
+
+**Where the value changes at once**, from section to section or at a jump, it
+moves during the 50 ms before and arrives on the frame of the downbeat, or of
+the point: `from + (to - from) * s`, `s = x * x * (3 - 2x)`, both sides
+followed as if the other were not there. A switch takes 10 ms, its gain moving
+the same way. Two such changes closer together than that share the time there
+is. Nothing ramps where the value stays the same. The format has no length of
+its own for a section's ramp yet.
+
+An edit while playing takes 5 ms (time constant) to reach the new course. A
+part that is muted or at -12000 for a while is made no room for meanwhile. A
+song without any of these plays as it did before they were evaluated, bit for
+bit.
+
+**Fade-out.** `fade_out` runs from `start_ticks_before_end` to
+`end_ticks_before_end`, both counted back from the end of the last section. It
+is applied to the whole mix, after everything else including the limiter of
+`project render`. With `x` from 0 to 1 over its time in seconds the gain is
+
+- `linear`: `1 - x`
+- `exponential`: `(10^(-3x) - 0.001) / 0.999`, even in dB for most of the way.
+
+Any other shape is kept and played as `linear`, and playback says so. A fade
+shorter than 10 ms starts early enough to last that long. From its end on there
+is exact silence, so a render stops there, and the loudness a render reports is
+that of the faded song. An arrangement without sections has no end to count
+from: its fade-out is not applied.
 
 ## Compatibility
 

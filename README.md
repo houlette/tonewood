@@ -79,6 +79,7 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # delay timing, null, ducking and automation,
 # tremolo beat and depth, phaser notches, modulation null and automation,
 # tuner notes, strobe and silence,
+# mix changes over a song and its fade-out,
 # loudness and true-peak limiter)
 cargo run -p daw-cli -- verify
 
@@ -195,13 +196,15 @@ cargo run -p daw-cli -- project click "River.songproj" --out test-renders/headph
 
 `tonewood-playback` plays a saved song's active arrangement: clips streamed from disk per source (a lane, or a part's clips without one) and mixed into Band Parts and the master, with level, pan, blend, mute and solo, clip gain and equal-power fades. Each part's distance moves it back into the song's one studio room (Wood Barn Studio, Tight 70s Dry Booth or Warm Vocal Plate); at distance 0 it is untouched. A part can make room for another part or lane ("+ Make Room For..."): it is turned down in the vocal presence or kick band only while the other is heard. Play, stop and locate fade for 10 ms instead of clicking. Edits, locates and mix changes work while it plays, and the number of open audio files is bounded however many clips there are. What the values mean is in [`docs/SONGPROJ_FORMAT.md`](docs/SONGPROJ_FORMAT.md#how-a-song-plays).
 
+Level, pan, distance, blend and mute can change over the song (P6.1): by a mix snapshot assigned to a section, a curve, and a section adjustment on top, which arrive on the section's first downbeat, follow the tempo and move with their section. The song fade-out takes the whole mix, room included, to silence. The rules are in the same document. Songs can hold these settings, but neither the app nor `daw-cli` has a way to make them yet. The studio room, the amounts of room made, effects and the master cannot change during a song yet, and every section change takes 50 ms.
+
 To judge "+ Make Room For..." and the studio rooms by ear, build a page that plays a short synthetic band with either, then open `test-renders/studio-rooms.html` in a browser:
 
 ```bash
 cargo run --release -p tonewood-playback --example room_listening_test
 ```
 
-The app plays songs through it, from frame 0 on, but has no controls for the mix yet, and **none of it has been heard on an audio interface**. There is no resampling, and the Space control, section mix changes, automation, the fade-out, effects and looping are not applied; `project render` says which of the stored settings it left out. On macOS only its automated tests run. `./scripts/verify-p4-1.sh` runs its gates.
+The app plays songs through it, from frame 0 on, but has no controls for the mix yet, and **none of it has been heard on an audio interface**. There is no resampling, and the Space control, effects and looping are not applied; `project render` says which of the stored settings it left out. On macOS only its automated tests run. `./scripts/verify-p4-1.sh` runs its gates.
 
 ```bash
 cargo run -p daw-cli -- project render "River.songproj" --out test-renders/river.wav --bit-depth 24
