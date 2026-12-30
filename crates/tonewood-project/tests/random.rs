@@ -6,7 +6,9 @@ mod common;
 use common::*;
 use tonewood_dsp::{ClearBand, StudioRoom};
 use tonewood_project::model::{CurvePoint, SignatureChange, TempoPoint};
-use tonewood_project::{Id, Op, Options, Position, Project, ProjectError, Song, Target, PPQ};
+use tonewood_project::{
+    EffectKind, Id, Op, Options, Position, Project, ProjectError, Song, Target, PPQ,
+};
 
 fn random_op(rng: &mut Rng, song: &Song) -> Option<Op> {
     let ids = |v: Vec<Id>, rng: &mut Rng| rng.pick(&v);
@@ -27,6 +29,8 @@ fn random_op(rng: &mut Rng, song: &Song) -> Option<Op> {
         rng,
     );
     let snap = ids(song.mix_snapshots.iter().map(|x| x.id).collect(), rng);
+    let chains = song.effect_chains().flat_map(|(_, chain)| chain);
+    let effect = ids(chains.map(|e| e.id).collect(), rng);
     let n = rng.below(1000) as i32;
     let tick = rng.below(16) as i64 * PPQ;
     let target = Target::new(rng.pick(&[Some(part), lane, None]).flatten(), "level");
@@ -34,7 +38,7 @@ fn random_op(rng: &mut Rng, song: &Song) -> Option<Op> {
         Some(s) if rng.below(4) > 0 => Position::in_section(s, tick),
         _ => Position::in_song(tick),
     };
-    Some(match rng.below(43) {
+    Some(match rng.below(49) {
         36 => Op::SetSectionTempo {
             section: any_section?,
             points: (0..rng.below(3))
@@ -192,6 +196,28 @@ fn random_op(rng: &mut Rng, song: &Song) -> Option<Op> {
                 .flatten()?,
             band: ClearBand::ALL[n as usize % 2],
             amount: (n % 5 > 0).then_some(n * 3 / 5),
+        },
+        43 | 44 => Op::AddEffect {
+            owner: rng
+                .pick(&[lane, song.parts.first().map(|p| p.id)])
+                .flatten()?,
+            index: (n % 2 == 0).then_some(n as usize % 3),
+            kind: EffectKind::ALL[n as usize % 6],
+            settings: Default::default(),
+        },
+        45 => Op::SetEffect {
+            effect: effect?,
+            band: (n % 2 == 0).then_some(n as usize % 3),
+            settings: [("threshold_centi_db".to_string(), (-n).into())].into(),
+        },
+        46 => Op::MoveEffect {
+            effect: effect?,
+            to_index: n as usize % 3,
+        },
+        47 => Op::RemoveEffect { effect: effect? },
+        48 => Op::SetEffectBlend {
+            effect: effect?,
+            blend: n,
         },
         _ => Op::SetKey {
             tonic: "D".into(),

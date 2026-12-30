@@ -52,6 +52,7 @@ name = "daw-cli"
 version = "0.1.0"
 dependencies = [
  "claxon",
+ "serde_json",
  "tonewood-dsp",
  "tonewood-ffi",
  "tonewood-kernel",
@@ -478,6 +479,7 @@ name = "tonewood-playback"
 version = "0.1.0"
 dependencies = [
  "rtsan-standalone",
+ "serde_json",
  "tonewood-dsp",
  "tonewood-kernel",
  "tonewood-project",

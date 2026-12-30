@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use tonewood_dsp::{MAX_BEND, MAX_BPM, MIN_BPM};
 
+use crate::effects::MAX_EFFECTS;
 use crate::model::*;
 
 /// Positions and lengths stay within this, so later arithmetic cannot overflow.
@@ -122,6 +123,17 @@ pub(crate) fn validate(song: &Song) -> Check {
     ensure((MIN_PARTS..=MAX_PARTS).contains(&song.parts.len()), || {
         format!("a song has {MIN_PARTS} to {MAX_PARTS} band parts")
     })?;
+    for (_, chain) in song.effect_chains() {
+        ensure(chain.len() <= MAX_EFFECTS, || {
+            format!("a band part or lane has at most {MAX_EFFECTS} effects")
+        })?;
+        for e in chain {
+            unique(e.id)?;
+            name("an effect", &e.kind)?;
+            range("effect blend", e.blend.into(), 0, 1000)?;
+            e.check()?;
+        }
+    }
     // Lane id to the part holding it.
     let mut lanes = HashMap::new();
     let mut parts = HashSet::new();
@@ -334,6 +346,10 @@ pub(crate) fn max_id(song: &Song) -> Id {
     let mut ids: Vec<Id> = Vec::new();
     ids.extend(song.parts.iter().map(|x| x.id));
     ids.extend(song.parts.iter().flat_map(|p| p.lanes.iter().map(|x| x.id)));
+    ids.extend(
+        song.effect_chains()
+            .flat_map(|(_, c)| c.iter().map(|x| x.id)),
+    );
     ids.extend(song.sections.iter().map(|x| x.id));
     ids.extend(song.arrangements.iter().map(|x| x.id));
     ids.extend(song.takes.iter().map(|x| x.id));

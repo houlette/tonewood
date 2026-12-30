@@ -17,6 +17,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tonewood_dsp::{ClearBand, StudioRoom};
 
+#[cfg(doc)]
+use crate::effects::EffectKind;
+use crate::effects::Settings;
+
 /// Ticks per quarter note.
 pub const PPQ: i64 = tonewood_dsp::TICKS_PER_QUARTER;
 
@@ -175,6 +179,9 @@ pub struct Part {
     /// What this part steps back for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub make_room: Vec<MakeRoom>,
+    /// What the sum of its lanes goes through, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<Effect>,
     #[serde(default)]
     pub lanes: Vec<Lane>,
     #[serde(flatten)]
@@ -215,6 +222,32 @@ pub struct Lane {
     /// `blend / 500`: 500 is unity, 0 silent and 1000 is +6 dB. A two-source
     /// slider such as DI/amp sets `a` and `1000 - a`.
     pub blend: i32,
+    /// What it goes through, in order, before its blend.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<Effect>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// One effect of a lane or part. See [`crate::effects`] for the settings of
+/// each kind.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Effect {
+    pub id: Id,
+    /// By [`EffectKind::name`]. A newer Tonewood may have kinds this one does
+    /// not know; see [`Self::known_kind`].
+    pub kind: String,
+    /// Switched off, but still in its place.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bypass: bool,
+    /// From 0, only what goes in, to 1000, only what the effect makes of it.
+    pub blend: i32,
+    /// Whole numbers, names and switches.
+    #[serde(default, skip_serializing_if = "Settings::is_empty")]
+    pub settings: Settings,
+    /// The settings of each band, for an effect that has bands.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bands: Vec<Settings>,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -540,6 +573,7 @@ impl Part {
             pan: 0,
             distance: 0,
             make_room: Vec::new(),
+            effects: Vec::new(),
             lanes: Vec::new(),
             extra: Extra::new(),
         }
@@ -563,6 +597,20 @@ impl Song {
     pub fn part_of(&self, id: Id) -> Option<&Part> {
         let holds = |p: &&Part| p.id == id || p.lanes.iter().any(|l| l.id == id);
         self.parts.iter().find(holds)
+    }
+
+    /// Every chain of effects with the part or lane it is on: each part's
+    /// own, then those of its lanes.
+    pub fn effect_chains(&self) -> impl Iterator<Item = (Id, &Vec<Effect>)> {
+        self.parts.iter().flat_map(|p| {
+            let lanes = p.lanes.iter().map(|l| (l.id, &l.effects));
+            std::iter::once((p.id, &p.effects)).chain(lanes)
+        })
+    }
+
+    pub fn effect(&self, id: Id) -> Option<&Effect> {
+        let mut all = self.effect_chains().flat_map(|(_, chain)| chain);
+        all.find(|e| e.id == id)
     }
 
     pub fn section(&self, id: Id) -> Option<&Section> {

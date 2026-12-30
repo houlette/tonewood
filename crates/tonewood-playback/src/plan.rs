@@ -16,6 +16,7 @@ use tonewood_kernel::{
 
 use crate::automation::{SongFade, StripCurves};
 use crate::carve::SharedCarve;
+use crate::effects::{Chain, Late};
 use crate::envelope::Envelope;
 use crate::ring::Ring;
 use crate::room::SharedRoom;
@@ -150,6 +151,8 @@ pub(crate) struct PlanSource {
     pub blend_curve: Option<Arc<Moving<Envelope>>>,
     /// Index into the parts of the plan.
     pub part: usize,
+    /// The lane's effects, before its blend.
+    pub chain: Option<Arc<Chain>>,
 }
 
 /// A Band Part's fader, with level, pan, mute, solo and distance together:
@@ -161,13 +164,16 @@ pub(crate) struct PlanStrip {
     pub controls: Strip,
     /// Set if any of it changes over the song.
     pub curves: Option<Arc<Moving<StripCurves>>>,
+    /// The part's effects, before its carves and fader.
+    pub chain: Option<Arc<Chain>>,
     /// Whether its fader leads anywhere; false while another part's stem is
     /// played. It can still be the key that room is made for.
     pub in_mix: bool,
 }
 
-/// Where the sound that room is made for comes from: before that part's own
-/// carves and fader, so parts may make room for each other.
+/// Where the sound that room is made for comes from: after its effects, but
+/// before that part's own carves and fader, so parts may make room for each
+/// other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tap {
     /// Index into the sources of the plan.
@@ -186,27 +192,51 @@ pub(crate) struct PlanCarve {
     /// Set if the sound it listens to is of a part the song silences at times:
     /// nobody makes room for what is not heard.
     pub heard: Option<Arc<Moving<StripCurves>>>,
+    /// Set for a lane of a part whose effects work late.
+    pub late: Option<Arc<Late>>,
 }
 
 pub(crate) struct Plan {
     pub sources: Vec<PlanSource>,
     pub strips: Vec<PlanStrip>,
     pub carves: Vec<Arc<SharedCarve>>,
+    pub lates: Vec<Arc<Late>>,
     /// Each [`PlanCarve::heard`] there is.
     pub heard: Vec<Arc<Moving<StripCurves>>>,
     /// The song fade-out, if playback applies it.
     pub fade: Option<Moving<SongFade>>,
     pub graph: CompiledGraph,
     /// Planar graph inputs: two channels per source, then [`STRIP`] per part
-    /// carrying its fader's ramps, then two alike per entry of
-    /// `heard`.
+    /// carrying its fader's ramps, then two alike per source with effects,
+    /// for its blend, then two alike per entry of `heard`.
     pub staging: Vec<f32>,
     /// Room for a slice per input, refilled each block without allocating.
     pub inputs: Vec<&'static [f32]>,
     pub max_frames: usize,
 }
 
+/// The first channel of the faders' ramps, of the blends' and of `heard`.
+fn sections(sources: &[PlanSource], strips: &[PlanStrip]) -> [usize; 3] {
+    let faders = 2 * sources.len();
+    let blends = faders + STRIP * strips.len();
+    let chained = sources.iter().filter(|s| s.chain.is_some()).count();
+    [faders, blends, blends + 2 * chained]
+}
+
 impl Plan {
+    /// Every chain of effects.
+    #[nonblocking]
+    pub fn chains(&self) -> impl Iterator<Item = &Chain> {
+        let lanes = self.sources.iter().filter_map(|s| s.chain.as_deref());
+        lanes.chain(self.strips.iter().filter_map(|s| s.chain.as_deref()))
+    }
+
+    /// The first channel of `staging` with faders' ramps, with blends' and with
+    /// `heard`.
+    pub fn sections(&self) -> [usize; 3] {
+        sections(&self.sources, &self.strips)
+    }
+
     pub fn new(
         sources: Vec<PlanSource>,
         strips: Vec<PlanStrip>,
@@ -224,19 +254,52 @@ impl Plan {
         let buses: Vec<_> = (0..strips.len())
             .map(|_| spec.add_node(NodeKind::GroupBus))
             .collect();
+        let [_, mut ramps, after_ramps] = sections(&sources, &strips);
         let inputs: Vec<_> = sources
             .iter()
             .enumerate()
             .map(|(i, source)| {
-                let input = spec.add_node(NodeKind::Input {
+                let mut sound = spec.add_node(NodeKind::Input {
                     first_channel: 2 * i,
                 });
-                spec.connect(input, buses[source.part]);
-                input
+                if let Some(chain) = &source.chain {
+                    // SAFETY: as for the room; a chain is made for one plan and
+                    // one place in it, and an effect is in one chain of a plan.
+                    let node = unsafe { spec.add_shared(Arc::clone(chain) as Arc<_>) };
+                    let ramp = spec.add_node(NodeKind::Input {
+                        first_channel: ramps,
+                    });
+                    ramps += 2;
+                    let blend = spec.add_node(NodeKind::SidechainVca);
+                    spec.connect(sound, node).connect(node, blend).connect_with(
+                        ramp,
+                        blend,
+                        Port::Sidechain,
+                        1.0,
+                    );
+                    sound = blend;
+                }
+                spec.connect(sound, buses[source.part]);
+                sound
             })
             .collect();
-        // Each part's sound after its carves, one after another.
-        let mut carved = buses.clone();
+        // Each part's sound after its effects, and then after its carves, one
+        // after another.
+        let sounds: Vec<_> = buses
+            .iter()
+            .zip(&strips)
+            .map(|(&bus, strip)| match &strip.chain {
+                Some(chain) => {
+                    // SAFETY: as above.
+                    let node = unsafe { spec.add_shared(Arc::clone(chain) as Arc<_>) };
+                    spec.connect(bus, node);
+                    node
+                }
+                None => bus,
+            })
+            .collect();
+        let mut carved = sounds.clone();
+        let mut lates = Vec::new();
         let mut heard = Vec::new();
         for c in &carves {
             // SAFETY: as for the room; each carve is in the list once.
@@ -244,13 +307,23 @@ impl Plan {
             spec.connect(carved[c.part], node);
             let key = match c.tap {
                 Tap::Source(i) => Some(inputs[i]),
-                Tap::Part(i) => Some(buses[i]),
+                Tap::Part(i) => Some(sounds[i]),
                 Tap::Silent => None,
+            };
+            let key = match (key, &c.late) {
+                (Some(key), Some(late)) => {
+                    // SAFETY: as for the room; each is in the list once.
+                    let node = unsafe { spec.add_shared(Arc::clone(late) as Arc<_>) };
+                    lates.push(Arc::clone(late));
+                    spec.connect(key, node);
+                    Some(node)
+                }
+                (key, _) => key,
             };
             match (key, &c.heard) {
                 (Some(key), Some(curves)) => {
                     let ramp = spec.add_node(NodeKind::Input {
-                        first_channel: 2 * (sources.len() + heard.len()) + STRIP * strips.len(),
+                        first_channel: after_ramps + 2 * heard.len(),
                     });
                     heard.push(Arc::clone(curves));
                     let gate = spec.add_node(NodeKind::SidechainVca);
@@ -284,11 +357,12 @@ impl Plan {
             num_channels: 2,
             max_frames,
         })?;
-        let channels = 2 * (sources.len() + heard.len()) + STRIP * strips.len();
+        let channels = after_ramps + 2 * heard.len();
         Ok(Self {
             sources,
             strips,
             carves: carves.into_iter().map(|c| c.carve).collect(),
+            lates,
             heard,
             fade,
             graph,
