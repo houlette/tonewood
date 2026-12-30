@@ -163,6 +163,8 @@ Every change saves itself. The app opens the last song when it starts, and asks 
 
 **Recording:** Record (`R`) counts one bar in and then records on the selected part, from the start of the bar the playhead is in, until Record, Stop or Space. The menu beside it chooses the part and the input, or a pair for stereo. The take is recorded straight into the song's folder and placed where it was played, moved earlier by the latency the interface reports. Undo takes it out of the song and never deletes the file. A take that is cut short by the interface or a full disk is kept up to there. While recording, the song and the interface can't be changed. A second take on the same part plays along with the first; choosing between takes is still to come (`#8`).
 
+**Try again** (`Shift+R`, the ↺ beside Record, or `Cmd+K`) plays the same bars again with one press, while recording or after a take: it sets the last take on the selected part aside, goes back to the bar it started in, counts in and records the next. During the count-in it only starts the count over. A take set aside is off the timeline but stays in the song and its folder, and undo brings it back.
+
 **What does not:** editing recordings, zooming the timeline, and showing a song's words and chords. The layout follows the UI prototype.
 
 The app has no logic for audio: `app/Shell` asks the Rust engine through the bridge below and holds what the windows show, `app/UI` draws it, `app/App` starts it. `app/Shell` has no UI in it and is also tested on Linux:

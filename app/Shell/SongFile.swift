@@ -83,6 +83,8 @@ public enum SongEdit: Equatable {
     case key(tonic: String, mode: String)
     case tempo(milliBpm: Int)
     case timeSignature(Song.TimeSignature)
+    /// Takes a recording off the timeline. It stays in the song.
+    case setAside(clip: UInt64, take: String)
 
     /// What undoing it is called.
     var label: String {
@@ -91,6 +93,7 @@ public enum SongEdit: Equatable {
         case .key: "Key changed"
         case .tempo: "Tempo changed"
         case .timeSignature: "Time signature changed"
+        case .setAside(_, let take): "Set aside \(take)"
         }
     }
 
@@ -100,6 +103,7 @@ public enum SongEdit: Equatable {
         case .key(let tonic, let mode): ["set_key": ["tonic": tonic, "mode": mode]]
         case .tempo(let milliBpm): ["set_tempo": ["milli_bpm": milliBpm]]
         case .timeSignature(let to): ["set_time_signature": ["beats": to.beats, "unit": to.unit]]
+        case .setAside(let clip, _): ["remove_clip": ["clip": clip]]
         }
     }
 }

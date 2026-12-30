@@ -104,27 +104,31 @@ private func ask(_ question: AppModel.FileQuestion, _ model: AppModel) {
     }
 }
 
-/// Space plays and R records whatever has the focus, and the palette's keys never reach the
-/// text field.
+/// Space plays, R records and Shift-R tries again whatever has the focus, and the palette's
+/// keys never reach the text field.
 @MainActor
 private func handle(_ event: NSEvent, _ model: AppModel) -> Bool {
     // A file dialog has the keyboard to itself.
     guard NSApp.modalWindow == nil else { return false }
     let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
-    guard modifiers.isEmpty else { return false }
+    guard modifiers.isEmpty || modifiers == .shift else { return false }
     let typing = event.window?.firstResponder is NSText
     // Text still being composed, as in Japanese, needs these keys itself.
     if let client = event.window?.firstResponder as? NSTextInputClient, client.hasMarkedText() { return false }
     let key: AppModel.Key
+    // By letter, which is not in the same place on every keyboard.
+    let isR = event.charactersIgnoringModifiers?.lowercased() == "r"
     switch event.keyCode {
+    case _ where modifiers == .shift:
+        guard isR else { return false }
+        key = .retake
     case 49: key = .space
     case 53: key = .escape
     case 36, 76: key = .enter
     case 126: key = .up
     case 125: key = .down
-    // By letter, which is not in the same place on every keyboard.
     default:
-        guard event.charactersIgnoringModifiers?.lowercased() == "r" else { return false }
+        guard isR else { return false }
         key = .record
     }
     return model.press(key, typing: typing, repeated: event.isARepeat)
@@ -173,6 +177,7 @@ private struct ShellCommands: Commands {
         CommandMenu("Transport") {
             Button(model.playing ? "Stop" : "Play") { model.playOrStop() }
             Button(model.recording == .off ? "Record" : "Stop Recording") { model.recordOrStop() }
+            Button("Try Again") { model.retake() }.disabled(model.song == nil)
             Button("Go to the Start") { model.goToStart() }
             Button("Go to the Next Section") { model.goToNextSection() }
                 .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
