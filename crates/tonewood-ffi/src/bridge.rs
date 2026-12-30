@@ -42,6 +42,8 @@ pub(crate) enum Command {
     StartTake(u32),
     PunchOut,
     Disarm,
+    /// Writes what the capture inputs heard last to this new file.
+    KeepPlayed(PathBuf),
     Monitored {
         channel: usize,
         on: bool,

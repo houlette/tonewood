@@ -69,6 +69,11 @@ final class ShellPictures: XCTestCase {
         model.recordOrStop()
         try await wait { model.recording == .off }
         try save(RootView(model: model), "15-recorded")
+        model.go(to: .sculpt)
+        try await wait { model.outlinesRead >= 1 }
+        XCTAssertEqual(model.recordings.count, 1)
+        try save(RootView(model: model), "15-recorded-in-sculpt")
+        model.go(to: .track)
         model.togglePalette()
         try save(RootView(model: model), "5-commands")
         model.palette = nil
@@ -87,9 +92,10 @@ final class ShellPictures: XCTestCase {
             XCTAssertNil(file.save())
         }
         try addDemoRecordings(to: recorded)
+        let read = model.outlinesRead
         model.openSong(at: recorded)
         try await wait { model.recordings.count == 6 && model.recordings.contains { $0.problem != nil } }
-        try await wait { model.outlinesRead >= 9 }
+        try await wait { model.outlinesRead >= read + 9 }
         model.go(to: .sculpt)
         for (name, size) in [
             ("11-recordings", CGSize(width: 1710, height: 1040)),
@@ -107,6 +113,9 @@ final class ShellPictures: XCTestCase {
             model.background(of: Timeline(width: 1200, height: 480)), with: renderer, width: 1200, height: 480)
         // Bar 5 is where the missing recording starts, in the third lane.
         XCTAssertEqual(pixels.blueGreenRed(at: 500, 163), [0x27, 0xBD, 0xF7], "a missing recording is amber")
+        // It starts at bar 5: its edge goes round the corner, not into it.
+        XCTAssertEqual(pixels.blueGreenRed(at: 400, 163), pixels.blueGreenRed(at: 400, 161), "a round corner")
+        XCTAssertEqual(pixels.blueGreenRed(at: 400, 200), [0x27, 0xBD, 0xF7], "the edge below it")
         try write(pixels.picture(), "13-recordings-timeline", to: folder)
     }
 

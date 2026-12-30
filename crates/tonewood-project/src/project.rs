@@ -470,19 +470,53 @@ impl Project {
         latency_frames: u64,
         timeout: Duration,
     ) -> Result<Id, ProjectError> {
+        let layout = audio::layout(source.as_ref())?;
+        let heard = Heard {
+            at: layout.spec.time_reference,
+            offset: latency_frames,
+            frames: layout.frames.saturating_sub(latency_frames),
+        };
+        self.place(source.as_ref(), &layout, part, name, label, heard, timeout)
+    }
+
+    /// As [`Self::place_take`] for a file of which only a part is to be heard;
+    /// the rest of it stays in the file.
+    pub fn place_part(
+        &mut self,
+        source: impl AsRef<Path>,
+        part: Id,
+        name: &str,
+        label: &str,
+        heard: Heard,
+        timeout: Duration,
+    ) -> Result<Id, ProjectError> {
+        let layout = audio::layout(source.as_ref())?;
+        self.place(source.as_ref(), &layout, part, name, label, heard, timeout)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn place(
+        &mut self,
+        source: &Path,
+        layout: &WavLayout,
+        part: Id,
+        name: &str,
+        label: &str,
+        heard: Heard,
+        timeout: Duration,
+    ) -> Result<Id, ProjectError> {
         self.writable()?;
         let song = &self.doc.song;
         if song.part(part).is_none() {
             return Err(ProjectError::Invalid(format!("no part {part}")));
         }
-        let layout = audio::layout(source.as_ref())?;
         let timeline = Timeline::new(
             song,
             song.header.active_arrangement,
             layout.spec.sample_rate,
         )
         .map_err(ProjectError::Invalid)?;
-        let start = i64::try_from(layout.spec.time_reference)
+        let start = i64::try_from(heard.at)
             .map_err(|_| ProjectError::Invalid("the take starts too late".into()))?;
         // Ticks and frames do not line up: the clip starts on the first tick
         // that the take covers, and the rest waits before it.
@@ -492,8 +526,12 @@ impl Project {
             tick += 1;
         }
         let skipped = u64::try_from(map.sample_of(tick) - start).unwrap_or(0);
-        let offset = latency_frames.saturating_add(skipped);
-        if layout.frames <= offset {
+        let offset = heard.offset.saturating_add(skipped);
+        let frames = heard
+            .frames
+            .saturating_sub(skipped)
+            .min(layout.frames.saturating_sub(offset));
+        if frames == 0 {
             return Err(ProjectError::Invalid(
                 "the take is too short to hear anything of it".into(),
             ));
@@ -502,8 +540,9 @@ impl Project {
             part,
             at: timeline.position_of(tick),
             offset,
+            frames,
         };
-        self.adopt(source.as_ref(), &layout, label, name, Some(&clip), timeout)
+        self.adopt(source, layout, label, name, Some(&clip), timeout)
     }
 
     fn adopt(
@@ -531,7 +570,7 @@ impl Project {
             take,
             at: clip.at.clone(),
             source_offset_frames: clip.offset,
-            length_frames: layout.frames - clip.offset,
+            length_frames: clip.frames,
         }));
         let applied = self.apply(label, &ops)?;
         self.wait_saved(applied.seq, timeout)?;
@@ -559,6 +598,18 @@ struct Placing {
     at: Position,
     /// Frames of the take before it.
     offset: u64,
+    frames: u64,
+}
+
+/// The part of a file that is to be heard, and where.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Heard {
+    /// Transport frame at which it starts.
+    pub at: u64,
+    /// Frames of the file before it.
+    pub offset: u64,
+    /// Those the file does not have are left out.
+    pub frames: u64,
 }
 
 impl Drop for Project {

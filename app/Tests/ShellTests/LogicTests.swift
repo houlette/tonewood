@@ -87,7 +87,8 @@ final class LogicTests: XCTestCase {
         }
         XCTAssertNil(Timeline(width: 1200, height: 600, start: 2).playhead(at: place(2, 0.9)))
         XCTAssertNil(Timeline(width: 1200, height: 600, start: 2).playhead(at: place(15, 0)))
-        XCTAssertEqual(MemoryLayout<Quad>.stride, 32, "the shader's layout")
+        XCTAssertEqual(MemoryLayout<Quad>.stride, 48, "the shader's layout")
+        XCTAssertEqual(MemoryLayout<Quad>.offset(of: \.shape), 32)
     }
 
     /// Two bars of 4/4 at 120, then ten at 60.
@@ -189,6 +190,43 @@ final class LogicTests: XCTestCase {
         let half = Float((93.0 - 17) / 2 - 1)
         XCTAssertEqual(loud.frame.w, half * 0.75, accuracy: 0.05)
         XCTAssertEqual(quiet.frame.w, half * 0.1, accuracy: 0.05)
+    }
+
+    func testBlocksAreRoundOnlyWhereTheyEnd() throws {
+        // Louder than it can be drawn, all the way.
+        let song = recordedSong([clip(20, take: 10)])
+        let layout = SongFile.Layout(sections: [], clips: [.init(id: 20, start: 96_000, end: 192_000)])
+        let read = [SIMD2<Float>](repeating: SIMD2(-1, 1), count: 375)
+        let waveforms = [UInt64(10): Waveform(take: song.takes[0], peaks: read)]
+        let page = slowingPage()
+        let blocks = RecordingBlock.all(song: song, layout: layout, page: page, waveforms: waveforms)
+        func block(start: Double) -> [Quad] {
+            let timeline = Timeline(width: 1200, height: 200, start: start)
+            return timeline.background(
+                beatsInBars: [], parts: BandPart.all(in: song.parts), selected: 2, page: page, blocks: blocks,
+                waveforms: waveforms
+            ).filter { $0.shape.x > 0 || $0.color.w == 0.9 }
+        }
+        // From bar 2 to bar 3, all in view.
+        let whole = block(start: 0)
+        let edge = try XCTUnwrap(whole.last)
+        XCTAssertEqual(edge.frame, SIMD4(100, 3, 100, 93))
+        XCTAssertEqual(edge.shape, SIMD2(5, 1))
+        let columns = whole.filter { $0.color.w == 0.9 }
+        XCTAssertEqual(columns.count, 100)
+        let bottoms = columns.map { $0.frame.y + $0.frame.w }
+        XCTAssertEqual(bottoms[50], 95, accuracy: 0.01)
+        XCTAssertLessThan(bottoms[0], 93.5, "sticks out of the corner")
+        XCTAssertEqual(bottoms[0], bottoms[99], accuracy: 0.01)
+
+        // Half of it scrolled away to the left: that end's corners are too.
+        let cut = block(start: 1.5)
+        let cutEdge = try XCTUnwrap(cut.last)
+        XCTAssertEqual(cutEdge.frame.x, -6)
+        XCTAssertEqual(cutEdge.frame.x + cutEdge.frame.z, 50)
+        let left = try XCTUnwrap(cut.first { $0.color.w == 0.9 })
+        XCTAssertEqual(left.frame.x, 0)
+        XCTAssertEqual(left.frame.y + left.frame.w, 95, accuracy: 0.01)
     }
 
     func testWaveformsKeepTheirShapeAsTheyScroll() {

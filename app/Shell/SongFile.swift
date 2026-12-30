@@ -229,6 +229,17 @@ public final class SongFile: @unchecked Sendable {
         }
     }
 
+    /// Puts the part of a file that was `played` on `part`, at transport frame
+    /// `start`. Waits for the disk.
+    func addPlayed(
+        _ played: Played, at path: String, to part: BandPart.ID, name: String, start: UInt64
+    ) -> Problem? {
+        Self.problem {
+            tonewood_song_add_played(
+                handle, path, part, name, "Kept \(name)", start, played.first, played.frames, $0)
+        }
+    }
+
     /// Writes the whole song and waits for the disk. A problem only if a change
     /// is not on disk in any form.
     func save() -> Problem? {
