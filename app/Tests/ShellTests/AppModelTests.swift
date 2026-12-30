@@ -530,9 +530,13 @@ final class AppModelTests: XCTestCase {
 
         model.undo()
         XCTAssertFalse(model.hasRecordings(model.parts[4]))
+        XCTAssertEqual(model.recordings, [], "still on the timeline")
         XCTAssertEqual(try files(of: model), ["Bass 1.wav"], "undo deleted a recording")
+        let read = model.outlinesRead
         model.redo()
         XCTAssertTrue(model.hasRecordings(model.parts[4]))
+        XCTAssertEqual(model.recordings.map(\.title), ["Bass 1"])
+        try await wait(model, "its outline again") { model.outlinesRead > read }
     }
 
     func testACountInCanBeCancelled() async throws {
