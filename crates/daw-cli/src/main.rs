@@ -27,12 +27,15 @@ mod export_cmd;
 mod graph_checks;
 mod hardware;
 mod headphones;
+mod keys_checks;
+mod keys_cmd;
 mod loudness_checks;
 mod master_checks;
 mod master_cmd;
 mod modulate_checks;
 mod modulate_cmd;
 mod monitor_checks;
+mod note_list;
 mod organ_checks;
 mod organ_cmd;
 mod playback_checks;
@@ -41,6 +44,8 @@ mod project_cmd;
 mod project_render;
 mod reverb_checks;
 mod reverb_cmd;
+mod sampler_checks;
+mod sampler_cmd;
 mod saturate_checks;
 mod saturate_cmd;
 mod spectrum_checks;
@@ -427,7 +432,8 @@ fn run_verify(json: bool) -> bool {
     // 90-92. P4.3 tuner: notes, strobe, silence and block size
     // 93-97. P6.1 automation: rule, block size and locate, sections, null, fade
     // 98-102. P4.3 effects in songs: null, alignment, processors, block size, edits
-    // 103-106. P6.2 export: dither, rate conversion, block size, stems
+    // 103-107. P3.5 sampler: null, pitch, which regions play, block size, bad files
+    // 108-111. P6.2 export: dither, rate conversion, block size, stems
     // Last: P6.2 loudness and true-peak calibration, true-peak limiter
     for c in graph_checks::run_graph_checks()
         .into_iter()
@@ -453,10 +459,12 @@ fn run_verify(json: bool) -> bool {
         .chain(tune_checks::run_tune_checks())
         .chain(automation_checks::run_automation_checks())
         .chain(effects_checks::run_effects_checks())
+        .chain(sampler_checks::run_sampler_checks())
         .chain(export_checks::run_export_checks())
         .chain(loudness_checks::run_loudness_checks())
         .chain(master_checks::run_master_checks())
         .chain(organ_checks::run_organ_checks())
+        .chain(keys_checks::run_keys_checks())
     {
         results.push(GateResult {
             name: c.name.to_string(),
@@ -667,6 +675,23 @@ fn print_usage() {
                       [--duration-secs 4] [--sample-rate 48000] [--bit-depth 32f|24]\n\
            daw-cli rotary --input <PATH> --output <PATH> [--speed slow|fast|brake]\n\
                       [--change fast@2.0] [--bit-depth 32f|24]\n\
+           daw-cli electric-piano --output <PATH> --notes C3[:<velocity>][@<start>[+<secs>]],...\n\
+                      [--chords C,Am7,F [--chord-secs 2]] [--velocity 90] [--pedal 0-3.5]\n\
+                      [--kind tine|reed] [--bark 0.5] [--bell 0.5]\n\
+                      [--tremolo 0 [--tremolo-hz 5] [--pan on|off]]\n\
+                      [--duration-secs 4] [--sample-rate 48000] [--bit-depth 32f|24]\n\
+           daw-cli synth --output <PATH> --notes ... | --chords ... (as electric-piano)\n\
+                      [--preset saw|bass|pad|pluck|glass] [--wave analog|pulse|vocal|glass]\n\
+                      [--position <0-1>] [--second <0-1>] [--unison 1-5] [--detune <CENTS>]\n\
+                      [--filter low24|low12|band|high] [--cutoff <HZ>] [--resonance <0-1>]\n\
+                      [--filter-envelope <OCTAVES>] [--attack <SECS>] [--release <SECS>]\n\
+                      [--lfo-hz 5] [--vibrato <CENTS>] [--wobble <OCTAVES>]\n\
+           daw-cli sampler --instrument <SFZ OR FOLDER> [--root <FOLDER>] [--map auto|keys|pads]\n\
+                      [--output <PATH> --notes <KEY>[@<START>[+<LENGTH>]][:<VELOCITY>],...]\n\
+                      [--pedal <DOWN>-<UP>,...] [--voices 64] [--duration-secs 4.0]\n\
+                      [--sample-rate 48000] [--bit-depth 32f|24]\n\
+           daw-cli sampler-bench [--samples 704] [--voices 64] [--buffer-size 128]\n\
+                      [--duration-secs 5.0]\n\
 {}\n\
            daw-cli project new <NAME.songproj> [--title <TITLE>]\n\
            daw-cli project info|check <NAME.songproj>\n\
@@ -1155,7 +1180,21 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        "electric-piano" => match keys_cmd::run_electric_piano_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
         "rotary" => match organ_cmd::run_rotary_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        "synth" => match keys_cmd::run_synth_cmd(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");
@@ -1184,6 +1223,20 @@ fn main() -> ExitCode {
             }
         },
         "reverb" => match reverb_cmd::run_reverb_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        "sampler" => match sampler_cmd::run_sampler_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        "sampler-bench" => match sampler_cmd::run_sampler_bench_cmd(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");

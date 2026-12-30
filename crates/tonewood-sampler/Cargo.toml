@@ -1,0 +1,13 @@
+[package]
+name = "tonewood-sampler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Direct-from-disk multi-sampler for Tonewood: SFZ instruments and folders of WAV files"
+
+[dependencies]
+rtsan-standalone = { workspace = true }
+tonewood-dsp = { workspace = true }
+tonewood-kernel = { workspace = true }

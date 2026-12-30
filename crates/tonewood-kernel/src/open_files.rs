@@ -1,8 +1,42 @@
 //! The open file limit. macOS starts processes with a limit of 256, so
 //! applications raise the soft limit at start-up. Streaming stays under 256 by
 //! itself (see [`crate::streaming`]); this leaves room for everything else.
+//! Also what the disk threads need to close a file and open it again later.
 
+use std::fs::Metadata;
 use std::io;
+use std::time::SystemTime;
+
+/// Tells a file from another under the same name, or from itself rewritten.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileIdentity {
+    length: u64,
+    modified: Option<SystemTime>,
+    /// Device and inode.
+    node: Option<(u64, u64)>,
+}
+
+impl FileIdentity {
+    pub fn of(m: &Metadata) -> Self {
+        #[cfg(unix)]
+        let node = {
+            use std::os::unix::fs::MetadataExt;
+            Some((m.dev(), m.ino()))
+        };
+        #[cfg(not(unix))]
+        let node = None;
+        Self {
+            length: m.len(),
+            modified: m.modified().ok(),
+            node,
+        }
+    }
+}
+
+/// `EMFILE` or `ENFILE`, which have these numbers on macOS and Linux.
+pub fn out_of_descriptors(e: &io::Error) -> bool {
+    cfg!(unix) && matches!(e.raw_os_error(), Some(23 | 24))
+}
 
 /// macOS refuses soft limits above this unless the kernel allows more.
 #[cfg(any(unix, test))]

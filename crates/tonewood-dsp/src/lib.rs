@@ -18,12 +18,14 @@ pub mod de_esser;
 pub mod delay;
 pub mod dither;
 pub mod drum_gate;
+pub mod electric_piano;
 pub mod eq;
 pub mod export_resample;
 pub mod flac;
 mod glide;
 pub mod imager;
 mod impulse;
+pub mod keys;
 pub mod limiter;
 pub mod loudness;
 pub mod map_click;
@@ -44,6 +46,7 @@ pub mod signal;
 pub mod smoothing;
 pub mod spectrum;
 pub mod studio_room;
+pub mod synth;
 pub mod tempo_map;
 pub mod transient;
 mod true_peak;
@@ -51,6 +54,7 @@ pub mod tuner;
 pub mod verify;
 pub mod wav;
 pub mod wav_stream;
+mod wavetable;
 
 pub use amp::{Amp, AmpKind, AmpSettings, AMP_GAIN, AMP_OUTPUT_DB, AMP_TONE_DB};
 pub use buffer::{MasterBusAccumulator64, PlanarAudioBuffer};
@@ -88,12 +92,14 @@ pub use drum_gate::{
     DrumGate, Gating, GATE_ATTACK_MS, GATE_HOLD_MS, GATE_HYSTERESIS_DB, GATE_KEY_HIGH_CUT_HZ,
     GATE_KEY_LOW_CUT_HZ, GATE_MOST_DB, GATE_RATIO, GATE_RELEASE_MS, GATE_THRESHOLD_DB,
 };
+pub use electric_piano::{ElectricPiano, PianoKind, PianoSettings, REED_KEYS, TINE_KEYS};
 pub use eq::{
     Band, BandKind, Dynamics, Note, ParametricEq, Placement, EQ_GAIN_DB, EQ_HZ, EQ_Q, MAX_EQ_BANDS,
 };
 pub use export_resample::ExportResampler;
 pub use flac::FlacWriter;
 pub use imager::{StereoImager, IMAGER_WIDTH};
+pub use keys::{KeyEvent, TimedKeyEvent};
 pub use limiter::{TruePeakLimiter, MAX_CEILING_DBTP, MIN_CEILING_DBTP};
 pub use loudness::{LoudnessMeter, LoudnessReport};
 pub use map_click::MapClick;
@@ -125,6 +131,10 @@ pub use spectrum::{
     spectrum_hz, Averaging, Spectrum, SpectrumAnalyzer, SPECTRUM_HZ, SPECTRUM_POINTS,
 };
 pub use studio_room::{StudioRoom, StudioRooms};
+pub use synth::{
+    Synth, SynthEnvelope, SynthFilter, SynthFilterKind, SynthLfo, SynthOscillator, SynthPreset,
+    SynthSettings, MOST_UNISON, STEAL_SECS, SYNTH_CUTOFF_HZ, SYNTH_LFO_HZ, SYNTH_VOICES,
+};
 pub use tempo_map::{
     Beat, MeterChange, TempoChange, TempoMap, TempoMapError, MAX_BEND, MAX_MAP_TICK,
     TICKS_PER_QUARTER,
@@ -141,3 +151,4 @@ pub use wav::{read_bwf_wav, write_bwf_wav, DecodedWav, WavBitDepth, WavError, Wa
 pub use wav_stream::{
     decode_interleaved, encode_interleaved, read_bwf_layout, BwfStreamWriter, WavLayout,
 };
+pub use wavetable::SynthWave;

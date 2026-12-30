@@ -59,6 +59,7 @@ dependencies = [
  "tonewood-macos",
  "tonewood-playback",
  "tonewood-project",
+ "tonewood-sampler",
 ]
 
 [[package]]
@@ -492,6 +493,15 @@ dependencies = [
  "serde",
  "serde_json",
  "tonewood-dsp",
+]
+
+[[package]]
+name = "tonewood-sampler"
+version = "0.1.0"
+dependencies = [
+ "rtsan-standalone",
+ "tonewood-dsp",
+ "tonewood-kernel",
 ]
 
 [[package]]
