@@ -14,6 +14,10 @@
 //! studio room as far as its distance says. A part that makes room for another
 //! is carved before its fader.
 //!
+//! A source may also have notes. The disk side plays them on the source's
+//! instrument into the same ring, so to the audio thread they are clips like
+//! any other.
+//!
 //! A lane's effects come before its blend, and a part's between the sum of its
 //! lanes and its carves. Sound is read ahead by as much as they are late, so
 //! nothing else has to wait for them.
@@ -37,11 +41,13 @@ mod disk;
 mod effects;
 mod envelope;
 mod mix;
+mod notes;
 mod plan;
 mod player;
 mod ring;
 mod room;
 mod schedule;
+mod waveform;
 
 pub use audio::PlayerAudio;
 pub use automation::{SongFade, SECTION_RAMP_MS};
@@ -50,6 +56,7 @@ pub use mix::{
 };
 pub use player::{Player, PlayerConfig};
 pub use schedule::{PlaybackError, Problem, ProblemKind};
+pub use waveform::waveform;
 
 #[cfg(test)]
 mod tests {

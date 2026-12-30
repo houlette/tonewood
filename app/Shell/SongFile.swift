@@ -26,13 +26,20 @@ public struct Song: Decodable, Equatable {
     }
 
     public struct Clip: Decodable, Equatable {
+        public var id: UInt64
         public var part: UInt64
         public var take: UInt64
+        /// Where in the recording it starts.
+        public var sourceOffsetFrames: Int64
+        public var gainCentiDb: Int
     }
 
     /// A recording.
     public struct Take: Decodable, Equatable {
         public var id: UInt64
+        public var file: String
+        public var name: String
+        public var frames: Int64
         public var sampleRate: UInt32
     }
 
@@ -109,6 +116,8 @@ public final class SongFile: @unchecked Sendable {
     public struct Problem: Error, Equatable {
         public var code: Int32
         public var text: String
+
+        var isMissingAudio: Bool { code == TONEWOOD_SONG_AUDIO_MISSING }
     }
 
     /// A song and what its file told about it.
@@ -120,6 +129,21 @@ public final class SongFile: @unchecked Sendable {
         var problems: [String]
         var missingAudio: [String]
     }
+
+    /// Where things lie in the song. Times are frames at `layoutRate`,
+    /// whatever rate the song plays at.
+    struct Layout: Decodable, Equatable {
+        struct Clip: Decodable, Equatable {
+            var id: UInt64
+            var start: Int64
+            var end: Double
+        }
+
+        var sections: [SongSection]
+        var clips: [Clip]
+    }
+
+    static let layoutRate = Double(TONEWOOD_LAYOUT_RATE)
 
     public let url: URL
     let handle: OpaquePointer
@@ -157,12 +181,17 @@ public final class SongFile: @unchecked Sendable {
         return result.code == TONEWOOD_SONG_OK ? nil : Problem(code: result.code, text: string(result.text))
     }
 
-    func contents() -> Contents? {
-        guard let json = tonewood_song_json(handle) else { return nil }
+    func contents() -> Contents? { Self.decoded(tonewood_song_json(handle)) }
+
+    /// Does not wait for the disk.
+    func layout() -> Layout? { Self.decoded(tonewood_song_layout(handle)) }
+
+    private static func decoded<Value: Decodable>(_ json: UnsafeMutablePointer<CChar>?) -> Value? {
+        guard let json else { return nil }
         defer { tonewood_string_free(json) }
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        return try? decoder.decode(Contents.self, from: Data(bytes: json, count: strlen(json)))
+        return try? decoder.decode(Value.self, from: Data(bytes: json, count: strlen(json)))
     }
 
     func edit(_ edit: SongEdit) -> Problem? {
@@ -210,5 +239,27 @@ public final class SongFile: @unchecked Sendable {
         var beats = [UInt32](repeating: 0, count: count)
         let code = tonewood_song_bars(handle, Int64(firstBar) + 1, &beats, UInt32(count))
         return code == TONEWOOD_OK ? beats.map(Int.init) : nil
+    }
+
+    /// When as many bars as show go by, from `firstBar`, counted from 0.
+    func page(from firstBar: Int) -> TimelinePage? {
+        var frames = [Int64](repeating: 0, count: Timeline.barsShown * TimelinePage.pointsPerBar + 1)
+        let code = tonewood_song_grid(
+            handle, Int64(firstBar) + 1, UInt32(TimelinePage.pointsPerBar), &frames, UInt32(frames.count))
+        return code == TONEWOOD_OK ? TimelinePage(firstBar: firstBar, frames: frames) : nil
+    }
+
+    /// The next `count` peaks of a recording, from peak `first`. Waits for the
+    /// disk, but edits need not wait for it.
+    func peaks(of take: UInt64, from first: Int, count: Int) -> Result<[SIMD2<Float>], Problem> {
+        var peaks = [SIMD2<Float>](repeating: .zero, count: count)
+        let problem = peaks.withUnsafeMutableBytes { bytes in
+            Self.problem {
+                tonewood_song_waveform(
+                    handle, take, UInt64(first * Waveform.framesPerPeak), UInt32(Waveform.framesPerPeak),
+                    bytes.bindMemory(to: Float.self).baseAddress, UInt32(count), $0)
+            }
+        }
+        return problem.map { .failure($0) } ?? .success(peaks)
     }
 }

@@ -11,12 +11,13 @@ use std::sync::Arc;
 
 use tonewood_dsp::{read_bwf_layout, SampleRate, StudioRoom, WavBitDepth};
 use tonewood_kernel::GraphError;
-use tonewood_project::model::{Clip, Take};
+use tonewood_project::model::{Clip, NoteClip, Take};
 use tonewood_project::{Id, Song, Timeline};
 
 use crate::automation;
 use crate::effects;
 use crate::mix::{fade_gain, gain_from_centi_db};
+use crate::notes::{self, NoteTrack};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlaybackError {
@@ -144,17 +145,18 @@ impl ScheduledClip {
     }
 }
 
-/// One source's clips in timeline order.
+/// One source's clips in timeline order, and its notes.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Schedule {
     pub clips: Vec<ScheduledClip>,
     /// The latest end among the clips up to each one, to find where to start
     /// looking when clips overlap.
     latest_end: Vec<i64>,
+    pub notes: Option<NoteTrack>,
 }
 
 impl Schedule {
-    pub fn new(mut clips: Vec<ScheduledClip>) -> Self {
+    pub fn new(mut clips: Vec<ScheduledClip>, notes: Option<NoteTrack>) -> Self {
         clips.sort_by_key(|c| (c.start, c.id));
         let latest_end = clips
             .iter()
@@ -163,12 +165,17 @@ impl Schedule {
                 Some(*latest)
             })
             .collect();
-        Self { clips, latest_end }
+        Self {
+            clips,
+            latest_end,
+            notes,
+        }
     }
 
-    /// Where the last clip ends.
+    /// Where the last clip ends, or the last note has died away.
     pub fn end(&self) -> Option<i64> {
-        self.latest_end.last().copied()
+        let notes = self.notes.as_ref().map(NoteTrack::end);
+        self.latest_end.last().copied().max(notes)
     }
 
     /// The clips sounding in `from..to`, in timeline order.
@@ -181,7 +188,8 @@ impl Schedule {
     }
 }
 
-/// A source: a lane, or (without one) the part's clips that have no lane.
+/// A source: a lane, or (without one) the part's clips and notes that have no
+/// lane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct SourceKey {
     pub part: Id,
@@ -192,16 +200,16 @@ pub(crate) struct SongSchedule {
     pub rate: SampleRate,
     /// Parts in song order, each part's sources together.
     pub sources: Vec<(SourceKey, Schedule)>,
-    /// The earlier of frame 0 and the first clip.
+    /// The earlier of frame 0 and the first clip or note.
     pub start: i64,
-    /// The later of the arrangement's end and the last clip's end.
+    /// The later of the arrangement's end and that of the last source.
     pub end: i64,
     pub problems: BTreeSet<Problem>,
     /// What the song asks for that playback does not do, in plain words.
     pub notes: Vec<String>,
 }
 
-fn check_file(bundle: &Path, take: &Take) -> Result<AudioFile, ProblemKind> {
+pub(crate) fn check_file(bundle: &Path, take: &Take) -> Result<AudioFile, ProblemKind> {
     let path = bundle.join(&take.file);
     let failed = |e: io::Error| match e.kind() {
         io::ErrorKind::NotFound => ProblemKind::Missing,
@@ -259,24 +267,25 @@ fn playback_rate(takes: &[&Take], asked: Option<SampleRate>) -> Result<SampleRat
 
 /// Stored settings that change the sound and are not evaluated yet.
 fn unevaluated(song: &Song) -> Vec<String> {
-    let mut notes = Vec::new();
+    let mut said = Vec::new();
     if let Err(room) = song.studio_room() {
-        notes.push(format!(
+        said.push(format!(
             "this version has no studio room {room:?}; {} is used instead",
             StudioRoom::default().title()
         ));
     }
     for part in &song.parts {
         for band in part.make_room.iter().filter_map(|m| m.known_band().err()) {
-            notes.push(format!(
+            said.push(format!(
                 "{:?} makes room in a band this version does not have, {band:?}; it is not applied",
                 part.name
             ));
         }
     }
-    notes.extend(effects::notes(song));
-    notes.extend(automation::notes(song));
-    notes
+    said.extend(effects::notes(song));
+    said.extend(notes::notes(song));
+    said.extend(automation::notes(song));
+    said
 }
 
 /// The schedule of the active arrangement of a valid song in `bundle`.
@@ -335,7 +344,6 @@ pub(crate) fn schedule(
             audio,
         };
         start = start.min(scheduled.start);
-        end = end.max(scheduled.end());
         let key = SourceKey {
             part: clip.part,
             lane: clip.lane,
@@ -343,22 +351,41 @@ pub(crate) fn schedule(
         clips.entry(key).or_default().push(scheduled);
     }
 
-    let mut sources = Vec::with_capacity(clips.len());
-    for part in &song.parts {
-        let keys = std::iter::once(None).chain(part.lanes.iter().map(|l| Some(l.id)));
-        for lane in keys {
+    let mut note_clips: BTreeMap<SourceKey, Vec<(&NoteClip, i64)>> = BTreeMap::new();
+    for clip in &song.note_clips {
+        if let Some(tick) = timeline.tick_of(&clip.at) {
             let key = SourceKey {
-                part: part.id,
-                lane,
+                part: clip.part,
+                lane: clip.lane,
             };
-            if let Some(clips) = clips.remove(&key) {
-                sources.push((key, Schedule::new(clips)));
-            }
+            note_clips.entry(key).or_default().push((clip, tick));
         }
     }
 
-    let mut notes = unevaluated(song);
-    notes.extend(takes.iter().filter(|t| t.channels > 2).map(|t| {
+    let mut said = unevaluated(song);
+    let mut sources = Vec::with_capacity(clips.len());
+    for part in &song.parts {
+        for lane in std::iter::once(None).chain((0..part.lanes.len()).map(Some)) {
+            let key = SourceKey {
+                part: part.id,
+                lane: lane.map(|i| part.lanes[i].id),
+            };
+            let notes = note_clips.get(&key);
+            let notes = notes.and_then(|clips| notes::track(part, lane, clips, map, &mut said));
+            let clips = clips.remove(&key).unwrap_or_default();
+            if clips.is_empty() && notes.is_none() {
+                continue;
+            }
+            if let Some(notes) = &notes {
+                start = start.min(notes.start);
+            }
+            let schedule = Schedule::new(clips, notes);
+            end = end.max(schedule.end().unwrap_or(end));
+            sources.push((key, schedule));
+        }
+    }
+
+    said.extend(takes.iter().filter(|t| t.channels > 2).map(|t| {
         format!(
             "take {:?} has {} channels; only the first two are played",
             t.name, t.channels
@@ -370,6 +397,6 @@ pub(crate) fn schedule(
         start,
         end,
         problems,
-        notes,
+        notes: said,
     })
 }

@@ -13,8 +13,11 @@ use tonewood_dsp::{
 };
 use tonewood_playback::{Player, PlayerAudio, PlayerConfig};
 use tonewood_project::effects::Settings;
-use tonewood_project::model::{Clip, Document, Effect, Extra, Lane, MakeRoom, Section, Take};
-use tonewood_project::{EffectKind, Id, Position, Song, Timeline, PPQ};
+use tonewood_project::model::{
+    Clip, ControlChange, Document, Effect, Extra, Instrument, Lane, MakeRoom, Note, NoteClip,
+    Section, Take,
+};
+use tonewood_project::{EffectKind, Id, InstrumentKind, Position, Song, Timeline, PPQ};
 
 /// Frames per tick at 48 kHz and the default 120 BPM.
 pub const TICK: i64 = 25;
@@ -97,6 +100,7 @@ impl Rig {
             id,
             name: format!("Lane {id}"),
             blend,
+            instrument: None,
             effects: Vec::new(),
             extra: Extra::new(),
         });
@@ -127,6 +131,50 @@ impl Rig {
             extra: Extra::new(),
         });
         id
+    }
+
+    /// Gives part or lane `owner` this instrument, with these settings and the
+    /// kind's own for the rest.
+    pub fn instrument(&mut self, owner: Id, kind: InstrumentKind, set: Value) {
+        let given: Settings = serde_json::from_value(set).expect("settings");
+        let instrument = Instrument {
+            kind: kind.name().into(),
+            settings: kind.starting_settings(None, &given).expect("settings"),
+            extra: Extra::new(),
+        };
+        let parts = self.song.parts.iter_mut();
+        let mut places = parts.flat_map(|p| {
+            let lanes = p.lanes.iter_mut().map(|l| (l.id, &mut l.instrument));
+            std::iter::once((p.id, &mut p.instrument)).chain(lanes)
+        });
+        *places.find(|(id, _)| *id == owner).expect("owner").1 = Some(instrument);
+    }
+
+    /// Places notes, each a tick, a length, a key and a velocity.
+    pub fn notes(
+        &mut self,
+        part: usize,
+        lane: Option<Id>,
+        tick: i64,
+        length_ticks: i64,
+        notes: &[(i64, i64, u8, u8)],
+    ) -> &mut NoteClip {
+        let id = self.id();
+        let part = self.part(part);
+        self.song.note_clips.push(NoteClip {
+            id,
+            part,
+            lane,
+            at: Position::in_song(tick),
+            length_ticks,
+            notes: notes
+                .iter()
+                .map(|&(tick, length, key, velocity)| Note::new(tick, length, key, velocity))
+                .collect(),
+            controls: Vec::new(),
+            extra: Extra::new(),
+        });
+        self.song.note_clips.last_mut().expect("clip")
     }
 
     pub fn chain(&mut self, owner: Id) -> &mut Vec<Effect> {
@@ -560,6 +608,10 @@ pub fn assert_same(got: &[Vec<f32>; 2], want: &[Vec<f32>; 2], what: &str) {
             );
         }
     }
+}
+
+pub fn pedal(tick: i64, down: bool) -> ControlChange {
+    ControlChange::new(tick, 64, if down { 127 } else { 0 })
 }
 
 pub fn bar() -> i64 {

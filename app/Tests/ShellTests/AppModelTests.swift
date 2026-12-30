@@ -185,6 +185,10 @@ final class AppModelTests: XCTestCase {
                 try await wait(model, "playing") { model.playing }
             case .toStart:
                 try await wait(model, "bar 1") { model.position.bar == 1 }
+            case .nextSection, .previousSection:
+                XCTAssertEqual(model.message, "This song has no sections.")
+            case .section:
+                XCTFail("this song has none")
             case .go(let lens):
                 XCTAssertEqual(model.lens, lens)
             default:
@@ -245,7 +249,7 @@ final class AppModelTests: XCTestCase {
         try await wait(model, "made") { model.song != nil }
         model.edit(.timeSignature(.init(beats: 3, unit: 4)))
         model.setTempo("400")
-        XCTAssertEqual(model.beatsInBars, [Int](repeating: 3, count: 12))
+        XCTAssertEqual(model.beatsInBars, [Int](repeating: 3, count: 13))
         model.playOrStop()
         // Bar 3 of 4/4 at 120 would take 4 seconds, not 0.9.
         let start = Date()
@@ -254,7 +258,7 @@ final class AppModelTests: XCTestCase {
         XCTAssertLessThanOrEqual(model.position.beat, 3)
         model.undo()
         model.undo()
-        XCTAssertEqual(model.beatsInBars, [Int](repeating: 4, count: 12))
+        XCTAssertEqual(model.beatsInBars, [Int](repeating: 4, count: 13))
         // Another song starts from its beginning, stopped.
         model.newSong(at: try songURL("Next"))
         try await wait(model, "the next song") {
@@ -439,6 +443,176 @@ final class AppModelTests: XCTestCase {
         try await wait(model, "the recording") { model.level.verdict == .good }
         XCTAssertNil(model.notice)
         XCTAssertNil(model.message)
+    }
+
+    func testRecordingsAreOnTheTimeline() async throws {
+        let url = try await recordedSong("Seen", rates: [48_000])
+        let model = try makeModel()
+        model.openSong(at: url)
+        try await wait(model, "opened") { model.song != nil }
+        XCTAssertEqual(model.recordings.map(\.title), ["Take 3000"])
+        XCTAssertEqual(model.recordings[0].part, model.parts[0].id)
+        // Two seconds at 120 are one bar of the twelve.
+        XCTAssertEqual(model.recordings[0].to, 1, accuracy: 1e-6)
+        let timeline = Timeline(width: 1200, height: 600)
+        try await wait(model, "its outline") { model.outlinesRead == 1 }
+        // As wide as a bar, and one point each.
+        let columns = { model.background(of: timeline).filter { $0.frame.z == 1 && $0.color.w == 0.9 }.count }
+        XCTAssertEqual(columns(), 100)
+        XCTAssertNil(model.recordings[0].problem)
+
+        // A piece that is not the next one, or of a recording undone meanwhile.
+        let take = try XCTUnwrap(model.song?.takes.first)
+        var gone = take
+        gone.id = 1
+        for (take, first) in [(take, 0), (take, 4096), (gone, 0)] {
+            model.took(.success([.zero]), of: take, from: first, opened: model.songsOpened)
+        }
+        XCTAssertEqual(model.outlinesRead, 1)
+
+        // It lasts as long at any tempo, so it takes up more bars.
+        model.setTempo("240")
+        XCTAssertEqual(model.recordings[0].to, 2, accuracy: 1e-6)
+        XCTAssertEqual(columns(), 200)
+        XCTAssertEqual(model.outlinesRead, 1, "read again for nothing")
+        model.undo()
+        XCTAssertEqual(model.recordings[0].to, 1, accuracy: 1e-6)
+
+        model.newSong(at: try songURL("Empty"))
+        try await wait(model, "another") { model.song?.title == "Empty" }
+        XCTAssertEqual(model.recordings, [])
+    }
+
+    /// Intro 4 bars, Verse 16, Chorus 8: in 4/4 at 240, a bar a second.
+    private func sectionedSong(_ name: String) async throws -> URL {
+        let url = try await recordedSong(name, rates: [44_100])
+        let project = url.appendingPathComponent("project.json")
+        var text = try String(contentsOf: project, encoding: .utf8)
+        let sections = [("Intro", 4), ("Verse", 16), ("Chorus", 8)].enumerated().map {
+            #"{"id": \#(2000 + $0), "name": "\#($1.0)", "length_ticks": \#($1.1 * 3840)}"#
+        }
+        for (from, to) in [
+            (#""sections": []"#, #""sections": [\#(sections.joined(separator: ","))]"#),
+            (#""order": []"#, #""order": [2000, 2001, 2002]"#), ("120000", "240000"),
+        ] {
+            XCTAssertTrue(text.contains(from), from)
+            text = text.replacingOccurrences(of: from, with: to)
+        }
+        try Data(text.utf8).write(to: project)
+        return url
+    }
+
+    func testGoingToASectionMovesThePlayheadToItsFirstClick() async throws {
+        let url = try await sectionedSong("Jumps")
+        let model = try makeModel()
+        try await openSimulated(model)
+        model.openSong(at: url)
+        try await wait(model, "at the song's rate") {
+            model.song != nil && model.isReady && model.transport.sampleRate == 44_100
+        }
+        XCTAssertEqual(model.sections.map(\.firstBar), [1, 5, 21])
+        XCTAssertEqual(model.songBars, 28)
+
+        model.go(to: model.sections[2])
+        XCTAssertEqual(model.viewStart, 20, "the view waits for the engine")
+        for _ in 0..<3 {
+            model.tick()
+            XCTAssertEqual(model.viewStart, 20, "the view went back to the old playhead")
+        }
+        try await wait(model, "the chorus") { model.position == SongPosition(bar: 21, beat: 1) }
+        XCTAssertEqual(model.transport.frame, 20 * 44_100)
+        XCTAssertTrue(model.following)
+
+        model.goToPreviousSection()
+        try await wait(model, "the verse") { model.position == SongPosition(bar: 5, beat: 1) }
+        XCTAssertEqual(model.viewStart, 4)
+        // One after the other, before the engine has moved.
+        model.goToPreviousSection()
+        model.goToNextSection()
+        model.goToNextSection()
+        try await wait(model, "the chorus again") { model.position.bar == 21 }
+        model.goToNextSection()
+        XCTAssertEqual(model.viewStart, 20, "there is none after the last")
+
+        // A bar in view moves the playhead only, and Play goes on from there.
+        model.go(toBar: 23)
+        XCTAssertEqual(model.viewStart, 20)
+        try await wait(model, "bar 23") { model.position.bar == 23 }
+        model.playOrStop()
+        try await wait(model, "bar 24") { model.position.bar == 24 }
+        model.run(Command(title: "", action: .section(2001)))
+        try await wait(model, "the verse, still playing") { model.position.bar == 5 && model.playing }
+        XCTAssertEqual(model.viewStart, 4)
+    }
+
+    func testScrollingLeavesThePlayheadBehindUntilAskedBack() async throws {
+        let url = try await sectionedSong("Scrolls")
+        let model = try makeModel()
+        try await openSimulated(model)
+        model.openSong(at: url)
+        try await wait(model, "ready") {
+            model.song != nil && model.isReady && model.transport.sampleRate == 44_100
+        }
+        model.scroll(byPoints: -50, width: 1_200)
+        XCTAssertEqual(model.viewStart, 0)
+        XCTAssertTrue(model.following)
+        model.scroll(byPoints: 250, width: 1_200)
+        XCTAssertEqual(model.viewStart, 2.5, accuracy: 1e-9)
+        XCTAssertFalse(model.following)
+        XCTAssertTrue(model.recordings.isEmpty, "the recording is one bar long")
+        for _ in 0..<5 { model.tick() }
+        XCTAssertEqual(model.viewStart, 2.5, accuracy: 1e-9)
+        XCTAssertEqual(model.position, SongPosition(bar: 1, beat: 1))
+        model.scroll(byPoints: 1e6, width: 1_200)
+        XCTAssertEqual(model.viewStart, 27, "the last bar still shows")
+        model.showPlayhead()
+        XCTAssertEqual(model.viewStart, 0)
+        XCTAssertTrue(model.following)
+        XCTAssertEqual(model.recordings.count, 1)
+
+        // Followed again once Play reaches what shows, and past its end.
+        model.scroll(byPoints: 200, width: 1_200)
+        model.playOrStop()
+        try await wait(model, "caught up") { model.following }
+        XCTAssertEqual(model.viewStart, 2, accuracy: 1e-9)
+        model.go(toBar: 14)
+        try await wait(model, "the last bar in view") { model.position.bar == 14 }
+        XCTAssertEqual(model.viewStart, 2, accuracy: 1e-9)
+        try await wait(model, "turned") { model.position.bar == 15 }
+        XCTAssertEqual(model.viewStart, 14)
+
+        // A shorter song leaves nothing out of reach, and another starts anew.
+        model.newSong(at: try songURL("Fresh"))
+        try await wait(model, "another") { model.song?.title == "Fresh" }
+        XCTAssertEqual(model.viewStart, 0)
+        XCTAssertTrue(model.sections.isEmpty)
+    }
+
+    func testWithoutAnInterfaceASectionIsStillShown() async throws {
+        let model = try makeModel()
+        model.openSong(at: try await sectionedSong("Silent"))
+        try await wait(model, "opened") { model.song != nil }
+        model.go(to: model.sections[2])
+        XCTAssertNotNil(model.message)
+        for _ in 0..<5 { model.tick() }
+        XCTAssertEqual(model.viewStart, 20)
+        XCTAssertFalse(model.following)
+    }
+
+    func testARecordingThatIsMissingSaysSoOnTheTimeline() async throws {
+        let url = try await recordedSong("Lost", rates: [48_000, 48_000])
+        try FileManager.default.removeItem(at: url.appendingPathComponent("Audio/Take 3002.wav"))
+        let model = try makeModel()
+        model.openSong(at: url)
+        try await wait(model, "both looked at") { model.outlinesRead == 2 }
+        XCTAssertEqual(model.recordings.map(\.title), ["Take 3000 and 1 more: 1 can't be played"])
+        XCTAssertEqual(model.recordings[0].problem, "“Take 3002” can't be played: its file is missing.")
+        // Nothing keeps trying.
+        for _ in 0..<20 {
+            model.tick()
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertEqual(model.outlinesRead, 2)
     }
 
     func testRecordingsThatCannotBePlayedAreExplained() async throws {

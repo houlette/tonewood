@@ -84,11 +84,11 @@ pub(crate) fn depth(value: &str) -> Result<WavBitDepth, String> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Note {
-    key: u8,
-    velocity: Option<u8>,
-    start: f64,
-    length: Option<f64>,
+pub(crate) struct Note {
+    pub(crate) key: u8,
+    pub(crate) velocity: Option<u8>,
+    pub(crate) start: f64,
+    pub(crate) length: Option<f64>,
 }
 
 /// What to play and where to write it: the flags that every instrument has.
@@ -131,24 +131,9 @@ impl Score {
             "--duration-secs" => self.seconds = Some(number(flag, value, [0.1, 600.0])?),
             "--velocity" => self.velocity = velocity(value)?,
             "--notes" => self.notes.extend(notes(value)?),
-            "--chords" => {
-                for name in value.split(',') {
-                    self.chords.push(chord(name).ok_or_else(|| {
-                        format!("'{name}' is not a chord like C, Am7, Fmaj7, Gsus4 or Bdim")
-                    })?);
-                }
-            }
+            "--chords" => self.chords.extend(chords(value)?),
             "--chord-secs" => self.chord_secs = number(flag, value, [0.05, 60.0])?,
-            "--pedal" => {
-                for span in value.split(',') {
-                    let (down, up) = span
-                        .split_once('-')
-                        .ok_or("the pedal is written like 0.5-2")?;
-                    let secs = [down, up].map(|s| number("the pedal's time", s, [0.0, 600.0]));
-                    let [down, up] = secs;
-                    self.pedal.push([down?, up?]);
-                }
-            }
+            "--pedal" => self.pedal.extend(pedal(value)?),
             other => return Err(format!("unknown flag '{other}'")),
         }
         Ok(())
@@ -255,7 +240,7 @@ impl Score {
     }
 }
 
-fn velocity(value: &str) -> Result<u8, String> {
+pub(crate) fn velocity(value: &str) -> Result<u8, String> {
     value
         .parse()
         .ok()
@@ -264,8 +249,8 @@ fn velocity(value: &str) -> Result<u8, String> {
 }
 
 /// A list like `C3,E3:40@0.5,G3@1+0.25`: each note, how hard, when it starts
-/// and how long it is held, in seconds.
-fn notes(list: &str) -> Result<Vec<Note>, String> {
+/// and how long it is held, in seconds (in a song, in quarter notes).
+pub(crate) fn notes(list: &str) -> Result<Vec<Note>, String> {
     list.split(',')
         .map(|item| {
             let (what, when) = item.split_once('@').unwrap_or((item, "0"));
@@ -285,6 +270,29 @@ fn notes(list: &str) -> Result<Vec<Note>, String> {
                     .map(|l| number("a note's length", l, [0.0, 600.0]))
                     .transpose()?,
             })
+        })
+        .collect()
+}
+
+/// A list like `C,Am7`, as in [`chord`].
+pub(crate) fn chords(list: &str) -> Result<Vec<Vec<u8>>, String> {
+    list.split(',')
+        .map(|name| {
+            chord(name)
+                .ok_or_else(|| format!("'{name}' is not a chord like C, Am7, Fmaj7, Gsus4 or Bdim"))
+        })
+        .collect()
+}
+
+/// A list like `0.5-2,2.1-4`: when the pedal goes down and up.
+pub(crate) fn pedal(list: &str) -> Result<Vec<[f64; 2]>, String> {
+    list.split(',')
+        .map(|span| {
+            let (down, up) = span
+                .split_once('-')
+                .ok_or("the pedal is written like 0.5-2")?;
+            let time = |s| number("the pedal's time", s, [0.0, 600.0]);
+            Ok([time(down)?, time(up)?])
         })
         .collect()
 }

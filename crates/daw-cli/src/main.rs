@@ -38,6 +38,8 @@ mod modulate_checks;
 mod modulate_cmd;
 mod monitor_checks;
 mod note_list;
+mod notes_checks;
+mod notes_cmd;
 mod organ_checks;
 mod organ_cmd;
 mod playback_checks;
@@ -437,8 +439,9 @@ fn run_verify(json: bool) -> bool {
     // After the streaming checks: P2.4 retrospective capture: audio and MIDI
     // 98-100. P4.3 gain, trim and polarity: levels, null, automation
     // 101-105. P4.3 effects in songs: null, alignment, processors, block size, edits
-    // 106-110. P3.5 sampler: null, pitch, which regions play, block size, bad files
-    // 111-114. P6.2 export: dither, rate conversion, block size, stems
+    // 106-110. P3.4 notes in songs: processors, null, block size, locate, edits
+    // 111-115. P3.5 sampler: null, pitch, which regions play, block size, bad files
+    // 116-119. P6.2 export: dither, rate conversion, block size, stems
     // Last: P6.2 loudness and true-peak calibration, true-peak limiter
     for c in graph_checks::run_graph_checks()
         .into_iter()
@@ -466,6 +469,7 @@ fn run_verify(json: bool) -> bool {
         .chain(automation_checks::run_automation_checks())
         .chain(gain_checks::run_gain_checks())
         .chain(effects_checks::run_effects_checks())
+        .chain(notes_checks::run_notes_checks())
         .chain(sampler_checks::run_sampler_checks())
         .chain(export_checks::run_export_checks())
         .chain(loudness_checks::run_loudness_checks())
@@ -711,6 +715,15 @@ fn print_usage() {
                                   [set --id <ID>] [move --id <ID> --at <N>] [remove --id <ID>]\n\
                                   [--set <NAME>=<VALUE>].. [--band <N>] [--blend 0-1000]\n\
                                   [--on | --off]\n\
+           daw-cli project instrument --kinds\n\
+           daw-cli project instrument <NAME.songproj>\n\
+                                  [set --kind <KIND> [--preset <NAME>] | change | remove]\n\
+                                  [--part <NAME> [--lane <NAME>]] [--set <NAME>=<VALUE>]..\n\
+           daw-cli project notes <NAME.songproj> [remove --id <ID>]\n\
+                                  [add --part <NAME> [--lane <NAME>] [--section <NAME>] [--at 0]]\n\
+                                  [--notes <KEY>[:<VELOCITY>][@<START>[+<LENGTH>]],...]\n\
+                                  [--chords <NAME>,...] [--chord-length 4] [--velocity 90]\n\
+                                  [--pedal <DOWN>-<UP>,...] [--length <N>], all in quarter notes\n\
            daw-cli project render <NAME.songproj> --out <PATH.wav|.aif|.flac>\n\
                                   [--allow-missing] [--gain-db 0.0] [--limit <CEILING dBTP>]\n\
                                   [--stems [--format wav|aiff|flac], --out <FOLDER>]\n\
