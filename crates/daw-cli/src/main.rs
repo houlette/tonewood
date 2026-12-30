@@ -4,6 +4,7 @@
 
 mod amp_checks;
 mod amp_cmd;
+mod automation_checks;
 mod bridge_checks;
 mod cabinet_checks;
 mod cabinet_cmd;
@@ -25,9 +26,13 @@ mod graph_checks;
 mod hardware;
 mod headphones;
 mod loudness_checks;
+mod master_checks;
+mod master_cmd;
 mod modulate_checks;
 mod modulate_cmd;
 mod monitor_checks;
+mod organ_checks;
+mod organ_cmd;
 mod playback_checks;
 mod project_checks;
 mod project_cmd;
@@ -418,7 +423,8 @@ fn run_verify(json: bool) -> bool {
     // 81-84. P4.3 channel delay: timing, null, ducking, automation
     // 85-89. P4.3 chorus, phaser, tremolo: beat, depth, notches, null, automation
     // 90-92. P4.3 tuner: notes, strobe, silence and block size
-    // 93-95. P4.3 gain, trim and polarity: levels, null, automation
+    // 93-97. P6.1 automation: rule, block size and locate, sections, null, fade
+    // 98-100. P4.3 gain, trim and polarity: levels, null, automation
     // Last: P6.2 loudness and true-peak calibration, true-peak limiter
     for c in graph_checks::run_graph_checks()
         .into_iter()
@@ -442,8 +448,11 @@ fn run_verify(json: bool) -> bool {
         .chain(delay_checks::run_delay_checks())
         .chain(modulate_checks::run_modulate_checks())
         .chain(tune_checks::run_tune_checks())
+        .chain(automation_checks::run_automation_checks())
         .chain(gain_checks::run_gain_checks())
         .chain(loudness_checks::run_loudness_checks())
+        .chain(master_checks::run_master_checks())
+        .chain(organ_checks::run_organ_checks())
     {
         results.push(GateResult {
             name: c.name.to_string(),
@@ -640,6 +649,20 @@ fn print_usage() {
                       [--feedback 0.3 (phaser)] [--shape 0 (tremolo)] [--blend <0-1>]\n\
                       [--bit-depth 32f|24]\n\
            daw-cli tune --input <PATH> [--a4 440]\n\
+           daw-cli master --input <PATH> --output <PATH> [--eq <BAND> ...]\n\
+                      [--mono-below <HZ>] [--width <0-2>] [--ceiling -1.0 | --no-limiter]\n\
+                      [--multiband 3|4 [--crossovers 120,1000,6000]\n\
+                       [--band <N>:<THRESHOLD>:<RATIO>[:<GAIN>[:<ATTACK>:<RELEASE>]] ...]]\n\
+                      [--glue <THRESHOLD> [--glue-ratio 2] [--glue-makeup 0]]\n\
+                      [--bit-depth 32f|24]\n\
+           daw-cli organ --output <PATH> --notes C3,E3,G3[@<start>[+<secs>]] [--lower-notes <LIST>]\n\
+                      [--pedals C1] [--drawbars 888000000] [--lower-drawbars <9 digits>]\n\
+                      [--pedal-drawbars 80] [--percussion 2nd|3rd[,soft][,slow]]\n\
+                      [--vibrato off|v1|v2|v3|c1|c2|c3] [--click 0.7] [--drive 0]\n\
+                      [--rotary slow|fast|brake [--rotary-change fast@2.0]]\n\
+                      [--duration-secs 4] [--sample-rate 48000] [--bit-depth 32f|24]\n\
+           daw-cli rotary --input <PATH> --output <PATH> [--speed slow|fast|brake]\n\
+                      [--change fast@2.0] [--bit-depth 32f|24]\n\
            daw-cli gain --input <PATH> --output <PATH> [--gain 0.0] [--trim-left 0.0]\n\
                       [--trim-right 0.0] [--invert left|right|both] [--bit-depth 32f|24]\n\
            daw-cli project new <NAME.songproj> [--title <TITLE>]\n\
@@ -938,24 +961,24 @@ fn run_stream_bench_cmd(args: Vec<String>) -> Result<(), String> {
     let mib = s.resident_bytes as f64 / (1024.0 * 1024.0);
     if json {
         println!(
-            "{{\"streams\":{},\"buffer_size\":{},\"sample_rate_hz\":{},\"seconds_rendered\":{:.3},\"resident_bytes\":{},\"resident_mib\":{mib:.2},\"budget_bytes\":{STREAMING_MEMORY_BUDGET_BYTES},\"underrun_frames\":{},\"underrun_events\":{},\"disk_frames_read\":{},\"avg_block_us\":{:.2},\"max_block_us\":{:.2},\"dsp_load_percent\":{:.2}}}",
+            "{{\"streams\":{},\"buffer_size\":{},\"sample_rate_hz\":{},\"seconds_rendered\":{:.3},\"resident_bytes\":{},\"resident_mib\":{mib:.2},\"budget_bytes\":{STREAMING_MEMORY_BUDGET_BYTES},\"underrun_frames\":{},\"underrun_events\":{},\"disk_frames_read\":{},\"io_errors\":{},\"peak_open_files\":{},\"avg_block_us\":{:.2},\"max_block_us\":{:.2},\"dsp_load_percent\":{:.2}}}",
             s.streams, s.buffer_size, s.sample_rate_hz, s.seconds_rendered, s.resident_bytes,
-            s.underrun_frames, s.underrun_events, s.disk_frames_read, s.avg_block_us,
-            s.max_block_us, s.dsp_load_percent
+            s.underrun_frames, s.underrun_events, s.disk_frames_read, s.io_errors, s.peak_open_files,
+            s.avg_block_us, s.max_block_us, s.dsp_load_percent
         );
     } else {
         println!(
-            "Stream bench: {} stereo SSD streams, {} spl @ {} Hz for {:.2} s (real-time paced)\n  resident {mib:.1} MiB (budget 1536 MiB) | underruns {} frames / {} events | disk read {} frames\n  render avg {:.1} us, max {:.1} us per block => DSP load {:.2}%",
+            "Stream bench: {} stereo SSD streams, {} spl @ {} Hz for {:.2} s (real-time paced)\n  resident {mib:.1} MiB (budget 1536 MiB) | underruns {} frames / {} events | disk read {} frames, {} errors, at most {} files open\n  render avg {:.1} us, max {:.1} us per block => DSP load {:.2}%",
             s.streams, s.buffer_size, s.sample_rate_hz, s.seconds_rendered, s.underrun_frames,
-            s.underrun_events, s.disk_frames_read, s.avg_block_us, s.max_block_us,
-            s.dsp_load_percent
+            s.underrun_events, s.disk_frames_read, s.io_errors, s.peak_open_files,
+            s.avg_block_us, s.max_block_us, s.dsp_load_percent
         );
     }
     Ok(())
 }
 
 fn main() -> ExitCode {
-    // Streaming holds a file open per voice; see `open_files`.
+    // Room for more than the files that streaming holds; see `open_files`.
     if let Err(e) = tonewood_kernel::open_files::raise_open_file_limit() {
         eprintln!("warning: could not raise the open file limit: {e}");
     }
@@ -1107,6 +1130,20 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        "organ" => match organ_cmd::run_organ_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        "rotary" => match organ_cmd::run_rotary_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
         "modulate" => match modulate_cmd::run_modulate_cmd(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
@@ -1143,6 +1180,13 @@ fn main() -> ExitCode {
             }
         },
         "saturate" => match saturate_cmd::run_saturate_cmd(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        "master" => match master_cmd::run_master_cmd(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");

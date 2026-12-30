@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use common::*;
 use tonewood_dsp::ClearBand;
 use tonewood_playback::PlayerConfig;
+use tonewood_project::model::{Curve, CurvePoint, Extra, Target};
 
 /// Six parts, all in the studio room and two of them making room, and `sources` lanes, each with back-to-back crossfaded clips.
 fn song(sources: usize) -> Rig {
@@ -36,11 +37,40 @@ fn song(sources: usize) -> Rig {
     rig
 }
 
+/// A curve for every control there is, none of them ever at rest.
+fn move_everything(rig: &mut Rig) {
+    let parts = rig.song.parts.iter().flat_map(|p| {
+        let controls = ["level", "pan", "distance"].map(|c| (p.id, c));
+        let lanes = p.lanes.iter().map(|l| (l.id, "blend"));
+        controls.into_iter().chain(lanes)
+    });
+    let targets: Vec<_> = parts.collect();
+    for (owner, control) in targets {
+        let id = rig.id();
+        let point = |tick, value| CurvePoint {
+            tick,
+            value,
+            extra: Extra::new(),
+        };
+        rig.song.curves.push(Curve {
+            id,
+            arrangement: rig.song.arrangements[0].id,
+            section: None,
+            target: Target::new(Some(owner), control),
+            points: vec![point(0, 100), point(50_000, 900)],
+            extra: Extra::new(),
+        });
+    }
+}
+
 #[test]
 #[ignore = "measurement only"]
 fn cost_per_block() {
-    for sources in [20, 128] {
-        let rig = song(sources);
+    for (sources, moving) in [(20, false), (128, false), (128, true)] {
+        let mut rig = song(sources);
+        if moving {
+            move_everything(&mut rig);
+        }
         for block in [64, 128, 512] {
             let (mut player, mut audio) = rig.open(PlayerConfig::default());
             audio.play();
@@ -62,8 +92,9 @@ fn cost_per_block() {
             let period = block as f64 / 48_000.0;
             let mean = mixing.as_secs_f64() / blocks as f64;
             println!(
-                "{sources:>3} sources, {block:>3} frames: audio thread {:6.1} us mean, {:6.1} us \
+                "{sources:>3} sources{}, {block:>3} frames: audio thread {:6.1} us mean, {:6.1} us \
                  worst, {:4.1}% of the period; disk side {:4.1}% of real time",
+                if moving { ", all automated" } else { "" },
                 mean * 1e6,
                 worst.as_secs_f64() * 1e6,
                 100.0 * mean / period,

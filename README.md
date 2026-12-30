@@ -59,7 +59,7 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 
 # Run automated headless DSP verification suite (< -130 dBFS null gates,
 # Dirac-impulse PDC 0-sample drift, sidechain PDC, 1000-track 64f summing,
-# serial-vs-parallel bit identity, SSD streaming null / underrun / restart,
+# serial-vs-parallel bit identity, SSD streaming null / underrun / restart / open files,
 # BWF capture TimeReference, click accuracy, Tap Tempo, 128-stream RAM budget,
 # safety latch, headphone limiter, cue tilt, unprinted reverb, hardware-direct
 # mode, MIDI timing,
@@ -79,6 +79,8 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # delay timing, null, ducking and automation,
 # tremolo beat and depth, phaser notches, modulation null and automation,
 # tuner notes, strobe and silence,
+# mix changes over a song and its fade-out,
+# organ pitch, silence, block size and cost,
 # gain levels, null and automation,
 # loudness and true-peak limiter)
 cargo run -p daw-cli -- verify
@@ -115,6 +117,7 @@ Run `./scripts/verify-p2-1.sh` to execute formatting, Clippy (`-D warnings`), te
 
 - **Direct-from-disk SSD streaming** (`tonewood-kernel/src/streaming.rs`): each clip keeps only a decoded transient head in RAM (96 KB default, 64–128 KB, raised to two maximum-size audio blocks where channel count or block size needs more); a background `DiskStreamer` thread tops up a per-voice lock-free `f32` ring (`sample_ring.rs`). 128 stereo streams use ≈ 40 MiB resident, far inside the 1.5 GB budget.
 - **Underruns** output silence, are counted in `StreamTelemetry`, and the missed samples are discarded when they arrive so the voice never drifts off the timeline. **Restart from top** uses a lock-free request → ack → drained handshake covered by the resident head (glitch-free).
+- **Open files:** a `DiskStreamer` holds at most 160 files open, however many clips it streams, so it fits under the macOS limit of 256. Files open and close on the disk thread, a ring ahead of the sound; a clip that fits in its resident head needs none after loading. A file that is missing or changed when it is opened again counts as an I/O error in `StreamTelemetry`, and its clip is silent until the next restart or locate.
 - **BWF capture** (`capture.rs`, `tonewood-dsp/src/wav_stream.rs`): the audio-thread `CaptureTap` interleaves armed inputs into a lock-free ring; a `CaptureWriter` thread streams 24-bit PCM or 32-bit float Broadcast WAV to a pre-created file and stamps the punch-in frame as the `bext` `TimeReference`. A take must be armed before punch-in. Overflow never blocks: dropped frames are counted and written as exactly that much silence, keeping the timeline. While recording, the header is patched about every second (data synced about every five) so an interrupted take stays readable; a write error finalizes what reached the disk.
 - **Metronome** (`tonewood-dsp/src/click.rs`): beat `k` lands at `ceil(origin + k · samples_per_beat)` (no accumulation ⇒ zero drift over hours at non-integer tempos), `set_bpm` changes tempo live on the next beat (even if a loop jump comes first) and is remembered so a rewind replays the same grid, `set_song_bpm` sets the whole grid from origin 0, bar accents, cue-only routing by default (mains stay silent). `TapTempo` averages up to 8 taps and resets after a gap of more than one beat at 20 BPM (3 s) plus 150 ms.
 
@@ -195,13 +198,15 @@ cargo run -p daw-cli -- project click "River.songproj" --out test-renders/headph
 
 `tonewood-playback` plays a saved song's active arrangement: clips streamed from disk per source (a lane, or a part's clips without one) and mixed into Band Parts and the master, with level, pan, blend, mute and solo, clip gain and equal-power fades. Each part's distance moves it back into the song's one studio room (Wood Barn Studio, Tight 70s Dry Booth or Warm Vocal Plate); at distance 0 it is untouched. A part can make room for another part or lane ("+ Make Room For..."): it is turned down in the vocal presence or kick band only while the other is heard. Play, stop and locate fade for 10 ms instead of clicking. Edits, locates and mix changes work while it plays, and the number of open audio files is bounded however many clips there are. What the values mean is in [`docs/SONGPROJ_FORMAT.md`](docs/SONGPROJ_FORMAT.md#how-a-song-plays).
 
+Level, pan, distance, blend and mute can change over the song (P6.1): by a mix snapshot assigned to a section, a curve, and a section adjustment on top, which arrive on the section's first downbeat, follow the tempo and move with their section. The song fade-out takes the whole mix, room included, to silence. The rules are in the same document. Songs can hold these settings, but neither the app nor `daw-cli` has a way to make them yet. The studio room, the amounts of room made, effects and the master cannot change during a song yet, and every section change takes 50 ms.
+
 To judge "+ Make Room For..." and the studio rooms by ear, build a page that plays a short synthetic band with either, then open `test-renders/studio-rooms.html` in a browser:
 
 ```bash
 cargo run --release -p tonewood-playback --example room_listening_test
 ```
 
-The app plays songs through it, from frame 0 on, but has no controls for the mix yet, and **none of it has been heard on an audio interface**. There is no resampling, and the Space control, section mix changes, automation, the fade-out, effects and looping are not applied; `project render` says which of the stored settings it left out. On macOS only its automated tests run. `./scripts/verify-p4-1.sh` runs its gates.
+The app plays songs through it, from frame 0 on, but has no controls for the mix yet, and **none of it has been heard on an audio interface**. There is no resampling, and the Space control, effects and looping are not applied; `project render` says which of the stored settings it left out. On macOS only its automated tests run. `./scripts/verify-p4-1.sh` runs its gates.
 
 ```bash
 cargo run -p daw-cli -- project render "River.songproj" --out test-renders/river.wav --bit-depth 24
@@ -446,7 +451,7 @@ It flips polarity only: it does not shift a microphone in time or turn its phase
 
 ### Loudness, true peak and the limiter (P6.2, headless)
 
-`LoudnessMeter` in `tonewood-dsp` measures integrated, short-term and momentary loudness to ITU-R BS.1770-4, and true peak, at every supported rate and without touching the heap while it runs. `project render` prints them for each render, before any clipping to 24 bits. It is checked against the synthetic test signals of EBU Tech 3341, not the recorded ones, and only measures stereo. Nothing displays it live yet; the rest of the master chain, the phase meter and the reference deck of `[P6.2]` are still to come.
+`LoudnessMeter` in `tonewood-dsp` measures integrated, short-term and momentary loudness to ITU-R BS.1770-4, and true peak, at every supported rate and without touching the heap while it runs. `project render` prints them for each render, before any clipping to 24 bits. It is checked against the synthetic test signals of EBU Tech 3341, not the recorded ones, and only measures stereo. Nothing displays it live yet.
 
 `TruePeakLimiter` keeps a stereo mix under a true-peak ceiling. It looks ahead by 5 to 9 ms, depending on the sample rate, turns both sides down alike, and passes anything under the ceiling bit for bit. `project render` applies it when asked, and takes its delay out again:
 
@@ -456,6 +461,49 @@ cargo run -p daw-cli -- project render "River.songproj" --out test-renders/river
 ```
 
 It is not part of live playback or the song file yet, and nobody has judged it by ear.
+
+### The master chain (P6.2, headless)
+
+`MasterChain` in `tonewood-dsp` runs, in this order, the channel EQ (mid/side per band), a low-end mono-maker, multiband dynamics, the Bus Glue compressor, a stereo imager and the true-peak limiter. All but the limiter are off until asked for, and only the limiter adds latency (5 to 9 ms).
+
+```bash
+cargo run -p daw-cli -- master --input mix.wav --output test-renders/master.wav \
+  --mono-below 120 --width 1.2 --multiband 4 --band 1:-24:3 --glue -18
+```
+
+It prints integrated loudness, true peak and phase correlation before and after. The ceiling is -1 dBTP unless a lower one is given; `--no-limiter` leaves it out. The command also measures its result, and would turn the whole file down, and say so, if a peak had got past the limiter.
+
+- **Mono-maker:** a 12 dB per octave high-pass on the side signal, so the lows are turned down on a slope, not cut off: 3 dB at the set frequency, 24 dB two octaves under. It is minimum phase, not linear phase: the side's timing shifts against the middle's, by 90 degrees at the frequency and 8 at ten times it. A mono file passes bit for bit.
+- **Multiband:** three or four bands, Linkwitz-Riley crossovers at 24 dB per octave with all-pass compensation, each band a VCA compressor with linked sides. With nothing turned down the level is flat (within 0.001 dB), but the phase is not the input's. Off, it is bit for bit; switching it on or off may dip briefly near a crossover, as the two signals are not in step there.
+- **Imager:** width 0 (mono) to 2, 1 being bit for bit. The mono sum does not change.
+- **Correlation:** `CorrelationMeter`, +1 to -1 with a 300 ms time constant, 0 while either side is silent. The command prints the figure for the whole file and the lowest moment.
+
+Still open in `[P6.2]`: the linear-phase EQ, the loudness-matched reference A/B deck, export formats and dithering, saving the chain in the song file, running it in live playback or `project render` (which only has the limiter), and any UI. Nobody has listened to it.
+
+### Tonewheel organ and rotary speaker (P3.4, headless)
+
+`Organ` in `tonewood-dsp` models a tonewheel organ. 91 sine wheels, at the pitches the instrument's gears give, turn all the time, and keys only close contacts to them, so every key down costs about what one does.
+
+- **Manuals and pedals:** two manuals of 61 keys with nine drawbars each, and 25 pedals with two (16' and 8'). Drawbars go from 0, silent, to 8 in 3 dB steps. Pitches past either end of a manual fold back by an octave.
+- **Key click:** the contacts under a key close and open up to 4 ms apart, the same way every time. `click` sets how sharp their edges are.
+- **Percussion:** 2nd or 3rd harmonic on the upper manual, normal or 6 dB softer, falling 60 dB in 1 or 4 seconds. It strikes again only once every upper key is up, and silences the 1' drawbar.
+- **Vibrato and chorus:** V1 to V3 and C1 to C3, at 6.87 turns of the scanner a second.
+- **Drive:** the tube curve of the saturation. The output is 31 frames late, with drive or without. At full drive, what comes back as wrong notes from the top wheel is more than 120 dB below it. The edges of the key click are not band-limited.
+
+`RotarySpeaker` splits at 800 Hz into a turning horn and drum, heard by two microphones 90 degrees apart, with Doppler, level and tone changing as they turn. Slow, fast and brake; the drum takes about five times as long as the horn to change speed. Switched off, the audio stays bit for bit as it was.
+
+```bash
+# A chord with percussion, the speaker going from slow to fast after 2 seconds
+cargo run --release -p daw-cli -- organ --output test-renders/organ.wav --notes C3,E3,G3 \
+  --drawbars 888000000 --percussion 2nd --vibrato c3 --rotary slow --rotary-change fast@2
+
+# A recording through the rotary speaker
+cargo run --release -p daw-cli -- rotary --input guitar.wav --output test-renders/guitar-rotary.wav --speed fast
+```
+
+**Not done:** reading MIDI files, playing from a keyboard or in a song, saving in the song file, and any UI. Nothing maps the sustain pedal, mod wheel or controller knobs to the rotor speed yet.
+
+**Simpler than the instrument:** pure, equally loud wheels with no leakage or crosstalk; one wheel for each pedal drawbar; vibrato for the whole organ rather than per manual; percussion leaves the drawbars' volume alone; no cabinet or amplifier in the speaker. Speeds, inertia, decay times, vibrato depths and levels are chosen, not measured from an organ or a speaker, and nobody has listened to any of it.
 
 ---
 
