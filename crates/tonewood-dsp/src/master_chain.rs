@@ -8,10 +8,7 @@
 //!    and after the mono-maker, whose lows stay mono at any width;
 //! 6. true-peak limiter, last, so that nothing can lift a peak over it.
 //!
-//! The ceiling is the limiter's: music stays under it, but material with much
-//! energy close to half the sample rate, such as loud white noise, can read a
-//! few tenths of a dB over on the meter. `daw-cli master` measures its result
-//! and trims what is left over, which needs the whole file.
+//! The ceiling is the limiter's, as the true-peak meter reads it.
 //!
 //! Only the limiter is late. With everything off and no limiter, the audio
 //! passes bit for bit.

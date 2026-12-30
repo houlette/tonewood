@@ -191,10 +191,9 @@ fn print_measured(when: &str, m: &Measured) {
 
 /// Takes a whole mix through the chain in place, its delay taken out.
 ///
-/// The limiter aims a little under its ceiling, but on a lot of energy close to
-/// half the sample rate the meter can still read a few tenths of a dB over it.
-/// Here the whole result is at hand, so it is measured, and turned down by what
-/// is left over. Returns that trim in dB: 0 or below.
+/// The limiter keeps the ceiling by itself. As the whole result is at hand here,
+/// it is measured all the same, and turned down by whatever is over. Returns
+/// that trim in dB: 0 or below.
 pub(crate) fn master(
     chain: &mut MasterChain,
     audio: &mut [Vec<f32>; 2],

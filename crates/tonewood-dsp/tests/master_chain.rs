@@ -552,21 +552,14 @@ fn the_chain_keeps_the_ceiling() {
         for band in &mut settings.multiband.bands {
             band.gain_db = 18.0;
         }
-        // Noise is the limiter's hardest case: energy up to half the rate,
-        // where the meter can read a little over what the limiter aimed at.
-        for (what, x, y, most) in [
+        // Noise is the limiter's hardest case: energy up to half the rate.
+        for (what, x, y) in [
             (
                 "music",
                 band_like(30_000, rate, 20),
                 band_like(30_000, rate, 21),
-                -1.0,
             ),
-            (
-                "noise",
-                noise(30_000, 1.0, 20),
-                noise(30_000, 1.0, 21),
-                -0.5,
-            ),
+            ("noise", noise(30_000, 1.0, 20), noise(30_000, 1.0, 21)),
         ] {
             let mut chain = MasterChain::new(rate, settings, 4, Some(-1.0));
             chain
@@ -577,7 +570,7 @@ fn the_chain_keeps_the_ceiling() {
             meter.process(&l, &r);
             let peak = meter.finish().true_peak;
             println!("{what} at {rate:?}: {peak:.3} dBTP");
-            assert!(peak <= most, "{what}: {peak} dBTP at {rate:?}");
+            assert!(peak <= -1.0, "{what}: {peak} dBTP at {rate:?}");
             assert!(chain.take_reductions_db().2 < -3.0, "the limiter was idle");
         }
     }

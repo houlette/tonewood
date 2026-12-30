@@ -440,7 +440,7 @@ cargo run -p daw-cli -- master --input mix.wav --output test-renders/master.wav 
   --mono-below 120 --width 1.2 --multiband 4 --band 1:-24:3 --glue -18
 ```
 
-It prints integrated loudness, true peak and phase correlation before and after. The ceiling is -1 dBTP unless a lower one is given; `--no-limiter` leaves it out. The limiter alone can let the meter read over the ceiling on much energy near half the sample rate: by 0.07 dB on loud white noise, 0.4 dB on noise weighted to the highs. The command measures its result and turns the whole file down by what is left over, and says so; a live master bus will have no such second look.
+It prints integrated loudness, true peak and phase correlation before and after. The ceiling is -1 dBTP unless a lower one is given; `--no-limiter` leaves it out. The command also measures its result, and would turn the whole file down, and say so, if a peak had got past the limiter.
 
 - **Mono-maker:** a 12 dB per octave high-pass on the side signal, so the lows are turned down on a slope, not cut off: 3 dB at the set frequency, 24 dB two octaves under. It is minimum phase, not linear phase: the side's timing shifts against the middle's, by 90 degrees at the frequency and 8 at ten times it. A mono file passes bit for bit.
 - **Multiband:** three or four bands, Linkwitz-Riley crossovers at 24 dB per octave with all-pass compensation, each band a VCA compressor with linked sides. With nothing turned down the level is flat (within 0.001 dB), but the phase is not the input's. Off, it is bit for bit; switching it on or off may dip briefly near a crossover, as the two signals are not in step there.
