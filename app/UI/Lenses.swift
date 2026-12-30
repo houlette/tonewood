@@ -6,6 +6,10 @@ struct WriteView: View {
 
     var body: some View {
         Panel(title: "Song sheet") {
+            Button("⟲ Keep what I just played") { model.keepWhatIPlayed() }
+                .buttonStyle(ShellButtonStyle())
+                .disabled(model.song == nil || model.keeping || model.recording != .off)
+                .help("Puts what you just played without recording on \(model.part.name)")
         } content: {
             if let song = model.song {
                 VStack(spacing: 8) {

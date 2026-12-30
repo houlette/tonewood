@@ -51,6 +51,15 @@ public struct TakeReport: Equatable {
     public var problem: String?
 }
 
+/// The part of a file in which something was played.
+public struct Played: Equatable {
+    /// Frames of the file before it.
+    public var first: UInt64 = 0
+    public var frames: UInt64 = 0
+    /// The transport frame it was played at; nil while the song stood still.
+    public var position: UInt64?
+}
+
 /// The part of the engine's status the app uses.
 public struct EngineStatus: Equatable {
     public enum State: Equatable {

@@ -255,6 +255,10 @@ impl Bridge {
     pub fn disarm(&self) -> u64 {
         unsafe { tonewood_disarm(self.ptr) }
     }
+    pub fn keep(&self, file: &Path) -> u64 {
+        let file = path(file);
+        unsafe { tonewood_keep_played(self.ptr, file.as_ptr()) }
+    }
     pub fn refresh(&self) -> u64 {
         unsafe { tonewood_refresh_devices(self.ptr) }
     }
@@ -355,6 +359,24 @@ impl Song {
                 name.as_ptr(),
                 label.as_ptr(),
                 latency,
+                r,
+            );
+        })
+    }
+
+    /// What `keep` answered with, at `at`.
+    pub fn add_played(&self, file: &Path, part: u64, at: u64, first: u64, frames: u64) -> Answer {
+        let (file, name, label) = (path(file), cstr("Played"), cstr("Kept"));
+        answer(|r| unsafe {
+            tonewood_song_add_played(
+                self.0,
+                file.as_ptr(),
+                part,
+                name.as_ptr(),
+                label.as_ptr(),
+                at,
+                first,
+                frames,
                 r,
             );
         })

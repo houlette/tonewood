@@ -4,7 +4,7 @@
 use std::ffi::c_char;
 
 /// Changes whenever a struct, constant or function here changes incompatibly.
-pub const TONEWOOD_ABI_VERSION: u32 = 3;
+pub const TONEWOOD_ABI_VERSION: u32 = 4;
 
 /// Channels a status reports meters for; also the most a device can use.
 pub const TONEWOOD_MAX_CHANNELS: usize = 64;
@@ -107,6 +107,11 @@ pub const TONEWOOD_CODE_ALIAS_NOT_LOADED: i32 = 28;
 pub const TONEWOOD_CODE_SONG_RATE: i32 = 29;
 /// The song cannot be played for another reason.
 pub const TONEWOOD_CODE_SONG_ERROR: i32 = 30;
+/// Nothing was heard on the capture inputs in the last two minutes.
+pub const TONEWOOD_CODE_NOTHING_PLAYED: i32 = 31;
+
+/// `TonewoodEvent.value2` for something played while the transport stood still.
+pub const TONEWOOD_NO_POSITION: u64 = u64::MAX;
 
 /// `TonewoodStatus.state`.
 pub const TONEWOOD_STATE_CLOSED: u32 = 0;
@@ -237,6 +242,8 @@ pub struct TonewoodEvent {
     pub request_id: u64,
     pub value0: u64,
     pub value1: u64,
+    /// Only used by `tonewood_keep_played`.
+    pub value2: u64,
     pub kind: u32,
     pub code: i32,
     /// UTF-8, NUL-terminated.

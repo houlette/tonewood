@@ -81,6 +81,8 @@ public final class AppModel {
     public var recordingPart: BandPart { parts.first { $0.id == take?.part } ?? part }
     /// The inputs a take records, counted from 0: one, or a pair for stereo.
     public private(set) var recordInputs = [0]
+    /// What was played without recording is being put into the song.
+    public private(set) var keeping = false
 
     // The open song.
     public private(set) var song: Song?
@@ -208,6 +210,9 @@ public final class AppModel {
         let listsChanged = engine.poll()
         // It said all it had to say about the take before it failed.
         if state == .failed, take != nil, recording != .finishing { takeEnded(TakeReport()) }
+        if state == .failed, keeping, !waitingForDisk {
+            nothingKept(Engine.Outcome(code: TONEWOOD_CODE_INTERNAL, text: "The audio engine stopped."))
+        }
         guard let status = engine.status() else { return }
         if listsChanged || status.listGeneration != listGeneration {
             listGeneration = status.listGeneration
@@ -921,6 +926,10 @@ public final class AppModel {
             afterTake = { [weak self] in self?.finish(done) }
             return stopRecording()
         }
+        if keeping {
+            afterTake = { [weak self] in self?.finish(done) }
+            return
+        }
         guard let file else { return done(nil) }
         waitForDisk {
             file.save()
@@ -981,8 +990,12 @@ public final class AppModel {
 
     /// Says to stop first if a take is on its way.
     private func notRecording() -> Bool {
-        if recording != .off { say("Stop recording first.") }
-        return recording == .off
+        if recording != .off {
+            say("Stop recording first.")
+        } else if keeping {
+            say("Still keeping what you played. Try again in a moment.")
+        }
+        return recording == .off && !keeping
     }
 
     private var nextTakeName: String {
@@ -996,6 +1009,7 @@ public final class AppModel {
     /// in, after counting a bar in; or stops.
     public func recordOrStop() {
         guard recording == .off else { return stopRecording() }
+        guard notRecording() else { return }
         guard let engine, let file, let song else {
             return say("Open a song first, so that the take has somewhere to go.")
         }
@@ -1138,6 +1152,89 @@ public final class AppModel {
         next?()
     }
 
+    // MARK: Keeping what was played without recording
+
+    /// Puts what was just played on the selected part, though nothing was
+    /// recorded: where it was played, if that was along with the song, or else
+    /// at the start of the bar the playhead is in.
+    public func keepWhatIPlayed() {
+        guard notRecording() else { return }
+        guard let engine, let file, let song else {
+            return say("Open a song first, so that what you played has somewhere to go.")
+        }
+        guard !waitingForDisk else { return say(Self.stillWaiting) }
+        guard mayRecord() else {
+            return say(
+                "Nothing was kept: macOS doesn't let Tonewood use the microphone. Turn it on in System Settings, under Privacy & Security.")
+        }
+        if case .failed = saveState { return say("Nothing was kept: your latest changes aren't saved yet.") }
+        let rate = UInt32(transport.sampleRate)
+        if let other = song.sampleRates.first(where: { $0 != rate }) {
+            return say(
+                "Can't keep it: this song's recordings were made at \(Double(other) / 1000) kHz, and the interface runs at \(Double(rate) / 1000) kHz.")
+        }
+        let (name, part) = (nextTakeName, part.id)
+        let path: String
+        switch file.takePath(named: name) {
+        case .success(let free): path = free
+        case .failure(let problem): return say("Can't keep it: \(problem.text)")
+        }
+        let (bar, latency) = (frame(ofBar: playheadBar - 1), UInt64(latency))
+        keeping = true
+        engine.keepPlayed(path) { [weak self] outcome in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                guard outcome.isOK else { return self.nothingKept(outcome) }
+                var played = outcome.played
+                if played.position != nil {
+                    // It was played to what was heard, which is this much late.
+                    let late = min(latency, played.frames)
+                    played.first += late
+                    played.frames -= late
+                }
+                let (kept, start) = (played, played.position ?? bar)
+                self.waitForDisk {
+                    file.addPlayed(kept, at: path, to: part, name: name, start: start)
+                } then: { model, problem in
+                    model.refreshSong()
+                    if let problem {
+                        model.songNotice = Notice(
+                            title: "What you played is not in the song.",
+                            detail: "\(problem.text.prefix(1).uppercased())\(problem.text.dropFirst()). It is in the song's folder, in \(URL(fileURLWithPath: path).lastPathComponent).",
+                            fix: .dismiss)
+                    } else {
+                        let place = file.place(atFrame: Double(start), sampleRate: Double(rate))
+                        let bar = place.map { " at bar \($0.position.bar)" } ?? ""
+                        model.say(
+                            "Kept what you just played as \(name)\(bar)\(kept.position == nil ? "" : ", where you played it"). Undo takes it out.")
+                    }
+                    model.keepingIsOver()
+                }
+            }
+        }
+    }
+
+    private func nothingKept(_ outcome: Engine.Outcome) {
+        switch outcome.code {
+        case TONEWOOD_CODE_NOTHING_PLAYED:
+            say("Nothing to keep: \(describe(inputs: recordInputs)) was silent for the last two minutes.")
+        case TONEWOOD_CODE_NOT_OPEN, TONEWOOD_CODE_NO_CAPTURE_INPUTS:
+            say("Nothing to keep: Tonewood isn't connected to your audio interface.")
+        case TONEWOOD_CODE_FILE_ERROR:
+            say("Not kept: \(Self.whyNotWritten(outcome.text)). You can try again for two minutes.")
+        default:
+            say("Not kept. \(outcome.text)")
+        }
+        keepingIsOver()
+    }
+
+    private func keepingIsOver() {
+        keeping = false
+        let next = afterTake
+        afterTake = nil
+        next?()
+    }
+
     // MARK: Keys and commands
 
     public func go(to lens: Lens) {
@@ -1185,6 +1282,7 @@ public final class AppModel {
         case .go(let lens): go(to: lens)
         case .playOrStop: playOrStop()
         case .record: recordOrStop()
+        case .keepPlayed: keepWhatIPlayed()
         case .toStart: goToStart()
         case .section(let id): sections.first { $0.id == id }.map { go(to: $0) }
         case .nextSection: goToNextSection()

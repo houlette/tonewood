@@ -279,6 +279,33 @@ pub unsafe extern "C" fn tonewood_disarm(bridge: *const TonewoodBridge) -> u64 {
     unsafe { command(bridge, || Some(Command::Disarm)) }
 }
 
+/// Writes the last two minutes of the capture inputs to a new file at `path`:
+/// they are kept from when the device was opened, armed or not, playing or not,
+/// and so can be had after something was played without recording. Also works
+/// after a fault, until the device is closed. Nothing is used up by it.
+///
+/// Answered once the file is written, with the part of it that was just played:
+/// the last stretch with the song or without that holds a few seconds of sound.
+/// It is `value1` frames from frame `value0` of the file on, and was played with
+/// the transport at frame `value2`, or `TONEWOOD_NO_POSITION` if that stood
+/// still. `tonewood_song_add_played` puts it in a song. Without any sound there
+/// is no file (`TONEWOOD_CODE_NOTHING_PLAYED`).
+///
+/// # Safety
+/// `bridge` must be null or live and `path` null or a C string.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_keep_played(
+    bridge: *const TonewoodBridge,
+    path: *const c_char,
+) -> u64 {
+    // SAFETY: per the caller.
+    unsafe {
+        command(bridge, || {
+            input(path, TONEWOOD_PATH_MAX).map(|p| Command::KeepPlayed(PathBuf::from(p)))
+        })
+    }
+}
+
 /// Software monitoring of one input channel; `on` is 0 or 1.
 ///
 /// # Safety
