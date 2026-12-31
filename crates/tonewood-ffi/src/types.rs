@@ -121,7 +121,7 @@ pub const TONEWOOD_CODE_INTERNAL: i32 = 26;
 pub const TONEWOOD_CODE_ALIASES_PENDING: i32 = 27;
 /// Saving would replace a file this bridge has not loaded. Load it first.
 pub const TONEWOOD_CODE_ALIAS_NOT_LOADED: i32 = 28;
-/// The song has recordings at another sample rate than the device's.
+/// The song has recordings at a sample rate that is not supported.
 pub const TONEWOOD_CODE_SONG_RATE: i32 = 29;
 /// The song cannot be played for another reason.
 pub const TONEWOOD_CODE_SONG_ERROR: i32 = 30;

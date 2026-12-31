@@ -22,12 +22,35 @@ pub const PASSBAND: f64 = 20_000.0 / 22_050.0;
 /// What the window is designed to reject, in dB.
 const DESIGN_DB: f64 = 150.0;
 
-fn gcd(a: u64, b: u64) -> u64 {
+pub(crate) fn gcd(a: u64, b: u64) -> u64 {
     if b == 0 {
         a
     } else {
         gcd(b, a % b)
     }
+}
+
+/// The filter from `from` to `to` Hz at `up` times the rate `from`, with its
+/// middle in the middle.
+pub(crate) fn sinc_filter(from: u64, to: u64, up: u64) -> Vec<f64> {
+    let fast = (from * up) as f64;
+    let nyquist = from.min(to) as f64 / 2.0;
+    // Cycles per frame of the fast rate: the slope and its middle.
+    let width = (1.0 - PASSBAND) * nyquist / fast;
+    let corner = (1.0 + PASSBAND) / 2.0 * nyquist / fast;
+    let beta = 0.1102 * (DESIGN_DB - 8.7);
+    let half = ((DESIGN_DB - 7.95) / (2.285 * 2.0 * PI * width) / 2.0).ceil() as usize;
+    let height = 1.0 / bessel_i0(beta);
+    (0..=2 * half)
+        .map(|i| {
+            let d = i as f64 - half as f64;
+            let inside = (1.0 - (d / half as f64).powi(2)).max(0.0);
+            let window = bessel_i0(beta * inside.sqrt()) * height;
+            let angle = 2.0 * PI * corner * d;
+            let sinc = if d == 0.0 { 1.0 } else { angle.sin() / angle };
+            up as f64 * 2.0 * corner * sinc * window
+        })
+        .collect()
 }
 
 /// Converts several channels in step, fed in blocks of any size.
@@ -53,24 +76,7 @@ impl ExportResampler {
         let filter = if from == to {
             Vec::new()
         } else {
-            let fast = (from * up) as f64;
-            let nyquist = from.min(to) as f64 / 2.0;
-            // Cycles per frame of the fast rate: the slope and its middle.
-            let width = (1.0 - PASSBAND) * nyquist / fast;
-            let corner = (1.0 + PASSBAND) / 2.0 * nyquist / fast;
-            let beta = 0.1102 * (DESIGN_DB - 8.7);
-            let half = ((DESIGN_DB - 7.95) / (2.285 * 2.0 * PI * width) / 2.0).ceil() as usize;
-            let height = 1.0 / bessel_i0(beta);
-            (0..=2 * half)
-                .map(|i| {
-                    let d = i as f64 - half as f64;
-                    let inside = (1.0 - (d / half as f64).powi(2)).max(0.0);
-                    let window = bessel_i0(beta * inside.sqrt()) * height;
-                    let angle = 2.0 * PI * corner * d;
-                    let sinc = if d == 0.0 { 1.0 } else { angle.sin() / angle };
-                    up as f64 * 2.0 * corner * sinc * window
-                })
-                .collect()
+            sinc_filter(from, to, up)
         };
         Self {
             up,

@@ -3,7 +3,7 @@
 mod common;
 
 use common::*;
-use tonewood_dsp::{SampleRate, WavBitDepth};
+use tonewood_dsp::{ExportResampler, SampleRate, WavBitDepth};
 use tonewood_playback::{PlaybackError, Player, PlayerConfig};
 use tonewood_project::model::{
     Adjustment, Curve, CurvePoint, Extra, FadeOut, MixSnapshot, SnapshotValue, TempoPoint,
@@ -340,7 +340,7 @@ fn edits_faster_than_the_audio_thread_takes_them_end_on_the_last() {
 }
 
 #[test]
-fn takes_must_share_the_playback_rate() {
+fn a_song_plays_at_its_first_takes_rate_unless_asked_for_another() {
     let mut rig = Rig::new("rates");
     let a = rig.take_at(&[vec![0.1; 100]], WavBitDepth::Float32, SampleRate::Hz44100);
     let b = rig.take_at(&[vec![0.1; 100]], WavBitDepth::Float32, SampleRate::Hz48000);
@@ -355,21 +355,124 @@ fn takes_must_share_the_playback_rate() {
     assert_eq!(open(&rig, None), Ok(SampleRate::Hz48000));
     rig.clip(0, None, a, 0);
     assert_eq!(open(&rig, None), Ok(SampleRate::Hz44100));
-    let Err(PlaybackError::Rate(why)) = open(&rig, Some(SampleRate::Hz48000)) else {
-        panic!("played a 44.1 kHz take at 48 kHz");
-    };
-    assert!(why.contains("\"Take ") && why.contains("44100 Hz"), "{why}");
+    rig.clip(0, None, b, 500);
+    assert_eq!(open(&rig, None), Ok(SampleRate::Hz44100));
+    assert_eq!(
+        open(&rig, Some(SampleRate::Hz96000)),
+        Ok(SampleRate::Hz96000)
+    );
 
-    // An edit that brings in another rate is refused and changes nothing.
+    // An edit that brings in a rate from elsewhere is refused and changes
+    // nothing.
     let (mut player, _audio) = rig.open(config());
     let end = player.extent();
-    rig.clip(0, None, b, 500);
+    rig.song.takes[1].sample_rate = 32_000;
     let Err(PlaybackError::Rate(why)) = player.update(&rig.song) else {
-        panic!("took a second rate");
+        panic!("took 32 kHz");
     };
-    assert!(why.contains("48000 Hz"), "{why}");
+    assert!(why.contains("\"Take ") && why.contains("32000 Hz"), "{why}");
     assert_eq!(player.extent(), end);
-    assert!(matches!(open(&rig, None), Err(PlaybackError::Rate(_))));
+}
+
+fn at_rate(sample_rate: SampleRate) -> PlayerConfig {
+    PlayerConfig {
+        sample_rate: Some(sample_rate),
+        ..config()
+    }
+}
+
+fn assert_close(got: &[f32], want: &[f32], what: &str) {
+    assert_eq!(got.len(), want.len(), "{what}");
+    for (i, (got, want)) in got.iter().zip(want).enumerate() {
+        assert!((got - want).abs() < 1e-6, "{what} {i}: {got} {want}");
+    }
+}
+
+#[test]
+fn a_take_plays_at_any_rate_as_if_it_had_been_converted_first() {
+    for (from, to) in [
+        (SampleRate::Hz48000, SampleRate::Hz44100),
+        (SampleRate::Hz44100, SampleRate::Hz48000),
+        (SampleRate::Hz96000, SampleRate::Hz44100),
+        (SampleRate::Hz44100, SampleRate::Hz96000),
+    ] {
+        for channels in [1, 2] {
+            let audio = stereo(3, 20_000)[..channels].to_vec();
+            let mut converter = ExportResampler::new(from, to, channels);
+            let mut want = vec![Vec::new(); channels];
+            let planar: Vec<&[f32]> = audio.iter().map(Vec::as_slice).collect();
+            converter.push(&planar, &mut want);
+            converter.finish(&mut want);
+
+            let mut rig = Rig::new("converted");
+            let take = rig.take_at(&audio, WavBitDepth::Float32, from);
+            // A whole second in, which is a frame at every rate.
+            rig.clip(0, None, take, 2 * PPQ);
+            let out = rig.render(at_rate(to), 333);
+            let start = to.as_hz() as usize;
+            for (side, out) in out.iter().enumerate() {
+                assert!(out[..start].iter().all(|&x| x == 0.0), "early");
+                let what = format!("{from:?} to {to:?}, side {side}");
+                assert_close(&out[start..], &want[side.min(channels - 1)], &what);
+            }
+
+            // From the middle it sounds the same as played through.
+            let (mut player, mut audio) = rig.open(at_rate(to));
+            let from = start as i64 + 5_001;
+            let part = render(&mut player, &mut audio, from, from + 3_000, 256);
+            for side in 0..2 {
+                assert_eq!(part[side], out[side][from as usize..][..3_000]);
+            }
+        }
+    }
+}
+
+#[test]
+fn pieces_of_a_take_meet_without_a_seam_at_another_rate() {
+    let whole = |pieces: &[u64]| {
+        let mut rig = Rig::new("seam");
+        let take = rig.take_at(&stereo(4, 30_000), WavBitDepth::Pcm24, SampleRate::Hz48000);
+        // Every tick is 25 frames at 48 kHz, but not a whole number at 44.1.
+        let mut from = 0;
+        for &to in pieces {
+            let clip = rig.clip(0, None, take, 7 + from as i64 / TICK);
+            clip.source_offset_frames = from;
+            clip.length_frames = to - from;
+            from = to;
+        }
+        rig.render(at_rate(SampleRate::Hz44100), 512)
+    };
+    let uncut = whole(&[30_000]);
+    assert!(uncut[0].iter().any(|&x| x != 0.0));
+    assert_same(
+        &whole(&[25, 11_025, 11_050, 20_000, 30_000]),
+        &uncut,
+        "seam",
+    );
+}
+
+#[test]
+fn fades_and_lane_shifts_keep_their_length_in_time_at_another_rate() {
+    let mut rig = Rig::new("fades");
+    let take = rig.take_at(
+        &[vec![0.5; 48_000]],
+        WavBitDepth::Float32,
+        SampleRate::Hz48000,
+    );
+    let lane = rig.lane(0, 1000);
+    rig.song.parts[0].lanes[0].shift_frames = 480;
+    let clip = rig.clip(0, Some(lane), take, 0);
+    clip.fade_in_frames = 4_800;
+    clip.fade_out_frames = 9_600;
+    let [out, _] = rig.render(at_rate(SampleRate::Hz44100), 512);
+    // 10 ms late, and as long as it was.
+    assert!(out[..441].iter().all(|&x| x == 0.0));
+    let sounding = out.iter().rposition(|&x| x != 0.0).unwrap() + 1 - 441;
+    assert!((44_098..=44_100).contains(&sounding), "{sounding}");
+    let steady = out[22_050];
+    let half = (0.5_f32).sqrt() * steady;
+    assert!((out[441 + 2_205] - half).abs() < 1e-4, "fade-in");
+    assert!((out[441 + 44_100 - 4_410] - half).abs() < 1e-4, "fade-out");
 }
 
 #[test]

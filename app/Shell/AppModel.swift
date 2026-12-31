@@ -816,8 +816,8 @@ public final class AppModel {
         }
     }
 
-    /// The song's, as recordings can only be played at the rate they were made
-    /// at, or else the interface's own.
+    /// The song's, so that its recordings need not be converted and more can be
+    /// added, or else the interface's own.
     private func rate(for device: AudioDevice) -> UInt32 {
         guard let rates = song?.sampleRates, rates.count == 1, let rate = rates.first,
             device.supports(rate: rate)
@@ -1195,7 +1195,7 @@ public final class AppModel {
     /// Takes in what became of the song's recordings in the engine.
     private func heardOf(_ report: SongReport) {
         // Still about the interface as it was before.
-        guard !reopening, let song else { return }
+        guard !reopening, song != nil else { return }
         var notice: Notice?
         switch report.code {
         case TONEWOOD_CODE_OK where report.silent > (missingRecordings > 0 ? report.missing : 0):
@@ -1212,13 +1212,9 @@ public final class AppModel {
         case TONEWOOD_CODE_OK:
             break
         case TONEWOOD_CODE_SONG_RATE:
-            let rates = song.sampleRates.sorted().map { "\(Double($0) / 1000) kHz" }
             notice = Notice(
                 title: "This song's recordings can't be played.",
-                detail: rates.count == 1
-                    ? "They were made at \(rates[0]), which your interface can't run at."
-                    : "They were made at different sample rates: \(rates.joined(separator: ", ")).",
-                fix: .dismiss)
+                detail: "\(report.text.prefix(1).uppercased())\(report.text.dropFirst()).", fix: .dismiss)
         default:
             notice = Notice(
                 title: "This song can't be played as it is now.", detail: report.text, fix: .dismiss)
@@ -1478,9 +1474,9 @@ public final class AppModel {
         guard !waitingForDisk else { return say(Self.stillWaiting) }
         if case .failed = saveState { return say("Can't record: your latest changes aren't saved yet.") }
         if let openRate, let rate = song.sampleRates.first(where: { $0 != openRate }) {
-            // Neither the take nor the others could be heard together.
+            // Takes are chosen between and cut together only at one rate.
             return say(
-                "Can't record: this song's recordings were made at \(Double(rate) / 1000) kHz, and the interface runs at \(Double(openRate) / 1000) kHz.")
+                "Can't record: this song's recordings were made at \(Double(rate) / 1000) kHz, and \(device?.name ?? "the interface") runs at \(Double(openRate) / 1000) kHz. You can still play it.")
         }
         let name = nextTakeName(for: part)
         let path: String

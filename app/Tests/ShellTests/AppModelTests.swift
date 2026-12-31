@@ -2125,14 +2125,29 @@ final class AppModelTests: XCTestCase {
             model.notice?.detail, "The samples in /Nowhere/Piano.sfz cannot be played (it is not there).")
     }
 
-    func testRecordingsThatCannotBePlayedAreExplained() async throws {
+    func testRecordingsAtDifferentRatesPlayTogether() async throws {
         let url = try await recordedSong("Mixed", rates: [44_100, 48_000])
         let model = try makeModel()
         try await openSimulated(model)
         model.openSong(at: url)
-        try await wait(model, "told") { model.notice != nil }
-        XCTAssertEqual(model.notice?.title, "This song's recordings can't be played.")
-        XCTAssertEqual(model.notice?.detail, "They were made at different sample rates: 44.1 kHz, 48.0 kHz.")
+        try await wait(model, "opened") { model.song != nil && model.isReady }
+        model.playOrStop()
+        try await wait(model, "the recordings") { model.level.verdict == .good }
+        XCTAssertNil(model.notice)
+        XCTAssertNil(model.message)
+    }
+
+    func testRecordingsThatCannotBePlayedAreExplained() async throws {
+        let url = try await recordedSong("Odd", rates: [32_000])
+        let model = try makeModel()
+        try await openSimulated(model)
+        model.openSong(at: url)
+        // Its file, which is no recording to Tonewood either, comes first.
+        try await wait(model, "told") {
+            if model.notice?.title == "A recording is missing." { model.fix(.dismiss) }
+            return model.notice?.title == "This song's recordings can't be played."
+        }
+        XCTAssertTrue(model.notice?.detail.contains("(32000 Hz)") ?? false, model.notice?.detail ?? "none")
         model.fix(.dismiss)
         XCTAssertNil(model.notice)
         // An edit does not bring it back, and the click still plays.

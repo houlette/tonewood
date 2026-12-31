@@ -130,6 +130,8 @@ struct Scratch {
     frames: Vec<[f32; 2]>,
     bytes: Vec<u8>,
     samples: Vec<f32>,
+    /// One side of what is converted to another rate.
+    side: Vec<f32>,
 }
 
 /// Adds `clip`'s part of the chunk starting at `from` into `scratch.sum`.
@@ -142,12 +144,30 @@ fn add_clip(
 ) -> Result<(), ProblemKind> {
     let begin = clip.start.max(from);
     let end = clip.end().min(from + scratch.sum.len() as i64);
-    let frames = (end - begin) as usize;
-    let into = begin - clip.start;
+    if end <= begin {
+        // So short that it falls between two frames at this rate.
+        return Ok(());
+    }
+    // From which frame of the take on, and how many.
+    let (first, frames) = match clip.converter {
+        None => (clip.place(begin).0, (end - begin) as usize),
+        Some(c) => {
+            let first = clip.place(begin).0 + 1 - c.reach() as i64;
+            let last = clip.place(end - 1).0 + c.reach() as i64;
+            (first, (last + 1 - first) as usize)
+        }
+    };
+    // A converter also hears what lies beside the clip; there is nothing before
+    // the recording and after it.
+    let before = (-first).clamp(0, frames as i64) as usize;
+    let there = match clip.converter {
+        None => frames,
+        Some(_) => (audio.frames as i64 - first).clamp(before as i64, frames as i64) as usize,
+    } - before;
     let frame_bytes = audio.channels * audio.bit_depth.bytes_per_sample();
-    scratch.bytes.resize(frames * frame_bytes, 0);
-    scratch.samples.resize(frames * audio.channels, 0.0);
-    let at = audio.data_offset + (clip.offset + into as u64) * frame_bytes as u64;
+    scratch.bytes.resize(there * frame_bytes, 0);
+    scratch.samples.resize(there * audio.channels, 0.0);
+    let at = audio.data_offset + (first + before as i64) as u64 * frame_bytes as u64;
     files
         .get(audio)?
         .read_exact_at(&mut scratch.bytes, at)
@@ -158,15 +178,38 @@ fn add_clip(
     decode_interleaved(&scratch.bytes, audio.bit_depth, &mut scratch.samples);
     // Mono feeds both sides; beyond two channels only the first two play.
     let right = usize::from(audio.channels > 1);
-    let sum = &mut scratch.sum[(begin - from) as usize..][..frames];
-    for (i, (out, frame)) in sum
-        .iter_mut()
-        .zip(scratch.samples.chunks_exact(audio.channels))
-        .enumerate()
-    {
-        let gain = clip.gain_at(into + i as i64);
-        out[0] += f64::from(frame[0]) * gain;
-        out[1] += f64::from(frame[right]) * gain;
+    let sum = &mut scratch.sum[(begin - from) as usize..][..(end - begin) as usize];
+    let read = scratch.samples.chunks_exact(audio.channels);
+    let Some(converter) = clip.converter else {
+        for ((at, out), frame) in (begin..).zip(sum).zip(read) {
+            let gain = clip.gain_at(at);
+            out[0] += f64::from(frame[0]) * gain;
+            out[1] += f64::from(frame[right]) * gain;
+        }
+        return Ok(());
+    };
+    for channel in 0..=right {
+        scratch.side.clear();
+        scratch.side.resize(before, 0.0);
+        scratch.side.extend(read.clone().map(|frame| {
+            let x = frame[channel];
+            if x.is_finite() {
+                x
+            } else {
+                0.0
+            }
+        }));
+        scratch.side.resize(frames, 0.0);
+        for (at, out) in (begin..).zip(sum.iter_mut()) {
+            let (frame, place) = clip.place(at);
+            let around = (frame + 1 - converter.reach() as i64 - first) as usize;
+            let x = converter.sample(place, &scratch.side[around..]);
+            let x = f64::from(x) * clip.gain_at(at);
+            out[channel] += x;
+            if right == 0 {
+                out[1] += x;
+            }
+        }
     }
     Ok(())
 }

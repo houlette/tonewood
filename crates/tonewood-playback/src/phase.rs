@@ -79,6 +79,12 @@ pub struct PhaseCheck {
 /// pair, unless one was moved against the other in between.
 pub fn phase_check(bundle: &Path, song: &Song) -> Result<PhaseCheck, PlaybackError> {
     let song_schedule = schedule(bundle, song, None)?;
+    let mut sources = song_schedule.sources.iter();
+    if sources.any(|(_, s)| s.clips.iter().any(|c| c.converter.is_some())) {
+        return Err(PlaybackError::Rate(
+            "recordings at different sample rates cannot be compared".into(),
+        ));
+    }
     let mut check = PhaseCheck {
         pairs: Vec::new(),
         problems: song_schedule.problems,
@@ -139,7 +145,7 @@ struct Meeting<'a> {
 
 /// The frame of the song where the clip's take would begin.
 fn origin(clip: &ScheduledClip) -> i64 {
-    clip.start - clip.offset as i64
+    clip.take_start - clip.offset as i64
 }
 
 fn meetings<'a>(a: &'a Schedule, b: &'a Schedule) -> Vec<Meeting<'a>> {
