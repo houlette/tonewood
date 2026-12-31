@@ -79,6 +79,7 @@ fn run(engine: &mut MonitorEngine, levels: Levels, total: usize, block: usize) -
                 inputs: &ins,
                 playback: &pb,
                 click: &click[pos..pos + n],
+                cues: &[],
             },
             &mut outs,
             n,
@@ -323,6 +324,7 @@ fn reverb_is_headphones_only_adds_no_latency_and_off_is_bit_identical() {
                     inputs: &ins,
                     playback: &pb,
                     click: &[],
+                    cues: &[],
                 },
                 &mut outs,
                 chunk.len(),
@@ -528,6 +530,7 @@ fn randomized_latch_never_leaks_a_mic_and_reaches_exact_zero() {
                     inputs: &ins,
                     playback: &pb,
                     click: &click,
+                    cues: &[],
                 };
                 engine.process_block(block, &mut outs, n);
                 out

@@ -70,6 +70,7 @@ fn run(
                 inputs: &inputs,
                 playback: &pb,
                 click: click.get(pos..pos + n).unwrap_or(&[]),
+                cues: &[],
             },
             &mut outs,
             n,

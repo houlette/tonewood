@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use common::*;
 use tonewood_dsp::{write_bwf_wav, SampleRate, WavBitDepth, WavSpec};
 use tonewood_project::{
-    home_of, without, Id, Op, Project, ProjectError, Song, Stretch, Timeline, PPQ,
+    homes_of, without, Id, Op, Project, ProjectError, Song, Stretch, Timeline, PPQ,
 };
 
 /// 10 ms at 48 kHz.
@@ -111,7 +111,7 @@ fn a_punch_replaces_only_its_stretch() {
         }
     }
     // The run-up is still there to be chosen.
-    let home = home_of(p.song(), second).expect("home");
+    let home = homes_of(p.song(), second).remove(0);
     assert!(home.length_frames > 299_000);
     let run_up = Stretch {
         from: 250_000,
@@ -247,7 +247,7 @@ fn a_take_with_no_place_is_refused() {
     // One from before places were kept has that of its clip.
     let mut old = p.song().clone();
     old.takes.iter_mut().for_each(|t| t.home = None);
-    let home = home_of(&old, first).expect("home");
+    let home = homes_of(&old, first).remove(0);
     assert_eq!((home.part, home.source_offset_frames), (part, 100));
     for take in [999, p.song().takes[0].id] {
         let clip = p.song().clips[0].id;
@@ -305,7 +305,7 @@ fn every_pass_of_a_loop_is_a_take() {
             }
         }
         // The run-up belongs to the first.
-        let home = home_of(p.song(), takes[0]).expect("home");
+        let home = homes_of(p.song(), takes[0]).remove(0);
         assert!(home.source_offset_frames < 100 + TICK && home.length_frames > 199_000);
         for _ in 0..4 {
             p.undo().expect("undo");

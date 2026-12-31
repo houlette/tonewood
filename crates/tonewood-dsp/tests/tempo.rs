@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use tonewood_dsp::{
-    ClickConfig, ClickGenerator, MapClick, MeterChange, SampleRate, SectionCues, SpokenCues,
-    TempoChange, TempoMap, TempoMapError, MAX_MAP_TICK,
+    ClickConfig, ClickGenerator, CueVoice, MapClick, MeterChange, SampleRate, SectionCues,
+    SpokenCues, TempoChange, TempoMap, TempoMapError, MAX_MAP_TICK,
 };
 
 const BAR: i64 = 3840;
@@ -474,23 +474,67 @@ fn cues_say_the_name_and_count_in_the_last_bar_before_a_section() {
 }
 
 #[test]
-fn a_long_name_fades_out_before_the_count() {
+fn a_long_name_goes_on_instead_of_the_count() {
+    let (map, starts) = cue_map();
+    let render = |frames: usize| {
+        let spoken = SpokenCues {
+            names: vec![None, said(0.5, frames)],
+            counts: vec![said(0.25, 10), said(0.25, 10), said(0.25, 10)],
+        };
+        let mut cues = SectionCues::new(&map, &starts[..2], Some(&spoken));
+        cues.set_enabled(true);
+        cue(&cues, 0, 9 * 24_000, 64).0
+    };
+    let beat = |n: usize| n * 24_000;
+    // Into the second beat: no "2", but "3" and "4".
+    let audio = render(30_000);
+    let mut expected = vec![0.0_f32; beat(9)];
+    expected[beat(4)..][..30_000].fill(0.5);
+    expected[beat(6)..][..10].fill(0.25);
+    expected[beat(7)..][..10].fill(0.25);
+    assert_eq!(audio, expected);
+
+    // Longer than the bar: full until 30 ms before the section, then a
+    // straight line down to nothing.
+    let audio = render(200_000);
+    let (start, section) = (beat(4), beat(8));
+    assert_eq!(audio[start], 0.5);
+    assert_eq!(audio[section - 1441], 0.5);
+    assert_eq!(audio[section - 721], 0.25);
+    assert!(audio[start..section].windows(2).all(|w| w[1] <= w[0]));
+    assert!(audio[section - 1..].iter().all(|&x| x == 0.0));
+}
+
+#[test]
+fn a_stop_or_a_jump_fades_a_word_instead_of_cutting_it() {
     let (map, starts) = cue_map();
     let spoken = SpokenCues {
-        names: vec![None, said(0.5, 200_000)],
-        counts: vec![said(0.25, 10), said(0.25, 10), said(0.25, 10)],
+        names: vec![None, said(0.5, 20_000)],
+        counts: Vec::new(),
     };
     let mut cues = SectionCues::new(&map, &starts[..2], Some(&spoken));
     cues.set_enabled(true);
-    let audio = cue(&cues, 0, 6 * 24_000, 64).0;
-    let (start, count) = (4 * 24_000, 5 * 24_000);
-    assert_eq!(audio[start], 0.5);
-    // Full until 30 ms before, then a straight line down to nothing.
-    assert_eq!(audio[count - 1441], 0.5);
-    assert_eq!(audio[count - 721], 0.25);
-    assert_eq!(audio[count - 1], 0.0);
-    assert!(audio[start..count].windows(2).all(|w| w[1] <= w[0]));
-    assert_eq!(audio[count], 0.25);
+    let word = 4 * 24_000_i64;
+    for block in [1, 64, 1000] {
+        let mut voice = CueVoice::new(SampleRate::Hz48000);
+        let mut out = vec![0.0_f32; 6_000];
+        // Up to the word and into it, to elsewhere in it, then a stop.
+        for (i, out) in out.chunks_mut(block).enumerate() {
+            match i * block {
+                at if at < 2_000 => voice.render(Some(&cues), word - 1_000 + at as i64, out),
+                at if at < 4_000 => voice.render(Some(&cues), word + 8_000 + at as i64, out),
+                _ => voice.rest(Some(&cues), out),
+            }
+        }
+        // Exactly as offline where the transport just goes on.
+        assert_eq!(out[999], 0.0);
+        assert_eq!(out[1_000..2_000], [0.5; 1_000], "block {block}");
+        assert!(out[2_240..4_000].iter().all(|&x| (x - 0.5).abs() < 1e-6));
+        // The stop comes at the start of a block.
+        assert!(out[4_300..].iter().all(|&x| x == 0.0));
+        let steps = out[1_000..].windows(2).map(|w| (w[1] - w[0]).abs());
+        assert!(steps.fold(0.0, f32::max) < 0.003, "block {block}");
+    }
 }
 
 #[test]

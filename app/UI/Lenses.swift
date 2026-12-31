@@ -1,66 +1,6 @@
 import SwiftUI
 import TonewoodShell
 
-struct WriteView: View {
-    var model: AppModel
-
-    var body: some View {
-        Panel(title: "Song sheet") {
-            Button("⟲ Keep what I just played") { model.keepWhatIPlayed() }
-                .buttonStyle(ShellButtonStyle())
-                .disabled(model.song == nil || model.keeping || model.recording != .off)
-                .help("Puts what you just played without recording on \(model.part.name)")
-        } content: {
-            if let song = model.song {
-                VStack(spacing: 8) {
-                    Text(song.title).font(.system(size: 28, weight: .bold)).lineLimit(2)
-                    Text(song.summary).font(.system(size: 14)).foregroundStyle(Theme.secondary)
-                    Button("Change title, key or tempo") { model.showsSongSettings = true }
-                        .buttonStyle(ShellButtonStyle())
-                        .padding(.top, 8)
-                    NotBuiltYet(text: notShown(song))
-                }
-                .padding()
-            } else {
-                noSong
-            }
-        }
-        .padding(12)
-    }
-
-    private func notShown(_ song: Song) -> String {
-        var parts: [String] = []
-        if !song.sections.isEmpty {
-            parts.append(song.sections.count == 1 ? "1 section" : "\(song.sections.count) sections")
-        }
-        if !song.lines.isEmpty {
-            parts.append(song.lines.count == 1 ? "a line of words" : "\(song.lines.count) lines of words")
-        }
-        if parts.isEmpty { return "Sections, chords and words will be here." }
-        return "This song has \(parts.joined(separator: " and ")). The app can't show them yet."
-    }
-
-    private var noSong: some View {
-        VStack(spacing: 12) {
-            Text(model.waitingForDisk ? "Opening…" : "No song is open.").font(.system(size: 20, weight: .semibold))
-            OpenButtons(model: model)
-            if !model.recentSongs.isEmpty {
-                Text("Recent songs")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.faint)
-                    .padding(.top, 12)
-                ForEach(model.recentSongs.prefix(5), id: \.self) { url in
-                    Button(AppModel.name(of: url)) { model.openSong(at: url) }
-                        .buttonStyle(ShellButtonStyle())
-                        .disabled(model.waitingForDisk)
-                        .help(url.path)
-                }
-            }
-        }
-        .padding()
-    }
-}
-
 struct StageView: View {
     var body: some View {
         HStack(spacing: 12) {
@@ -86,12 +26,16 @@ struct TrackView: View {
             LevelBar(level: model.level)
             VStack(alignment: .leading) {
                 banner
-                Spacer()
-                Text(middle)
-                    .font(.system(size: isCounting ? 360 : 220, weight: .bold))
-                    .monospacedDigit()
-                    .frame(maxWidth: .infinity, alignment: isCounting ? .center : .leading)
-                Spacer()
+                if let prompt = model.prompt, !isCounting {
+                    Teleprompter(prompt: prompt, capo: model.capo)
+                } else {
+                    Spacer()
+                    Text(middle)
+                        .font(.system(size: isCounting ? 360 : 220, weight: .bold))
+                        .monospacedDigit()
+                        .frame(maxWidth: .infinity, alignment: isCounting ? .center : .leading)
+                    Spacer()
+                }
                 HStack(spacing: 48) {
                     Text(verdict)
                         .foregroundStyle(warns ? Theme.amber : Theme.text)
@@ -120,6 +64,13 @@ struct TrackView: View {
     private var banner: some View {
         HStack(spacing: 48) {
             Text(state).font(.system(size: 72, weight: .bold)).layoutPriority(1)
+            // The words take the place it has without any.
+            if model.prompt != nil, !isCounting {
+                Text("Bar \(model.position.bar)")
+                    .font(.system(size: 72, weight: .bold))
+                    .monospacedDigit()
+                    .layoutPriority(1)
+            }
             Spacer()
             if model.isReady {
                 Text(what)
@@ -264,6 +215,7 @@ struct SculptView: View {
                 TimelineCanvas(model: model)
                     .overlay { ChosenBars(model: model) }
                     .overlay { RecordingNames(model: model) }
+                    .overlay { SmartCursor(model: model) }
             }
         }
         .background(Theme.surface)
@@ -431,10 +383,7 @@ private struct RecordingNames: View {
             .padding(.horizontal, 7)
             .frame(width: max(0, width), height: Timeline.nameHeight, alignment: .leading)
             .clipped()
-            // The whole block says why, not only its name.
             .frame(height: max(Timeline.nameHeight, lane - 2 * Timeline.blockInset), alignment: .top)
-            .contentShape(Rectangle())
-            .help(block.problem ?? block.title)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(block.problem ?? block.title)
     }

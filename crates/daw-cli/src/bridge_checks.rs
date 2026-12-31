@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tonewood_dsp::{read_bwf_wav, write_bwf_wav, SampleRate, WavBitDepth, WavSpec};
 use tonewood_ffi::*;
-use tonewood_project::{Op, Position, Project};
+use tonewood_project::{Op, Position, Project, PPQ};
 
 use crate::graph_checks::GraphCheck;
 
@@ -424,6 +424,139 @@ fn keep_in(dir: &std::path::Path) -> Result<String, String> {
     ))
 }
 
+/// A verse and a chorus, played through with the click off.
+fn cues() -> Result<String, String> {
+    in_folder(cues_in)
+}
+
+/// Frames of a bar at 120 bpm.
+const BAR: u64 = 96_000;
+
+fn cues_in(dir: &std::path::Path) -> Result<String, String> {
+    let bundle = dir.join("Cues.songproj");
+    {
+        let mut project = Project::create(&bundle, "Cues").map_err(|e| e.to_string())?;
+        let arrangement = project.song().arrangements[0].id;
+        for (index, name) in ["Verse", "Chorus"].into_iter().enumerate() {
+            let section = Op::AddSection {
+                arrangement,
+                index,
+                name: name.into(),
+                length_ticks: 2 * 4 * PPQ,
+                time_signature: None,
+            };
+            project
+                .apply("Section", &[section])
+                .map_err(|e| e.to_string())?;
+        }
+        project.checkpoint(WAIT).map_err(|e| e.to_string())?;
+    }
+    let bridge = Bridge::manual()?;
+    let b = bridge.0;
+    let uid = CString::new(TONEWOOD_SIMULATED_UID).map_err(|e| e.to_string())?;
+    let bundle = c_path(&bundle)?;
+    // SAFETY: live bridge, song, strings and samples throughout.
+    for (channel, role) in [TONEWOOD_OUTPUT_MAINS, TONEWOOD_OUTPUT_HEADPHONES]
+        .into_iter()
+        .enumerate()
+    {
+        bridge.done("label", unsafe {
+            let name = c"out".as_ptr();
+            tonewood_set_output_alias(b, uid.as_ptr(), channel as u32, name, role)
+        })?;
+    }
+    bridge.open()?;
+    bridge.done("click", unsafe {
+        tonewood_set_click_routing(b, 0, 0, 0.0, 0.0)
+    })?;
+    // A quarter of a second, at the rate of the system's voices.
+    let word: Vec<f32> = (0..5_512).map(|i| (i as f32 * 0.2).sin() * 0.1).collect();
+    bridge.done("word", unsafe {
+        let text = c"Chorus".as_ptr();
+        tonewood_add_cue_word(b, text, 22_050, word.as_ptr(), word.len() as u32)
+    })?;
+
+    // The song outlives neither the check nor its folder.
+    struct Song(*mut TonewoodSong);
+    impl Drop for Song {
+        fn drop(&mut self) {
+            // SAFETY: the only owner.
+            unsafe { tonewood_song_close(self.0) };
+        }
+    }
+    let song = Song(unsafe { tonewood_song_open(bundle.as_ptr(), std::ptr::null_mut()) });
+    if song.0.is_null() {
+        return Err("the song did not open".into());
+    }
+    bridge.done("song", unsafe { tonewood_set_song(b, song.0) })?;
+
+    let mut now = 0;
+    for kind in [TONEWOOD_CUES_OFF, TONEWOOD_CUES_CHIME, TONEWOOD_CUES_SPOKEN] {
+        bridge.done("cues", unsafe { tonewood_set_section_cues(b, kind) })?;
+        bridge.done("back", unsafe { tonewood_locate(b, 0) })?;
+        bridge.done("play", unsafe { tonewood_play(b) })?;
+        // The song may still have to be read, and the status lags behind. Each
+        // block here has a time of its own, so only a status that shows it
+        // tells of that block, and not of one before or of the last round.
+        let start = Instant::now();
+        let mut frame = 0;
+        while frame == 0 {
+            if start.elapsed() > WAIT {
+                return Err(format!("cues {kind}: the song never played"));
+            }
+            now += 1_000_000_000;
+            // SAFETY: live until drop.
+            unsafe { &*b }.sim_step(now, |_, _| 0.0);
+            // A transport that stands still never shows it.
+            for _ in 0..20 {
+                std::thread::sleep(Duration::from_millis(1));
+                let status = bridge.status()?;
+                if status.transport_host_ns == now && status.transport_frame > 0 {
+                    // It tells where the block began.
+                    frame = status.transport_frame + u64::from(BLOCK_FRAMES);
+                    break;
+                }
+            }
+        }
+        if frame >= BAR {
+            return Err(format!("cues {kind}: only looked from frame {frame} on"));
+        }
+        // Loudest in the headphones, in each quarter of a beat from the start.
+        let mut loudest = [0.0_f32; 48];
+        while frame + u64::from(BLOCK_FRAMES) <= 3 * BAR {
+            bridge.step();
+            let status = bridge.status()?;
+            if status.output_peak[0] != 0.0 {
+                return Err(format!("the speakers sound at frame {frame}"));
+            }
+            frame += u64::from(BLOCK_FRAMES);
+            // By its last frame: a song may start within a block, and then a
+            // beat does, too.
+            let slot = &mut loudest[((frame - 1) / (BAR / 16)) as usize];
+            *slot = slot.max(status.output_peak[1]);
+        }
+        bridge.done("stop", unsafe { tonewood_stop(b) })?;
+        let heard: Vec<usize> = (0..48).filter(|&i| loudest[i] > 0.02).collect();
+        // Beats start at 16, 20, 24 and 28; only the chime for a name rings on.
+        let right = match kind {
+            TONEWOOD_CUES_OFF => heard.is_empty(),
+            _ => {
+                heard.iter().all(|i| (16..32).contains(i))
+                    && [16, 20, 24, 28].iter().all(|i| heard.contains(i))
+            }
+        };
+        if !right {
+            return Err(format!("cues {kind}: heard in quarter beats {heard:?}"));
+        }
+        // Words are brought to half of full scale; the chime is quieter.
+        let spoken = (0.45..0.55).contains(&loudest[16]);
+        if (kind == TONEWOOD_CUES_SPOKEN) != spoken {
+            return Err(format!("cues {kind}: the name peaks at {}", loudest[16]));
+        }
+    }
+    Ok("a chime or a name in the bar before the chorus, in the headphones only".into())
+}
+
 fn check(name: &'static str, result: Result<String, String>) -> GraphCheck {
     let (passed, detail) = match result {
         Ok(detail) => (true, detail),
@@ -444,5 +577,6 @@ pub fn run_bridge_checks() -> Vec<GraphCheck> {
         check("bridge_song_playback", song()),
         check("bridge_take_in_song", take()),
         check("bridge_keep_what_was_played", keep()),
+        check("bridge_section_cues", cues()),
     ]
 }

@@ -173,14 +173,14 @@ final class LogicTests: XCTestCase {
             title: "", key: .init(tonic: "G", mode: "major"), tempoMilliBpm: 120_000,
             timeSignature: .init(beats: 4, unit: 4),
             parts: [Song.Part(id: 1, name: "Vocals"), Song.Part(id: 2, name: "Bass")], sections: [],
-            clips: clips,
+            arrangements: [], activeArrangement: 0, clips: clips,
             takes: (10..<13).map {
                 Song.Take(id: $0, file: "Audio/\($0).wav", name: "Take \($0)", frames: 480_000, sampleRate: 48_000)
-            }, lines: [])
+            })
     }
 
     private func clip(_ id: UInt64, take: UInt64, part: UInt64 = 1, gain: Int = 0) -> Song.Clip {
-        Song.Clip(id: id, part: part, take: take, sourceOffsetFrames: 0, gainCentiDb: gain)
+        Song.Clip(id: id, part: part, take: take, sourceOffsetFrames: 0, gainCentiDb: gain, fadeInFrames: 0, fadeOutFrames: 0)
     }
 
     func testPlacesOnAPageFollowTheTempo() {
@@ -343,15 +343,21 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(
             Command.matching("go to chorus", in: all).map(\.title),
             ["Go to Chorus at bar 9", "Go to Chorus at bar 25"])
-        XCTAssertEqual(Command.matching("bridge", in: all).map(\.action), [.section(2), .choose(2)])
+        XCTAssertEqual(
+            Command.matching("bridge", in: all).map(\.action),
+            [
+                .addSection(.bridge), .section(2), .words(2), .duplicateSection(2), .slow(2),
+                .moveSection(2, -1), .moveSection(2, 1), .choose(2),
+            ])
+        XCTAssertFalse(all.contains { $0.action == .moveSection(0, -1) || $0.action == .moveSection(3, 1) })
     }
 
     func testTemposAreWrittenWithoutNeedlessDecimals() {
         for (milli, text) in [(92_000, "92"), (92_500, "92.5"), (120_050, "120.05"), (97_003, "97.003")] {
             let song = Song(
                 title: "", key: .init(tonic: "G", mode: "major"), tempoMilliBpm: milli,
-                timeSignature: .init(beats: 6, unit: 8), parts: [], sections: [], clips: [], takes: [],
-                lines: [])
+                timeSignature: .init(beats: 6, unit: 8), parts: [], sections: [], arrangements: [],
+                activeArrangement: 0, clips: [], takes: [])
             XCTAssertEqual(song.tempo, text)
             XCTAssertEqual(song.summary, "G major · \(text) BPM · 6/8")
         }
@@ -413,5 +419,38 @@ final class LogicTests: XCTestCase {
         XCTAssertFalse(knob.takes("a", at: 0.2, place: 0.8))
         XCTAssertFalse(knob.takes("b", at: 0.2, place: 0.8))
         XCTAssertTrue(knob.takes("b", at: 0.79, place: 0.8))
+    }
+
+    func testNewSectionsAreNumbered() {
+        XCTAssertEqual(SectionKind.verse.name(after: []), "Verse 1")
+        XCTAssertEqual(SectionKind.verse.name(after: ["Verse 1", "Chorus 1"]), "Verse 2")
+        XCTAssertEqual(SectionKind.verse.name(after: ["Verse", "Verse 2"]), "Verse 3")
+        XCTAssertEqual(SectionKind.bridge.name(after: []), "Bridge")
+        XCTAssertEqual(SectionKind.bridge.name(after: ["Bridge"]), "Bridge 2")
+    }
+
+    func testThePromptFollowsThePlayhead() {
+        let first = [Cell(at: 0, chord: "G", words: "We left the"), Cell(at: 1, chord: "Em7", words: "porchlight")]
+        let second = [Cell(at: 1.75, words: "and"), Cell(at: 2, chord: "C", words: "went")]
+        var section = SongSection(id: 1, name: "Verse", firstBar: 1, bars: 4)
+        XCTAssertNil(Prompt.at(0, in: [section]))
+        section.phrases = [Phrase(cells: first), Phrase(cells: [Cell(at: 1.5)]), Phrase(cells: second)]
+        XCTAssertEqual(Prompt.at(0, in: [section]), Prompt(now: first, current: 0, next: second))
+        XCTAssertEqual(Prompt.at(1.2, in: [section]), Prompt(now: first, current: 1, next: second))
+        XCTAssertEqual(Prompt.at(1.75, in: [section]), Prompt(now: second, current: 0, next: []))
+        XCTAssertEqual(Prompt.at(40, in: [section]), Prompt(now: second, current: 1, next: []))
+        // Before the first words they are already up.
+        section.phrases = [Phrase(cells: second)]
+        XCTAssertEqual(Prompt.at(0, in: [section]), Prompt(now: second, current: nil, next: []))
+    }
+
+    func testALongLineIsReadInPieces() {
+        let words = ["We left the", "porchlight", "burning past the", "pine-line ridge,"]
+        let cells = words.enumerated().map { Cell(at: Double($0), chord: "G", words: $1) }
+        XCTAssertEqual(Phrase(cells: cells).screens, [Array(cells[..<2]), Array(cells[2...])])
+        XCTAssertEqual(Phrase(cells: Array(cells[..<2])).screens.count, 1)
+        XCTAssertEqual(Phrase(cells: [Cell(at: 0)]).screens, [])
+        let chords = (0..<8).map { Cell(at: Double($0), chord: "Em7") }
+        XCTAssertEqual(Phrase(cells: chords).screens, [chords])
     }
 }

@@ -131,6 +131,12 @@ public final class AppModel {
     public private(set) var song: Song?
     /// In playing order.
     public private(set) var sections: [SongSection] = []
+    /// The words and chords at the playhead; nil if the song has none.
+    public private(set) var prompt: Prompt?
+    /// The section whose words are being typed.
+    public var editingWords: SongSection.ID?
+    /// What the next thing added to the song will have as its id.
+    @ObservationIgnored private(set) var nextID: UInt64?
     /// Up to the end of its last section or recording.
     public private(set) var songBars = 0
     public private(set) var saveState = SaveState.saved
@@ -152,6 +158,7 @@ public final class AppModel {
     /// 0 is all band, 1 all me.
     public private(set) var balance = 0.5
     public private(set) var reverb = false
+    public private(set) var sectionCues = SectionCues.none
     /// Inputs heard in the headphones, counted from 0.
     public private(set) var heard: Set<Int> = []
 
@@ -181,8 +188,10 @@ public final class AppModel {
     @ObservationIgnored private var repeated: Range<UInt64>?
     @ObservationIgnored private var layout = SongFile.Layout(sections: [], clips: [])
     @ObservationIgnored private var page: TimelinePage?
+    /// A recording being dragged on the timeline.
+    var shaping: Shaping?
     /// Bars gone by at the playhead.
-    @ObservationIgnored private var playhead = 0.0
+    @ObservationIgnored private(set) var playhead = 0.0
     /// The bar the playhead was sent to, from 0, until it is there, and how
     /// long to wait for it.
     @ObservationIgnored private var heading: (bar: Int, seconds: Double)?
@@ -197,6 +206,11 @@ public final class AppModel {
     /// How long until it is given up on.
     @ObservationIgnored private var learningLeft = 0.0
     @ObservationIgnored private var pickups: [ControlID: Pickup] = [:]
+    /// Has a voice say something, without playing it: answers with the samples
+    /// and their rate, or with none.
+    @ObservationIgnored public var speak: ((String, @escaping @MainActor ([Float], Double) -> Void) -> Void)?
+    /// What the voice was asked to say already.
+    @ObservationIgnored private var spoken: Set<String> = []
     @ObservationIgnored private let engine: Engine?
     @ObservationIgnored private let settings: UserDefaults
     @ObservationIgnored private let labelFile: URL
@@ -223,6 +237,9 @@ public final class AppModel {
     private static let deviceKey = "audioDevice"
     private static let controlsKey = "keyboardControls"
     private static let songKey = "openSong"
+    private static let sectionCuesKey = "sectionCues"
+    /// The count goes this far; past it there are chimes.
+    private static let mostCounted = 12
     private static let runUpKey = "runUpBars"
     private static let recordInputsKey = "recordInputs"
     private static let recentKey = "recentSongs"
@@ -237,6 +254,8 @@ public final class AppModel {
         recordInputs = savedRecordInputs
         let saved = settings.integer(forKey: Self.runUpKey)
         if Self.runUps.contains(saved) { runUp = saved }
+        sectionCues = settings.string(forKey: Self.sectionCuesKey).flatMap(SectionCues.init) ?? .none
+        engine?.setSectionCues(sectionCues)
         listRecentSongs()
         engine?.onTake = { [weak self] report in
             MainActor.assumeIsolated { self?.takeEnded(report) }
@@ -339,6 +358,7 @@ public final class AppModel {
         let place = place(at: time)
         set(\.position, place.position)
         playhead = place.bars
+        set(\.prompt, .at(playhead, in: sections))
         if let heading {
             // Until the engine has moved it, the playhead is where it was.
             guard place.position.bar - 1 == heading.bar || heading.seconds <= 0 else {
@@ -456,10 +476,32 @@ public final class AppModel {
 
     // MARK: Recordings on the timeline
 
-    private func showRecordings() {
+    var shownPage: TimelinePage? { page }
+
+    /// From the bar the playhead is in.
+    var pageHere: TimelinePage? { file?.page(from: Int(playhead)) }
+    var beatsHere: Int { file?.beatsInBars(from: Int(playhead), count: 1)?.first ?? Meter.beatsPerBar }
+
+    func blocks(on page: TimelinePage) -> [RecordingBlock] {
+        guard let song else { return [] }
+        return RecordingBlock.all(song: song, layout: layout, page: page, waveforms: waveforms)
+    }
+
+    /// What a drag did from now on is undone apart from what it did before.
+    func endDrag() { file?.endDrag() }
+
+    func showRecordings() {
         showTakes()
-        guard let song, let page else { return set(\.recordings, []) }
-        set(\.recordings, RecordingBlock.all(song: song, layout: layout, page: page, waveforms: waveforms))
+        guard let page else { return set(\.recordings, []) }
+        var shown = blocks(on: page)
+        // As it would be if it were let go of now.
+        if let shaping, !shaping.givenUp, let shape = shaping.shape,
+            let index = shown.firstIndex(where: { $0.id == shaping.grip.block.id })
+        {
+            // Over what it would replace.
+            shown.append(shown.remove(at: index).shaped(shape, on: page))
+        }
+        set(\.recordings, shown)
     }
 
     private func showTakes() {
@@ -471,7 +513,7 @@ public final class AppModel {
     public func outline(of lane: TakeLane, on timeline: Timeline) -> [Quad] {
         timeline.background(
             beatsInBars: beatsInBars, parts: [BandPart(id: lane.id, name: lane.name, color: part.color)],
-            selected: 0, page: page, blocks: lane.block.map { [$0] } ?? [], waveforms: waveforms)
+            selected: 0, page: page, blocks: lane.blocks, waveforms: waveforms)
     }
 
     // MARK: Choosing bars, and takes for them
@@ -530,8 +572,9 @@ public final class AppModel {
     /// Has a take heard in the chosen bars, or without any wherever it was
     /// played.
     public func choose(take id: TakeLane.ID) {
-        guard let place = layout.takes.first(where: { $0.id == id }) else { return }
-        guard let stretch else { return choose(id, fromFrame: Double(place.start), toFrame: place.end) }
+        let places = layout.takes.filter { $0.id == id }
+        guard let first = places.map(\.start).min(), let last = places.map(\.end).max() else { return }
+        guard let stretch else { return choose(id, fromFrame: Double(first), toFrame: last) }
         guard let from = file?.page(from: stretch.lowerBound - 1), let to = file?.page(from: stretch.upperBound)
         else { return }
         choose(id, fromFrame: from.start, toFrame: to.start)
@@ -577,7 +620,7 @@ public final class AppModel {
         let playing = Set(layout.clips.map(\.id))
         let used = Set(song.clips.filter { playing.contains($0.id) }.map(\.take))
             .union(layout.takes.filter { $0.part == selectedPart }.map(\.id))
-        let shown = Set(recordings.flatMap(\.clips).map(\.take) + takes.filter { $0.block != nil }.map(\.id))
+        let shown = Set(recordings.flatMap(\.clips).map(\.take) + takes.filter { !$0.blocks.isEmpty }.map(\.id))
         let waiting = song.takes.filter {
             used.contains($0.id) && !(waveforms[$0.id] ?? Waveform(take: $0)).isRead
         }
@@ -809,6 +852,25 @@ public final class AppModel {
         engine?.setReverb(on ? Self.reverbLevel : 0)
     }
 
+    /// Chimes, or a voice that says the section's name and counts.
+    public func setSectionCues(_ cues: SectionCues) {
+        sectionCues = cues
+        settings.set(cues.rawValue, forKey: Self.sectionCuesKey)
+        engine?.setSectionCues(cues)
+        speakSections()
+    }
+
+    /// Until a word has been spoken, there is a chime in its place.
+    private func speakSections() {
+        guard sectionCues == .voice, let speak, let engine, !sections.isEmpty else { return }
+        for word in sections.map(\.name) + (2...Self.mostCounted).map(String.init)
+        where spoken.insert(word).inserted {
+            speak(word) { samples, rate in
+                if !samples.isEmpty { engine.addCueWord(word, samples: samples, sampleRate: rate) }
+            }
+        }
+    }
+
     private func sendHeadphones() {
         setBalance(balance)
         setReverb(reverb)
@@ -1037,7 +1099,9 @@ public final class AppModel {
         guard let file, let contents = file.contents() else { return nil }
         set(\.song, contents.song)
         layout = file.layout() ?? SongFile.Layout(sections: [], clips: [])
+        nextID = contents.nextId
         set(\.sections, layout.sections)
+        set(\.prompt, .at(playhead, in: sections))
         let sound = layout.clips.map(\.end).max().flatMap {
             file.place(atFrame: $0, sampleRate: SongFile.layoutRate)?.bars.rounded(.up)
         }
@@ -1053,6 +1117,7 @@ public final class AppModel {
         set(\.saveState, file.saveState)
         if !parts.contains(where: { $0.id == selectedPart }) { selectedPart = parts[0].id }
         giveSong(file)
+        speakSections()
         followSongRate()
         showBars()
         readOutlines()
@@ -1131,7 +1196,7 @@ public final class AppModel {
     }
 
     /// Returns whether the song changed.
-    @discardableResult private func change(_ make: (SongFile) -> SongFile.Problem?) -> Bool {
+    @discardableResult func change(_ make: (SongFile) -> SongFile.Problem?) -> Bool {
         guard let file else {
             say("Open a song first.")
             return false
@@ -1156,11 +1221,14 @@ public final class AppModel {
 
     /// Takes a tempo as typed, such as "92.5".
     public func setTempo(_ typed: String) {
+        guard let tempo = Self.tempo(typed) else { return say("A tempo is a number from 20 to 400.") }
+        change { $0.edit(.tempo(milliBpm: tempo), tempoOperations(tempo)) }
+    }
+
+    static func tempo(_ typed: String) -> Int? {
         let number = typed.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespaces)
-        guard let bpm = Double(number), (20...400).contains(bpm) else {
-            return say("A tempo is a number from 20 to 400.")
-        }
-        edit(.tempo(milliBpm: Int((bpm * 1000).rounded())))
+        guard let bpm = Double(number), (20...400).contains(bpm) else { return nil }
+        return Int((bpm * 1000).rounded())
     }
 
     public func setTitle(_ typed: String) {
@@ -1250,7 +1318,7 @@ public final class AppModel {
     }
 
     /// Says to stop first if a take is on its way.
-    private func notRecording() -> Bool {
+    func notRecording() -> Bool {
         if recording != .off {
             say("Stop recording first.")
         } else if keeping {
@@ -1748,7 +1816,8 @@ public final class AppModel {
 
     public func togglePalette() {
         guard !settingUp else { return }
-        palette = palette == nil ? Palette(parts: parts, sections: sections) : nil
+        palette = palette == nil
+            ? Palette(parts: parts, sections: sections, arrangements: arrangements.count) : nil
     }
 
     /// Handles a key wherever the focus is, and returns whether it did.
@@ -1770,6 +1839,7 @@ public final class AppModel {
         case .space: if !repeated { playOrStop() }
         case .record: if !repeated { recordOrStop() }
         case .retake: if !repeated { retake() }
+        case .escape where shaping != nil: giveUp()
         case .escape where stretch != nil && recording == .off: forgetBars()
         default: return false
         }
@@ -1807,12 +1877,28 @@ public final class AppModel {
             }
             setRepeats(!repeats)
             say(repeats ? "Record now repeats \(bars) until you stop. Each pass is a take." : "Record now plays \(bars) once.")
+        case .addSection(let kind):
+            lens = .write
+            add(kind)
+        case .duplicateSection(let id): sections.first { $0.id == id }.map(duplicate)
+        case .moveSection(let id, let places): sections.first { $0.id == id }.map { move($0, by: places) }
+        case .words(let id):
+            guard notRecording() else { return }
+            lens = .write
+            editingWords = id
+        case .slow(let id):
+            guard let section = sections.first(where: { $0.id == id }) else { return }
+            setSlowing(slowing(of: section) == nil ? 2 : nil, of: section)
+        case .newArrangement: addArrangement()
+        case .nudge(let how): nudge(how)
+        case .nextArrangement: useNextArrangement()
         case .nextSection: goToNextSection()
         case .previousSection: goToPreviousSection()
         case .showPlayhead:
             lens = .sculpt
             showPlayhead()
         case .reverb: setReverb(!reverb)
+        case .announce(let cues): setSectionCues(cues)
         case .setUp: setUp()
         case .foldTone:
             lens = .sculpt
@@ -1844,6 +1930,8 @@ public final class AppModel {
     private func report(_ outcome: Engine.Outcome, _ problem: String) {
         if !outcome.isOK { say("\(problem) \(outcome.text)") }
     }
+
+    func tell(_ text: String) { say(text) }
 
     private func say(_ text: String) {
         message = text.trimmingCharacters(in: .whitespaces)

@@ -80,6 +80,8 @@ public struct Song: Decodable, Equatable {
         /// Where in the recording it starts.
         public var sourceOffsetFrames: Int64
         public var gainCentiDb: Int
+        public var fadeInFrames: Int64
+        public var fadeOutFrames: Int64
     }
 
     /// A recording.
@@ -91,9 +93,29 @@ public struct Song: Decodable, Equatable {
         public var sampleRate: UInt32
     }
 
-    /// Words and chords.
-    public struct Line: Decodable, Equatable {
-        public var text: String
+    public struct TempoPoint: Decodable, Equatable {
+        public var tick: Int
+        public var milliBpm: Int
+        /// Left out if it holds this tempo until the next.
+        public var bend: Int?
+    }
+
+    public struct Signature: Decodable, Equatable {
+        public var tick: Int
+        public var beats: Int
+        public var unit: Int
+    }
+
+    public struct Section: Decodable, Equatable {
+        public var id: UInt64
+        public var name: String
+        public var lengthTicks: Int
+        /// Left out if it is the song's.
+        public var timeSignature: TimeSignature?
+        /// Changes inside it; left out if there are none.
+        public var signatures: [Signature]?
+        /// Its own; left out if it is the song's throughout.
+        public var tempo: [TempoPoint]?
     }
 
     public var title: String
@@ -101,15 +123,20 @@ public struct Song: Decodable, Equatable {
     public var tempoMilliBpm: Int
     public var timeSignature: TimeSignature
     public var parts: [Part]
-    public var sections: [Named]
+    public var sections: [Section]
+    public var arrangements: [Named]
+    public var activeArrangement: UInt64
+    /// Left out without one.
+    public var capo: Int?
     public var clips: [Clip]
     public var takes: [Take]
-    public var lines: [Line]
 
     /// Quarter notes a minute, without needless decimals.
-    public var tempo: String {
-        let whole = tempoMilliBpm / 1000
-        let rest = String(tempoMilliBpm % 1000 + 1000).dropFirst()
+    public var tempo: String { Self.tempo(tempoMilliBpm) }
+
+    static func tempo(_ milliBpm: Int) -> String {
+        let whole = milliBpm / 1000
+        let rest = String(milliBpm % 1000 + 1000).dropFirst()
         let decimals = String(rest.reversed().drop { $0 == "0" }.reversed())
         return decimals.isEmpty ? "\(whole)" : "\(whole).\(decimals)"
     }
@@ -134,6 +161,8 @@ public enum SongEdit: Equatable {
     case mute(BandPart, Bool)
     case solo(BandPart, Bool)
     case level(BandPart, centiDb: Int)
+    case renameSection(UInt64, String)
+    case capo(Int)
 
     /// Edits in a row that move the same control are undone together.
     var gesture: String? {
@@ -153,6 +182,8 @@ public enum SongEdit: Equatable {
         case .solo(let part, let on): "\(part.shortName) solo \(on ? "on" : "off")"
         case .level(let part, _): "\(part.shortName) level changed"
         case .setAside(_, let take): "Set aside \(take)"
+        case .renameSection: "Section renamed"
+        case .capo: "Capo changed"
         }
     }
 
@@ -166,6 +197,8 @@ public enum SongEdit: Equatable {
         case .solo(let part, let on): ["set_solo": ["part": part.id, "solo": on]]
         case .level(let part, let centiDb): ["set_level": ["part": part.id, "centi_db": centiDb]]
         case .setAside(let clip, _): ["remove_clip": ["clip": clip]]
+        case .renameSection(let id, let name): ["rename_section": ["section": id, "name": name] as [String: Any]]
+        case .capo(let fret): ["set_capo": fret]
         }
     }
 }
@@ -189,6 +222,7 @@ public final class SongFile: @unchecked Sendable {
     /// A song and what its file told about it.
     struct Contents: Decodable {
         var song: Song
+        var nextId: UInt64
         var undo: String?
         var redo: String?
         var recoveredEdits: Int
@@ -272,7 +306,12 @@ public final class SongFile: @unchecked Sendable {
     }
 
     func edit(_ edit: SongEdit) -> Problem? {
-        guard let data = try? JSONSerialization.data(withJSONObject: [edit.operation]) else {
+        self.edit(edit, [edit.operation])
+    }
+
+    /// `edit` as other `operations`, which do more than its own.
+    func edit(_ edit: SongEdit, _ operations: [[String: Any]]) -> Problem? {
+        guard let data = try? JSONSerialization.data(withJSONObject: operations) else {
             return Problem(code: TONEWOOD_SONG_BAD_ARGUMENT, text: "")
         }
         let operations = String(decoding: data, as: UTF8.self)
@@ -283,6 +322,27 @@ public final class SongFile: @unchecked Sendable {
                 tonewood_song_edit(handle, edit.label, operations, $0)
             }
         }
+    }
+
+    /// Shapes recordings that are one to the eye. With a `gesture`, edits in a
+    /// row are undone together until `endDrag`.
+    func shape(_ clips: [UInt64], _ shape: Shape, name: String, gesture: String?) -> Problem? {
+        Self.problem {
+            tonewood_song_shape(handle, gesture, shape.label(for: name), clips, UInt32(clips.count), shape.json, $0)
+        }
+    }
+
+    /// Changes which sections follow one another. Each keeps its own bars of
+    /// every recording.
+    func arrange(_ edit: SectionEdit, in arrangement: UInt64) -> Problem? {
+        guard let data = try? JSONSerialization.data(withJSONObject: edit.operations(in: arrangement)) else {
+            return Problem(code: TONEWOOD_SONG_BAD_ARGUMENT, text: "")
+        }
+        return Self.problem { tonewood_song_arrange(handle, edit.label, String(decoding: data, as: UTF8.self), $0) }
+    }
+
+    func setWords(_ text: String, of section: SongSection) -> Problem? {
+        Self.problem { tonewood_song_set_words(handle, "Words changed", section.id, text, $0) }
     }
 
     /// What moves a control from now on is undone apart from what did before.

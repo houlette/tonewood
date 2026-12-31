@@ -218,6 +218,15 @@ final class AppModelTests: XCTestCase {
                 XCTAssertEqual(model.parts.first { $0.id == id }?.level, 1, command.title)
             case .quieter(let id):
                 XCTAssertEqual(model.parts.first { $0.id == id }?.level, 0, command.title)
+            case .nudge(let how):
+                // Changed, or told why not.
+                XCTAssertTrue(model.message != nil || model.recordingHere != nil || how == .takeOut, command.title)
+            case .newArrangement:
+                XCTAssertEqual(model.arrangement?.name, "B")
+            case .addSection(let kind):
+                XCTAssertTrue(model.sections.last?.name.hasPrefix(kind.rawValue) ?? false, command.title)
+            case .announce(let cues):
+                XCTAssertEqual(model.sectionCues, cues)
             case .go(let lens):
                 XCTAssertEqual(model.lens, lens)
             default:
@@ -225,6 +234,37 @@ final class AppModelTests: XCTestCase {
                 XCTAssertFalse(before == after, command.title)
             }
         }
+    }
+
+    func testTheVoiceSaysEachNameOnceAndTheChoiceIsRemembered() async throws {
+        let model = try makeModel()
+        var asked: [String] = []
+        var answers: [@MainActor ([Float], Double) -> Void] = []
+        model.speak = {
+            asked.append($0)
+            answers.append($1)
+        }
+        try await openSimulated(model)
+        model.newSong(at: try songURL("Announced"))
+        try await wait(model, "a song") { model.song != nil }
+        model.setSectionCues(.voice)
+        XCTAssertEqual(asked, [], "there is nothing to announce")
+        model.add(.verse)
+        model.add(.chorus)
+        try await wait(model, "sections") { model.sections.count == 2 }
+        let names = model.sections.map(\.name)
+        XCTAssertEqual(Set(asked), Set(names + (2...12).map(String.init)))
+        XCTAssertEqual(asked.count, 13)
+        // One that worked, and one that did not.
+        answers[0]([Float](repeating: 0.1, count: 4_000), 22_050)
+        answers[1]([], 0)
+        model.add(.verse)
+        try await wait(model, "a third") { model.sections.count == 3 }
+        XCTAssertEqual(asked.count, 14)
+        XCTAssertNil(model.message)
+        XCTAssertEqual(try makeModel().sectionCues, .voice)
+        model.setSectionCues(.none)
+        XCTAssertEqual(try makeModel().sectionCues, .none)
     }
 
     // MARK: Songs
@@ -1103,6 +1143,134 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(AppModel(engine: nil, settings: settings, labelFile: labelFile).controls, ControlMap())
     }
 
+    func testASectionHasItsOwnTempoTimeAndEnding() async throws {
+        let model = try makeModel()
+        model.newSong(at: try songURL("Feel"))
+        try await wait(model, "a song") { model.song != nil }
+        model.add(.verse)
+        model.add(.outro)
+        var verse: SongSection { model.sections[0] }
+        var outro: SongSection { model.sections[1] }
+        func points(_ index: Int) -> [[Int?]] {
+            (model.song?.sections[index].tempo ?? []).map { [$0.tick, $0.milliBpm, $0.bend] }
+        }
+        XCTAssertEqual(model.details(of: verse), "")
+        model.setTempo(faster: 4, of: verse)
+        XCTAssertEqual(points(0), [[0, 124_000, nil]])
+        XCTAssertEqual(model.details(of: verse), "124 bpm")
+        model.setSlowing(2, of: outro)
+        XCTAssertEqual(points(1), [[0, 120_000, nil], [7_680, 120_000, 0], [15_360, 90_000, nil]])
+        XCTAssertEqual(model.slowing(of: outro), 2)
+        XCTAssertFalse(model.hasOwnTempo(outro))
+        XCTAssertEqual(model.undoLabel, "Outro ending changed")
+
+        // They go along with the song's, in one step.
+        model.setTempo("100")
+        XCTAssertEqual(points(0), [[0, 104_000, nil]])
+        XCTAssertEqual(points(1), [[0, 100_000, nil], [7_680, 100_000, 0], [15_360, 75_000, nil]])
+        model.undo()
+        XCTAssertEqual(points(0), [[0, 124_000, nil]])
+        XCTAssertEqual(model.song?.tempo, "120")
+
+        // Seven bars and a short one; the next section is one bar line on.
+        model.setLastBar(.init(beats: 2, unit: 4), of: verse)
+        XCTAssertEqual(model.song?.sections[0].lengthTicks, 7 * 3_840 + 1_920)
+        XCTAssertEqual([verse.bars, outro.firstBar], [8, 9])
+        XCTAssertEqual(model.details(of: verse), "last bar 2/4, 124 bpm")
+        model.setSlowing(4, of: verse)
+        XCTAssertEqual(points(0).map { $0[0] }, [0, 4 * 3_840, 7 * 3_840 + 1_920])
+        // Longer or shorter, the end stays the end.
+        model.setBars(3, of: verse)
+        XCTAssertEqual(model.song?.sections[0].lengthTicks, 2 * 3_840 + 1_920)
+        XCTAssertEqual(model.slowing(of: verse), 3)
+        XCTAssertEqual(points(0).map { $0[0] }, [0, 2 * 3_840 + 1_920])
+        XCTAssertEqual([verse.bars, outro.firstBar], [3, 4])
+        model.setBars(1, of: verse)
+        XCTAssertNil(model.lastBar(of: verse))
+        XCTAssertEqual(verse.bars, 1)
+        model.setLastBar(.init(beats: 3, unit: 4), of: verse)
+        XCTAssertEqual(model.message, "Verse 1 is only one bar. Change its time instead.")
+
+        model.setTime(.init(beats: 6, unit: 8), of: outro)
+        XCTAssertEqual(model.song?.sections[1].lengthTicks, 4 * 2_880)
+        XCTAssertEqual(outro.bars, 4)
+        XCTAssertEqual(model.slowing(of: outro), 2)
+        model.setTime(nil, of: outro)
+        XCTAssertNil(model.time(of: outro))
+        model.setTempo("fast", of: outro)
+        XCTAssertEqual(model.message, "A tempo is a number from 20 to 400.")
+        model.setTempo("92,5", of: outro)
+        XCTAssertEqual(model.tempo(of: outro), "92.5")
+        model.setTempo(nil, of: outro)
+        model.run(.slow(outro.id))
+        XCTAssertEqual(points(1), [])
+        model.run(.slow(outro.id))
+        XCTAssertEqual(points(1).count, 3)
+    }
+
+    func testSectionsAreMovedWithTheirRecordingsAndWords() async throws {
+        let model = try makeModel()
+        try await openSimulated(model)
+        model.add(.verse)
+        XCTAssertEqual(model.message, "Open a song first.")
+        model.newSong(at: try songURL("Sections"))
+        try await wait(model, "a song") { model.song != nil }
+        model.setTempo("240")
+        // Recorded first, and only then divided.
+        model.recordOrStop()
+        try await wait(model, "bar 4") { model.recording == .on && model.position.bar >= 4 }
+        model.recordOrStop()
+        try await wait(model, "recorded") { model.recording == .off && model.recordings.count == 1 }
+        model.add(.turnaround)
+        model.add(.chorus)
+        XCTAssertEqual(model.sections.map(\.name), ["Turnaround", "Chorus 1"])
+        XCTAssertEqual(model.sections.map(\.firstBar), [1, 3])
+        XCTAssertEqual(model.recordings[0].clips.count, 1, "nothing is cut yet")
+
+        model.setCapo(2)
+        XCTAssertTrue(model.setWords("[G]We left the [D]light", of: model.sections[1]))
+        XCTAssertEqual(model.sections[1].phrases[0].cells.map(\.at), [2, 4])
+        XCTAssertEqual(model.prompt?.now.first?.chord, "G")
+        XCTAssertFalse(model.setWords("[X]We", of: model.sections[1]))
+        XCTAssertTrue(model.message?.contains("chords start with a letter") ?? false, model.message ?? "none")
+        model.setCapo(0)
+        XCTAssertEqual(model.sections[1].words, "[A]We left the [E]light")
+
+        model.choose(bars: 1, to: 2)
+        model.addArrangement()
+        XCTAssertEqual(model.arrangement?.name, "B")
+        model.move(model.sections[1].id, to: model.sections[0].id)
+        XCTAssertEqual(model.sections.map(\.name), ["Chorus 1", "Turnaround"])
+        XCTAssertNil(model.stretch, "other bars are there now")
+        XCTAssertEqual(model.sections[0].phrases[0].cells.map(\.at), [0, 2])
+        XCTAssertEqual(model.song?.clips.count, 2)
+        XCTAssertEqual(model.takes.count, 1)
+        XCTAssertEqual(model.takes[0].blocks.count, 2)
+        XCTAssertEqual(Set(model.takes[0].blocks.map(\.id)).count, 2)
+        XCTAssertEqual(model.takes[0].heard.last?.lowerBound ?? 0, 8, accuracy: 0.02)
+
+        // The other arrangement is as it was.
+        model.useNextArrangement()
+        XCTAssertEqual(model.arrangement?.name, "A")
+        XCTAssertEqual(model.sections.map(\.name), ["Turnaround", "Chorus 1"])
+        model.duplicate(model.sections[0])
+        XCTAssertEqual(model.sections.map(\.firstBar), [1, 3, 5])
+        model.rename(model.sections[1], to: " Again ")
+        XCTAssertEqual(model.sections[1].name, "Again")
+        model.setBars(1, of: model.sections[1])
+        XCTAssertEqual(model.sections.map(\.firstBar), [1, 3, 4])
+        model.delete(model.sections[1])
+        XCTAssertEqual(model.sections.map(\.name), ["Turnaround", "Chorus 1"])
+        XCTAssertEqual(model.undoLabel, "Deleted Again")
+        model.deleteArrangement()
+        XCTAssertEqual(model.arrangements.map(\.name), ["B"])
+        model.deleteArrangement()
+        XCTAssertEqual(model.message, "There is only one arrangement.")
+        while model.undoLabel != nil { model.undo() }
+        XCTAssertEqual(model.sections, [])
+        XCTAssertNil(model.prompt)
+    }
+
     func testStoppingBeforeTheChosenBarsChangesNothing() async throws {
         let model = try await studio("Early")
         model.choose(bars: 4, to: 5)
@@ -1316,6 +1484,115 @@ final class AppModelTests: XCTestCase {
         model.newSong(at: try songURL("Empty"))
         try await wait(model, "another") { model.song?.title == "Empty" }
         XCTAssertEqual(model.recordings, [])
+    }
+
+    func testTheCursorDoesWhatThePlaceItIsAtSays() async throws {
+        let model = try makeModel()
+        model.openSong(at: try await recordedSong("Shaped", rates: [48_000]))
+        try await wait(model, "opened") { model.song != nil }
+        // One bar, 100 points wide, in the first of six lanes.
+        let timeline = Timeline(width: 1200, height: 600)
+        let block = { try XCTUnwrap(model.recordings.first) }
+        let clip = { try XCTUnwrap(model.song?.clips.first) }
+        func drag(_ from: (Double, Double), _ to: (Double, Double), freely: Bool = false, letGo: Bool = true) throws {
+            let grip = try XCTUnwrap(model.grip(atX: from.0, y: from.1, on: timeline))
+            // In more than one step, as a hand does.
+            let half = ((from.0 + to.0) / 2, (from.1 + to.1) / 2)
+            model.drag(grip, from: from, to: half, on: timeline, freely: freely)
+            model.drag(grip, from: from, to: to, on: timeline, freely: freely)
+            if letGo { model.letGo() }
+        }
+        let handles: [(Double, Double, Grip.Handle?)] = [
+            (3, 8, .fadeIn), (97, 8, .fadeOut), (3, 80, .start), (97, 80, .end), (50, 59, .level),
+            (50, 8, .move), (50, 80, .move), (150, 50, nil), (50, 150, nil), (-1, 50, nil), (50, 700, nil),
+        ]
+        for (x, y, handle) in handles {
+            XCTAssertEqual(model.grip(atX: x, y: y, on: timeline)?.handle, handle, "\(x), \(y)")
+        }
+        let old = model.song
+
+        // Two beats and a bit later is two beats, seen before it is let go of.
+        try drag((50, 80), (107, 85), letGo: false)
+        XCTAssertEqual(try block().from, 0.5, accuracy: 1e-6)
+        XCTAssertEqual(model.held?.handle, .move)
+        XCTAssertNotNil(model.dragText)
+        XCTAssertEqual(model.song, old, "not changed yet")
+        model.letGo()
+        XCTAssertNil(model.held)
+        XCTAssertEqual(try block().from, 0.5, accuracy: 1e-6)
+        XCTAssertEqual(try block().to, 1.5, accuracy: 1e-6)
+        XCTAssertEqual(model.undoLabel, "Moved Take 3000")
+        XCTAssertNil(model.message)
+        // Back to where it was with Escape, whatever the hand still does.
+        try drag((100, 80), (300, 80), letGo: false)
+        XCTAssertTrue(model.press(.escape, typing: false))
+        XCTAssertEqual(try block().from, 0.5, accuracy: 1e-6)
+        let grip = Grip(handle: .move, block: try block())
+        model.drag(grip, from: (100, 80), to: (400, 80), on: timeline)
+        model.letGo()
+        XCTAssertEqual(try block().from, 0.5, accuracy: 1e-6)
+        // Not to the beat with Option.
+        try drag((100, 80), (107, 80), freely: true)
+        XCTAssertEqual(try block().from, 0.57, accuracy: 1e-3)
+        model.undo()
+        model.undo()
+        XCTAssertEqual(try block().from, 0)
+
+        // Its last beat goes, and comes back; there is no more than that.
+        try drag((97, 80), (70, 80))
+        XCTAssertEqual(try block().to, 0.75, accuracy: 1e-6)
+        try drag((72, 80), (190, 80))
+        XCTAssertEqual(try block().to, 1, accuracy: 1e-6)
+        // A quarter of a second is an eighth of the bar.
+        try drag((3, 8), (12.5, 8), letGo: false)
+        XCTAssertEqual(model.dragText, "Fade in 0.25 s")
+        model.letGo()
+        XCTAssertEqual(Double(try clip().fadeInFrames), 12_000, accuracy: 2)
+        // Heard as it moves, and one undo step.
+        try drag((50, 59), (50, 79), letGo: false)
+        XCTAssertEqual(try clip().gainCentiDb, -500)
+        XCTAssertEqual(model.dragText, "−5.0 dB")
+        model.letGo()
+        model.undo()
+        XCTAssertEqual(try clip().gainCentiDb, 0)
+        try drag((50, 59), (50, 79), letGo: false)
+        XCTAssertTrue(model.press(.escape, typing: false))
+        model.letGo()
+        XCTAssertEqual(try clip().gainCentiDb, 0)
+
+        model.split(try block(), atX: 52, on: timeline)
+        XCTAssertEqual(model.recordings.map(\.from), [0, 0.5])
+        model.takeOut(try block())
+        // It fades in just before the beat now that it begins there.
+        XCTAssertEqual(model.recordings.count, 1)
+        XCTAssertEqual(try block().from, 0.495, accuracy: 1e-3)
+        XCTAssertEqual(model.song?.takes.count, 1)
+        // Drawn out over all of it again, as it was recorded.
+        try drag((53, 80), (3, 80))
+        XCTAssertEqual(model.recordings.map(\.from), [0])
+    }
+
+    func testTheRecordingAtThePlayheadIsChangedFromTheKeyboard() async throws {
+        let model = try makeModel()
+        model.nudge(.split)
+        XCTAssertNotNil(model.message)
+        model.openSong(at: try await recordedSong("Nudged", rates: [48_000]))
+        try await wait(model, "opened") { model.song != nil && model.message == nil }
+        XCTAssertEqual(model.recordingHere?.title, "Take 3000")
+        model.nudge(.louder)
+        model.nudge(.louder)
+        model.nudge(.softer)
+        XCTAssertEqual(model.song?.clips.first?.gainCentiDb, 100)
+        model.nudge(.later)
+        XCTAssertEqual(model.recordings.first?.from ?? 0, 0.25, accuracy: 1e-6)
+        // Nothing is at the playhead now.
+        XCTAssertNil(model.recordingHere)
+        model.nudge(.earlier)
+        XCTAssertEqual(model.message, "There is no recording of Vocals at the playhead.")
+        model.undo()
+        model.nudge(.takeOut)
+        XCTAssertEqual(model.song?.clips.count, 0)
+        XCTAssertEqual(model.song?.takes.count, 1)
     }
 
     /// Intro 4 bars, Verse 16, Chorus 8: in 4/4 at 240, a bar a second.

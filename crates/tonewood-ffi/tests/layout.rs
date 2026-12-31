@@ -4,7 +4,7 @@ mod common;
 
 use std::ffi::CStr;
 use std::path::Path;
-use std::ptr::null_mut;
+use std::ptr::{null, null_mut};
 
 use common::*;
 use serde_json::{json, Value};
@@ -215,4 +215,123 @@ fn a_recording_that_cannot_be_played_says_why() {
     }
     drop(song);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn sections_keep_their_bars_and_words_when_moved() {
+    let dir = temp("arrange");
+    let audio = vec![0.25; 48_000 * 8];
+    let (song, take) = recorded(&dir, &audio, SampleRate::Hz48000);
+    let verse = section(&song, "Verse", 2);
+    let chorus = section(&song, "Chorus", 2);
+    let (label, typed) = (cstr("Words"), cstr("[G]We left\nand [C]went"));
+    let words = |song: *const TonewoodSong, section, text| {
+        // SAFETY: valid pointers, or null.
+        answer(|r| unsafe { tonewood_song_set_words(song, label.as_ptr(), section, text, r) })
+    };
+    words(song.0, chorus, typed.as_ptr()).expect("words");
+    let cells = |section: usize| layout(&song)["sections"][section]["phrases"].clone();
+    let first = json!({"at": 2.0, "chord": "G", "words": "We left"});
+    assert_eq!(cells(1)[0]["cells"], json!([first]));
+    assert_eq!(cells(1)[1]["cells"][0]["at"], json!(2.75));
+    assert_eq!(layout(&song)["takes"].as_array().expect("takes").len(), 1);
+
+    let arrangement = &song.json()["song"]["active_arrangement"];
+    let edit = json!([{"move_section": {
+        "arrangement": arrangement, "section": chorus, "to_index": 0}}]);
+    let edit = cstr(&edit.to_string());
+    let arrange = |song: *const TonewoodSong| {
+        // SAFETY: valid pointers, or null.
+        answer(|r| unsafe { tonewood_song_arrange(song, label.as_ptr(), edit.as_ptr(), r) })
+    };
+    arrange(song.0).expect("moved");
+    let laid = layout(&song);
+    assert_eq!(laid["sections"][0]["id"], json!(chorus));
+    assert_eq!(laid["sections"][1]["id"], json!(verse));
+    assert_eq!(cells(0)[0]["cells"][0]["at"], json!(0.0));
+    assert_eq!(cells(0)[1]["cells"][0]["at"], json!(0.75));
+    assert_eq!(
+        laid["sections"][0]["words"],
+        json!("[G]We left\nand [C]went")
+    );
+    let takes = laid["takes"].as_array().expect("takes");
+    assert_eq!(takes.len(), 2, "in two pieces: {takes:?}");
+    assert!(takes.iter().all(|t| t["id"] == json!(take)));
+
+    let code = |answer: Answer| answer.expect_err("refused").0;
+    let bad = TONEWOOD_SONG_BAD_ARGUMENT;
+    assert_eq!(code(arrange(null_mut())), bad);
+    assert_eq!(code(words(song.0, verse, null_mut())), bad);
+    assert_ne!(code(words(song.0, 999, typed.as_ptr())), TONEWOOD_SONG_OK);
+}
+
+#[test]
+fn a_recording_is_shaped_where_the_layout_shows_it() {
+    let dir = temp("shape");
+    let audio = vec![0.25; 44_100 * 8];
+    let (song, _) = recorded(&dir, &audio, SampleRate::Hz44100);
+    let clips = |song: &Song| layout(song)["clips"].as_array().expect("clips").clone();
+    let id = clips(&song)[0]["id"].as_u64().expect("its id");
+    let label = cstr("Shaped");
+    let shape = |song: *const TonewoodSong, gesture: Option<&str>, ids: &[u64], shape: Value| {
+        let (gesture, shape) = (gesture.map(cstr), cstr(&shape.to_string()));
+        let gesture = gesture.as_ref().map_or(null(), |g| g.as_ptr());
+        // SAFETY: valid pointers, or null.
+        answer(|r| unsafe {
+            tonewood_song_shape(
+                song,
+                gesture,
+                label.as_ptr(),
+                ids.as_ptr(),
+                ids.len() as u32,
+                shape.as_ptr(),
+                r,
+            )
+        })
+    };
+    // Whatever rate it was recorded at, frames are those of the layout.
+    let second = f64::from(TONEWOOD_LAYOUT_RATE);
+    let place = |song: &Song, index: usize| {
+        let clip = &clips(song)[index];
+        ["start", "end"].map(|k| (clip[k].as_f64().expect(k) / second * 100.0).round() / 100.0)
+    };
+    assert_eq!(place(&song, 0), [0.0, 8.0]);
+    let frame = |seconds: f64| (seconds * second) as u64;
+    shape(
+        song.0,
+        None,
+        &[id],
+        json!({"move": {"from": 0, "to": frame(2.0)}}),
+    )
+    .expect("moved");
+    assert_eq!(place(&song, 0), [2.0, 10.0]);
+    shape(song.0, None, &[id], json!({"end": frame(9.0)})).expect("trimmed");
+    assert_eq!(place(&song, 0), [2.0, 9.0]);
+    shape(song.0, None, &[id], json!({"split": frame(4.0)})).expect("split");
+    assert_eq!([place(&song, 0), place(&song, 1)], [[2.0, 4.0], [4.0, 9.0]]);
+    // One drag, one undo step.
+    for gain in [-100, -200, -300] {
+        shape(song.0, Some("level"), &[id], json!({"gain": gain})).expect("softer");
+    }
+    // SAFETY: an open song.
+    let undo = || answer(|r| unsafe { tonewood_song_undo(song.0, 0, r) });
+    undo().expect("undone");
+    assert_eq!(song.json()["song"]["clips"][0]["gain_centi_db"], json!(0));
+    undo().expect("undone");
+    assert_eq!(clips(&song).len(), 1);
+    shape(song.0, None, &[id], json!("remove")).expect("taken off");
+    assert_eq!(clips(&song).len(), 0);
+
+    let code = |answer: Answer| answer.expect_err("refused").0;
+    let bad = TONEWOOD_SONG_BAD_ARGUMENT;
+    assert_eq!(code(shape(null(), None, &[id], json!("remove"))), bad);
+    assert_eq!(code(shape(song.0, None, &[id], json!("fold"))), bad);
+    assert_ne!(
+        code(shape(song.0, None, &[id], json!("remove"))),
+        TONEWOOD_SONG_OK
+    );
+    assert_ne!(
+        code(shape(song.0, None, &[], json!("remove"))),
+        TONEWOOD_SONG_OK
+    );
 }

@@ -47,6 +47,7 @@ pub mod section_cue;
 pub mod signal;
 pub mod smoothing;
 pub mod spectrum;
+mod spoken;
 pub mod studio_room;
 pub mod synth;
 pub mod tempo_map;
@@ -128,12 +129,13 @@ pub use rotary::{
 };
 pub use sample_rate::{InvalidSampleRateError, SampleRate};
 pub use saturation::{Saturation, Saturator, Warmth, SAT_BLEND, SAT_DRIVE_DB, SAT_OUTPUT_DB};
-pub use section_cue::{SectionCues, SpokenCues};
+pub use section_cue::{CueVoice, SectionCues, SpokenCues};
 pub use signal::{write_dirac_impulse, FolkChordSynthesizer, SineGenerator};
 pub use smoothing::OnePoleSmoother;
 pub use spectrum::{
     spectrum_hz, Averaging, Spectrum, SpectrumAnalyzer, SPECTRUM_HZ, SPECTRUM_POINTS,
 };
+pub use spoken::cue_word;
 pub use studio_room::{StudioRoom, StudioRooms};
 pub use synth::{
     Synth, SynthEnvelope, SynthFilter, SynthFilterKind, SynthLfo, SynthOscillator, SynthPreset,

@@ -28,6 +28,8 @@ pub enum Op {
         unit: u32,
     },
     SetStudioRoom(#[serde(deserialize_with = "room")] StudioRoom),
+    /// The fret of the capo that chords are shown for; 0 is none.
+    SetCapo(u32),
 
     /// Creates a section at `index` of an arrangement's order.
     AddSection {
@@ -268,6 +270,11 @@ pub enum Op {
         at: Position,
         source_offset_frames: u64,
         length_frames: u64,
+    },
+    /// Says where all the pieces of a take lie.
+    SetTakeHomes {
+        take: Id,
+        homes: Vec<Home>,
     },
     /// Drops a take no clip uses from the list. The file stays.
     RemoveTake {
@@ -686,6 +693,7 @@ pub(crate) fn perform(
     match op.clone() {
         Op::SetTitle(title) => song.header.title = title,
         Op::SetStudioRoom(room) => song.header.studio_room = Some(room.name().to_string()),
+        Op::SetCapo(fret) => song.header.capo = (fret > 0).then_some(fret),
         Op::SetKey { tonic, mode } => {
             song.header.key.tonic = tonic;
             song.header.key.mode = mode;
@@ -1034,6 +1042,7 @@ pub(crate) fn perform(
             sample_rate,
             channels,
             home: None,
+            more_homes: Vec::new(),
             extra: Extra::new(),
         }),
         Op::SetTakeHome {
@@ -1043,13 +1052,21 @@ pub(crate) fn perform(
             source_offset_frames,
             length_frames,
         } => {
-            take(song, t)?.home = Some(Home {
+            let take = take(song, t)?;
+            take.more_homes.clear();
+            take.home = Some(Home {
                 part,
                 at,
                 source_offset_frames,
                 length_frames,
                 extra: Extra::new(),
             });
+        }
+        Op::SetTakeHomes { take: t, homes } => {
+            let mut homes = homes.into_iter();
+            let take = take(song, t)?;
+            take.home = homes.next();
+            take.more_homes = homes.collect();
         }
         Op::RenameTake { take: t, name } => take(song, t)?.name = name,
         Op::RemoveTake { take: t } => {

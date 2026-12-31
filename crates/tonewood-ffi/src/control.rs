@@ -2,6 +2,7 @@
 //! and MIDI. The session's own rules decide what is allowed; this only carries
 //! commands to them and their answers back.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -9,7 +10,10 @@ use std::sync::{Arc, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use tonewood_dsp::{ClickRouting, SampleRate, TempoMap, WavBitDepth, WavError, WavSpec};
+use tonewood_dsp::{
+    cue_word, ClickRouting, SampleRate, SectionCues, SpokenCues, TempoMap, WavBitDepth, WavError,
+    WavSpec,
+};
 use tonewood_kernel::session::{
     Fault, RecordError, SessionController, SessionError, SessionSong, TransportClock,
 };
@@ -27,6 +31,8 @@ use crate::publish::{event, Lists};
 use crate::sim::{self, SimConfig, SimDevice};
 use crate::types::*;
 
+/// The highest beat that is counted aloud.
+const MOST_COUNTED: u32 = 32;
 const TICK: Duration = Duration::from_millis(3);
 /// How often a hardware device is examined for changes it did not announce.
 const DEVICE_POLL: Duration = Duration::from_millis(50);
@@ -74,14 +80,70 @@ fn labels_differ(aliases: &IoAliases, uid: &str, in_force: &MonitorSettings) -> 
         || outputs.any(|(ch, &role)| aliases.output_role(uid, ch) != role)
 }
 
-/// The tempo of `song`'s active arrangement.
-fn map_of(song: Option<&SongRef>, rate_hz: u32) -> Result<Option<TempoMap>, String> {
+fn timeline_of(song: Option<&SongRef>, rate_hz: u32) -> Result<Option<Timeline>, String> {
     let Some(SongRef { song, .. }) = song else {
         return Ok(None);
     };
     let rate = SampleRate::try_from_hz(rate_hz).map_err(|e| e.to_string())?;
-    let timeline = Timeline::new(song, song.header.active_arrangement, rate)?;
-    Ok(Some(timeline.map().clone()))
+    Timeline::new(song, song.header.active_arrangement, rate).map(Some)
+}
+
+/// The tempo of `song`'s active arrangement.
+fn map_of(song: Option<&SongRef>, rate_hz: u32) -> Result<Option<TempoMap>, String> {
+    let timeline = timeline_of(song, rate_hz)?;
+    Ok(timeline.map(|t| t.map().clone()))
+}
+
+/// Something the app had the system's voice say.
+struct Word {
+    samples: Vec<f32>,
+    rate_hz: u32,
+    /// As last asked for: at this rate, and nothing if it is silent.
+    made: Option<(SampleRate, Option<Arc<[f32]>>)>,
+}
+
+/// What announces the sections in the headphones.
+#[derive(Default)]
+struct Announcer {
+    kind: u32,
+    words: HashMap<String, Word>,
+}
+
+impl Announcer {
+    fn say(&mut self, text: &str, rate: SampleRate) -> Option<Arc<[f32]>> {
+        let word = self.words.get_mut(text)?;
+        if !matches!(&word.made, Some((at, _)) if *at == rate) {
+            word.made = Some((rate, cue_word(&word.samples, word.rate_hz, rate)));
+        }
+        word.made.as_ref().and_then(|(_, sound)| sound.clone())
+    }
+
+    fn cues(&mut self, song: &SongRef, timeline: &Timeline) -> Option<SectionCues> {
+        if self.kind == TONEWOOD_CUES_OFF {
+            return None;
+        }
+        let map = timeline.map();
+        let rate = map.sample_rate();
+        let mut starts = timeline.section_starts();
+        if let Some(looped) = song.looped {
+            // What follows a loop is not what comes next.
+            starts.retain(|&tick| map.sample_of(tick) < looped.to());
+        }
+        let spoken = (self.kind == TONEWOOD_CUES_SPOKEN).then(|| SpokenCues {
+            names: (timeline.sections().iter())
+                .map(|placed| {
+                    let section = song.song.section(placed.section)?;
+                    self.say(&section.name, rate)
+                })
+                .collect(),
+            counts: (2..=MOST_COUNTED)
+                .map(|n| self.say(&n.to_string(), rate))
+                .collect(),
+        });
+        let mut cues = SectionCues::new(map, &starts, spoken.as_ref());
+        cues.set_enabled(true);
+        Some(cues)
+    }
 }
 
 fn monitor_code(error: MonitorError) -> i32 {
@@ -311,8 +373,9 @@ pub(crate) struct Control {
     loading: bool,
     /// Counts the songs started afresh; see [`Key`].
     turns: u64,
-    /// The open session has not been given the song's tempo yet.
+    /// The open session has not been given the song's tempo and cues yet.
     tempo_due: bool,
+    announcer: Announcer,
     aliases: IoAliases,
     /// Canonical path of the file last loaded or saved, if it existed: the only
     /// existing file that may be replaced.
@@ -365,6 +428,7 @@ impl Control {
             loading: false,
             turns: 0,
             tempo_due: false,
+            announcer: Announcer::default(),
             aliases: IoAliases::new(),
             alias_file: None,
             lists: Lists::default(),
@@ -456,6 +520,26 @@ impl Control {
                 let outcome = self.send_tempo();
                 self.load_song();
                 outcome
+            }
+            Command::Cues(kind) => {
+                self.announcer.kind = kind;
+                self.tempo_due = true;
+                self.send_tempo()
+            }
+            Command::CueWord {
+                text,
+                rate_hz,
+                samples,
+            } => {
+                let word = Word {
+                    samples,
+                    rate_hz,
+                    made: None,
+                };
+                self.announcer.words.insert(text, word);
+                // Once for all that come together, on the next tick.
+                self.tempo_due |= self.announcer.kind == TONEWOOD_CUES_SPOKEN;
+                ok()
             }
             Command::Arm(path) => self.arm(path),
             Command::PunchIn => match self.punch_in(id, None) {
@@ -557,7 +641,7 @@ impl Control {
         }
     }
 
-    /// Gives the open session the song's tempo map. A session that is too busy
+    /// Gives the open session the song's tempo map and section cues. A session that is too busy
     /// to take it gets it on a later tick; without one there is nothing to do.
     fn send_tempo(&mut self) -> Outcome {
         let Some(open) = self.open.as_mut().filter(|o| o.fault.is_none()) else {
@@ -566,11 +650,18 @@ impl Control {
         if !std::mem::take(&mut self.tempo_due) {
             return ok();
         }
-        let map = match map_of(self.song.as_ref(), open.rate_hz) {
-            Ok(map) => map,
+        let timeline = match timeline_of(self.song.as_ref(), open.rate_hz) {
+            Ok(timeline) => timeline,
             Err(e) => return refused(TONEWOOD_CODE_SESSION_ERROR, e),
         };
-        match open.device.controller().set_tempo_map(map) {
+        let cues = (self.song.as_ref().zip(timeline.as_ref()))
+            .and_then(|(song, timeline)| self.announcer.cues(song, timeline));
+        let map = timeline.map(|t| t.map().clone());
+        let controller = open.device.controller();
+        let sent = controller
+            .set_tempo_map(map)
+            .and_then(|()| controller.set_section_cues(cues));
+        match sent {
             Ok(()) => ok(),
             Err(SessionError::Busy) => {
                 self.tempo_due = true;
