@@ -1,5 +1,9 @@
 import XCTest
 
+#if canImport(AVFAudio)
+import AVFAudio
+#endif
+
 @testable import TonewoodShell
 
 /// The app's model driving the real engine on its simulated device, whose
@@ -125,6 +129,51 @@ final class AppModelTests: XCTestCase {
         try await wait(model, "the click") { model.level.verdict == .good }
         XCTAssertNil(model.message)
     }
+
+    #if canImport(AVFAudio)
+    /// On the Mac's own mic and speakers. Only if asked for, as it uses the mic:
+    /// `TONEWOOD_MAC_AUDIO=1 swift test --filter OwnMic`. The recording is deleted.
+    func testATakeWithTheMacsOwnMicPlaysOnItsSpeakers() async throws {
+        guard ProcessInfo.processInfo.environment["TONEWOOD_MAC_AUDIO"] == "1" else {
+            throw XCTSkip("TONEWOOD_MAC_AUDIO is not 1")
+        }
+        let model = try makeModel(try XCTUnwrap(Engine(simulated: false)))
+        try await wait(model, "listed") { !model.devices.isEmpty }
+        guard let speakers = model.devices.first(where: { $0.uid == "BuiltInSpeakerDevice" }),
+            let mic = model.devices.first(where: { $0.uid == "BuiltInMicrophoneDevice" })
+        else { throw XCTSkip("this Mac has no speakers and mic of its own") }
+        model.use(speakers)
+        try await wait(model, "speakers open") { model.isReady }
+        XCTAssertTrue(model.hasNoInputs)
+        model.use(mic: mic)
+        try await wait(model, "joined") { model.isReady && model.mic == mic }
+        model.setUse(.input(.mic), channel: 0)
+        try await wait(model, "a mic") { model.isReady && model.inputKind(0) == .mic }
+        for channel in 0..<speakers.outputs {
+            model.setUse(.output(.speakers), channel: Int(channel))
+            try await wait(model, "speakers") { model.isReady && model.outputRole(Int(channel)) == .speakers }
+        }
+        try await wait(model, "speakers on") { model.speakerState == "Speakers on" }
+
+        model.newSong(at: try songURL("Own mic"))
+        try await wait(model, "a song") { model.song != nil && model.isReady }
+        model.recordOrStop()
+        try await wait(model, "recording") { model.recording == .on && model.position.beat > 2 }
+        XCTAssertEqual(model.speakerState, "Speakers off", "the mic would hear them")
+        model.recordOrStop()
+        try await wait(model, "recorded") { model.recording == .off }
+        XCTAssertEqual(model.song?.takes.count, 1, model.message ?? "none")
+        try await wait(model, "its outline") { model.outlinesRead >= 1 }
+        XCTAssertGreaterThan(try loudest(inTakeOf: model), 0, "silent: may the terminal use the mic?")
+        try await wait(model, "speakers on again") { model.speakerState == "Speakers on" }
+        model.goToStart()
+        model.playOrStop()
+        try await wait(model, "playing") { model.playing && model.position.beat > 1 }
+        model.playOrStop()
+        try await wait(model, "stopped") { !model.playing }
+        XCTAssertNil(model.notice)
+    }
+    #endif
 
     func testHearingAnInputEndsWhenItIsRelabelled() async throws {
         let model = try makeModel()
@@ -796,6 +845,19 @@ final class AppModelTests: XCTestCase {
         model.setTempo("240")
         return model
     }
+
+    #if canImport(AVFAudio)
+    /// The highest sample of the only recording in the song's folder.
+    private func loudest(inTakeOf model: AppModel) throws -> Float {
+        let all = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil)?.allObjects as? [URL]
+        let file = try AVAudioFile(forReading: XCTUnwrap(all?.first { $0.pathExtension == "wav" }))
+        let sound = try XCTUnwrap(
+            AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)))
+        try file.read(into: sound)
+        let samples = UnsafeBufferPointer(start: sound.floatChannelData?[0], count: Int(sound.frameLength))
+        return samples.reduce(0) { max($0, abs($1)) }
+    }
+    #endif
 
     private func files(of model: AppModel) throws -> [String] {
         let pool = try XCTUnwrap(model.songURL).appendingPathComponent("Audio")

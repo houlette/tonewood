@@ -16,7 +16,7 @@ use tonewood_kernel::{
     midi_input, ClockAnchor, InputAlias, InputKind, IoAliases, LatchReason, MidiMessage,
     OutputAlias, OutputRole, PortAction, MAX_MIDI_PORTS,
 };
-use tonewood_macos::{DeviceInfo, HardwareConfig, HardwareSession, MidiHub};
+use tonewood_macos::{pair_uid, DeviceInfo, HardwareConfig, HardwareSession, MidiHub};
 
 const DEFAULT_TONE_DBFS: f64 = -40.0;
 const DEFAULT_PING_DBFS: f64 = -30.0;
@@ -110,20 +110,55 @@ fn parse_channel(flag: &str, value: &str) -> Result<usize, String> {
 }
 
 /// The device named by `--device`, or the only one with inputs and outputs.
+/// `--mic` names another one to take the inputs from.
 fn pick_device(args: &Args) -> Result<DeviceInfo, String> {
     let devices = tonewood_macos::devices().map_err(|e| e.to_string())?;
-    let found = match args.get("--device") {
-        Some(uid) => devices.iter().find(|d| d.uid == uid),
+    choose(&devices, args.get("--device"), args.get("--mic"))
+}
+
+fn choose(
+    devices: &[DeviceInfo],
+    device: Option<&str>,
+    mic: Option<&str>,
+) -> Result<DeviceInfo, String> {
+    let named = |uid: &str| devices.iter().find(|d| d.uid == uid).cloned();
+    if let Some(mic) = mic {
+        let output = device.ok_or("--mic also needs --device <UID>, the device to play through")?;
+        let output = named(output).ok_or_else(|| format!("no device with UID {output}"))?;
+        let mic = named(mic).ok_or_else(|| format!("no device with UID {mic}"))?;
+        if output.output_channels == 0 || output.input_channels > 0 || mic.input_channels == 0 {
+            return Err(format!(
+                "--mic joins a device with outputs only and one with inputs; {} has {} in / {} \
+                 out and {} has {} in",
+                output.name,
+                output.input_channels,
+                output.output_channels,
+                mic.name,
+                mic.input_channels
+            ));
+        }
+        return Ok(DeviceInfo {
+            uid: pair_uid(&output.uid, &mic.uid),
+            name: format!("{} with {}", output.name, mic.name),
+            input_channels: mic.input_channels,
+            input_latency: mic.input_latency,
+            ..output
+        });
+    }
+    let found = match device {
+        Some(uid) => named(uid),
         None => {
             let mut duplex = devices
                 .iter()
                 .filter(|d| d.input_channels > 0 && d.output_channels > 0);
-            duplex.next().filter(|_| duplex.next().is_none())
+            duplex.next().filter(|_| duplex.next().is_none()).cloned()
         }
     };
-    found
-        .cloned()
-        .ok_or_else(|| "choose a device with --device <UID> (see `daw-cli devices`)".to_string())
+    found.ok_or_else(|| {
+        "choose a device with --device <UID>, and a mic that is a device of its own with --mic \
+         <UID> (see `daw-cli devices`)"
+            .to_string()
+    })
 }
 
 fn channel_in_range(channel: usize, count: u32, what: &str) -> Result<(), String> {
@@ -173,7 +208,11 @@ fn open(args: &Args, device: &DeviceInfo, capture: Vec<usize>) -> Result<Hardwar
     let info = session.info();
     println!(
         "Opened {} at {} Hz, {} frame buffer, {} in / {} out",
-        info.name, info.sample_rate, info.buffer_frames, info.input_channels, info.output_channels
+        device.name,
+        info.sample_rate,
+        info.buffer_frames,
+        info.input_channels,
+        info.output_channels
     );
     Ok(session)
 }
@@ -319,6 +358,7 @@ fn io_label_cmd(args: &[String]) -> Result<(), String> {
         &["--motu-template"],
         &[
             "--device",
+            "--mic",
             "--aliases",
             "--input",
             "--output",
@@ -398,6 +438,7 @@ fn tone_cmd(args: &[String]) -> Result<(), String> {
         &[],
         &[
             "--device",
+            "--mic",
             "--aliases",
             "--output",
             "--level",
@@ -461,6 +502,7 @@ fn latency_cmd(args: &[String]) -> Result<(), String> {
         &[],
         &[
             "--device",
+            "--mic",
             "--aliases",
             "--output",
             "--input",
@@ -565,6 +607,7 @@ fn latch_test_cmd(args: &[String]) -> Result<(), String> {
         &[],
         &[
             "--device",
+            "--mic",
             "--aliases",
             "--input",
             "--level",
@@ -658,6 +701,7 @@ fn record_cmd(args: &[String]) -> Result<(), String> {
         &["--monitor"],
         &[
             "--device",
+            "--mic",
             "--aliases",
             "--input",
             "--output-file",
@@ -878,7 +922,8 @@ Hardware commands (macOS only; channel numbers start at 1):
   daw-cli latch-test --input M [--level -40]
   daw-cli record --input M[,M..] --output-file PATH [--secs 10] [--monitor]
   daw-cli midi-monitor [--secs S]
-  Audio commands also take --device UID, --rate 48000, --buffer 64 and --aliases PATH.";
+  Audio commands also take --device UID, --mic UID (a mic that is a device of its own, such as
+  the Mac's), --rate 48000, --buffer 64 and --aliases PATH.";
 
 #[cfg(test)]
 mod tests {
@@ -919,6 +964,31 @@ mod tests {
         label.role = Some(OutputRole::Mains);
         label_output(&mut aliases, "d", &label);
         assert_eq!(aliases.output_role("d", 0), OutputRole::Mains);
+    }
+
+    #[test]
+    fn a_mic_of_its_own_joins_an_output() {
+        let device = |uid: &str, inputs, outputs| DeviceInfo {
+            uid: uid.into(),
+            input_channels: inputs,
+            output_channels: outputs,
+            ..DeviceInfo::default()
+        };
+        let mac = [device("mic", 1, 0), device("speakers", 0, 2)];
+        let pair = choose(&mac, Some("speakers"), Some("mic")).expect("joined");
+        assert_eq!(pair.uid, pair_uid("speakers", "mic"));
+        assert_eq!((pair.input_channels, pair.output_channels), (1, 2));
+        assert!(choose(&mac, None, None).is_err(), "neither does both");
+        assert!(choose(&mac, None, Some("mic")).is_err());
+        assert!(choose(&mac, Some("mic"), Some("speakers")).is_err());
+        assert!(choose(&mac, Some("speakers"), Some("gone")).is_err());
+
+        let with_motu = [mac[0].clone(), mac[1].clone(), device("motu", 10, 14)];
+        assert_eq!(
+            choose(&with_motu, None, None).expect("only one").uid,
+            "motu"
+        );
+        assert!(choose(&with_motu, Some("motu"), Some("mic")).is_err());
     }
 
     #[test]
