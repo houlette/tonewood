@@ -409,6 +409,12 @@ impl Modulation {
         }
     }
 
+    /// Where in the song the next frame is taken to be, in quarter notes.
+    #[nonblocking]
+    pub fn beat(&self) -> f64 {
+        self.clock.beat
+    }
+
     /// The settings, with every value inside its range.
     #[nonblocking]
     pub fn settings(&self) -> ModulationSettings {
@@ -512,12 +518,21 @@ impl Modulation {
     /// Starts afresh with the current settings and tempo, at beat 0.
     #[nonblocking]
     pub fn reset(&mut self) {
+        self.start_at(0.0);
+    }
+
+    /// Starts afresh as [`Self::reset`] does, but at `beat`, in quarter notes.
+    /// A wave in time with the song is where it belongs at once. Non-finite
+    /// values count as 0.
+    #[nonblocking]
+    pub fn start_at(&mut self, beat: f64) {
         self.empty = false;
         self.rest();
         self.lead = self.target;
         self.values = self.target;
         let clock = &mut self.clock;
-        (clock.beat, clock.free) = (0.0, 0.0);
+        clock.beat = if beat.is_finite() { beat } else { 0.0 };
+        clock.free = 0.0;
         (clock.off, clock.lead) = (0.0, 0.0);
     }
 }

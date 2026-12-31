@@ -239,7 +239,7 @@ fn random_op(rng: &mut Rng, song: &Song) -> Option<Op> {
                 .pick(&[lane, song.parts.first().map(|p| p.id)])
                 .flatten()?,
             index: (n % 2 == 0).then_some(n as usize % 3),
-            kind: EffectKind::ALL[n as usize % 6],
+            kind: EffectKind::ALL[n as usize % EffectKind::ALL.len()],
             settings: Default::default(),
         },
         45 => Op::SetEffect {

@@ -18,10 +18,12 @@ use std::sync::Arc;
 
 use rtsan_standalone::nonblocking;
 use tonewood_dsp::{
-    Band, BandKind, ChannelDelay, ChannelReverb, Character, Compression, Compressor, DeEsser,
-    DeEssing, DelayLine, DelaySettings, DelayTime, Dynamics, NoteFeel, NoteLength, OnePoleSmoother,
-    ParametricEq, Placement, PlanarAudioBuffer, ReverbKind, ReverbSettings, SampleRate, Saturation,
-    Saturator, TempoMap, Warmth, MAX_EQ_BANDS,
+    Amp, AmpKind, AmpSettings, Band, BandKind, ChannelDelay, ChannelReverb, Character, Compression,
+    Compressor, DeEsser, DeEssing, DelayLine, DelaySettings, DelayTime, DrumGate, Dynamics, Gain,
+    GainSettings, Gating, ModKind, ModRate, Modulation, ModulationSettings, NoteFeel, NoteLength,
+    OnePoleSmoother, ParametricEq, Placement, PlanarAudioBuffer, ReverbKind, ReverbSettings,
+    SampleRate, Saturation, Saturator, Shaping, TempoMap, TransientShaper, Warmth, MAX_EQ_BANDS,
+    TICKS_PER_QUARTER,
 };
 use tonewood_kernel::{SeqCell, SharedProcessor, DEFAULT_SMOOTHING_MS};
 use tonewood_project::effects::{MAX_EFFECTS, MAX_EFFECT_VALUES};
@@ -32,6 +34,9 @@ use crate::looped::{place, Loop};
 
 /// The tempo is looked at whenever the song reaches a multiple of this frame.
 const TEMPO_STEP: i64 = 64;
+/// A wave this far from the song's beat, in quarter notes, is put right: after a
+/// loop, or an edit of the tempo. Rounding alone never gets that far.
+const OFF_BEAT: f64 = 1.0e-3;
 /// A removed effect has faded out by then.
 const FADE_OUT_SECS: f64 = 0.1;
 /// Dry and wet are mixed this many frames at a time.
@@ -198,20 +203,28 @@ impl Setting {
         }
     }
 
+    /// What the settings `note` and `feel`, always the first two, say; `None`
+    /// for `free`.
+    #[nonblocking]
+    fn note(&self) -> Option<(NoteLength, NoteFeel)> {
+        let length = match self.values[0] {
+            1 => NoteLength::Half,
+            2 => NoteLength::Quarter,
+            3 => NoteLength::Eighth,
+            4 => NoteLength::Sixteenth,
+            _ => return None,
+        };
+        let feels = [NoteFeel::Straight, NoteFeel::Dotted, NoteFeel::Triplet];
+        Some((length, self.choice(1, &feels)))
+    }
+
     #[nonblocking]
     fn delay(&self) -> DelaySettings {
-        let feel = self.choice(
-            1,
-            &[NoteFeel::Straight, NoteFeel::Dotted, NoteFeel::Triplet],
-        );
         DelaySettings {
             on: self.on,
-            time: match self.values[0] {
-                1 => DelayTime::Note(NoteLength::Half, feel),
-                2 => DelayTime::Note(NoteLength::Quarter, feel),
-                3 => DelayTime::Note(NoteLength::Eighth, feel),
-                4 => DelayTime::Note(NoteLength::Sixteenth, feel),
-                _ => DelayTime::Ms(self.at(2, 1000.0)),
+            time: match self.note() {
+                Some((length, feel)) => DelayTime::Note(length, feel),
+                None => DelayTime::Ms(self.at(2, 1000.0)),
             },
             feedback: self.at(3, 1000.0),
             low_cut_hz: self.at(4, 100.0),
@@ -237,9 +250,89 @@ impl Setting {
         }
     }
 
+    #[nonblocking]
+    fn gating(&self) -> Gating {
+        Gating {
+            on: self.on,
+            threshold_db: self.at(0, 100.0),
+            hysteresis_db: self.at(1, 100.0),
+            ratio: self.at(2, 1000.0),
+            most_db: self.at(3, 100.0),
+            attack_ms: self.at(4, 1000.0),
+            hold_ms: self.at(5, 1000.0),
+            release_ms: self.at(6, 1000.0),
+            key_low_cut_hz: self.at(7, 100.0),
+            key_high_cut_hz: self.at(8, 100.0),
+            listen: false,
+        }
+    }
+
+    #[nonblocking]
+    fn shaping(&self) -> Shaping {
+        Shaping {
+            on: self.on,
+            attack_db: self.at(0, 100.0),
+            sustain_db: self.at(1, 100.0),
+            attack_ms: self.at(2, 1000.0),
+            sustain_ms: self.at(3, 1000.0),
+            output_db: self.at(4, 100.0),
+        }
+    }
+
+    #[nonblocking]
+    fn amp(&self) -> AmpSettings {
+        AmpSettings {
+            on: self.on,
+            kind: self.choice(0, &AmpKind::ALL),
+            gain: self.at(1, 1000.0),
+            bass_db: self.at(2, 100.0),
+            mid_db: self.at(3, 100.0),
+            treble_db: self.at(4, 100.0),
+            output_db: self.at(5, 100.0),
+        }
+    }
+
+    /// Of a chorus, phaser or tremolo.
+    #[nonblocking]
+    fn modulation(&self) -> ModulationSettings {
+        let last = self.at(5, 1000.0);
+        let (kind, feedback, shape) = match self.kind {
+            EffectKind::Phaser => (ModKind::Phaser, last, 0.0),
+            EffectKind::Tremolo => (ModKind::Tremolo, 0.0, last),
+            _ => (ModKind::Chorus, 0.0, 0.0),
+        };
+        ModulationSettings {
+            on: self.on,
+            kind,
+            rate: match self.note() {
+                Some((length, feel)) => ModRate::Note(length, feel),
+                None => ModRate::Hz(self.at(2, 1000.0)),
+            },
+            depth: self.at(3, 1000.0),
+            width: self.at(4, 1000.0),
+            feedback,
+            shape,
+            blend: self.share(),
+        }
+    }
+
+    #[nonblocking]
+    fn gain(&self) -> GainSettings {
+        GainSettings {
+            on: self.on,
+            gain_db: self.at(0, 100.0),
+            trim_db: [self.at(1, 100.0), self.at(2, 100.0)],
+            invert: [self.values[3] != 0, self.values[4] != 0],
+        }
+    }
+
     /// Whether what it makes depends on the tempo.
     pub fn follows_tempo(&self) -> bool {
-        self.kind == EffectKind::Delay && matches!(self.delay().time, DelayTime::Note(..))
+        let can = matches!(
+            self.kind,
+            EffectKind::Delay | EffectKind::Chorus | EffectKind::Phaser | EffectKind::Tremolo
+        );
+        can && self.note().is_some()
     }
 
     /// How long it goes on sounding after what goes into it, at `bpm` or
@@ -251,6 +344,9 @@ impl Setting {
         match self.kind {
             EffectKind::Delay => self.delay().tail_secs(bpm),
             EffectKind::Reverb => self.reverb().tail_secs(),
+            EffectKind::Chorus | EffectKind::Phaser | EffectKind::Tremolo => {
+                self.modulation().tail_secs()
+            }
             _ => 0.0,
         }
     }
@@ -264,6 +360,11 @@ enum Unit {
     Saturator(Box<Saturator>),
     Delay(Box<ChannelDelay>),
     Reverb(Box<ChannelReverb>),
+    DrumGate(Box<DrumGate>),
+    TransientShaper(Box<TransientShaper>),
+    Amp(Box<Amp>),
+    Modulation(Box<Modulation>),
+    Gain(Box<Gain>),
 }
 
 impl Unit {
@@ -280,6 +381,15 @@ impl Unit {
             // The tempo is set before the first frame.
             EffectKind::Delay => Self::Delay(Box::new(ChannelDelay::new(rate, s.delay(), 120.0))),
             EffectKind::Reverb => Self::Reverb(Box::new(ChannelReverb::new(rate, s.reverb()))),
+            EffectKind::DrumGate => Self::DrumGate(Box::new(DrumGate::new(rate, s.gating()))),
+            EffectKind::TransientShaper => {
+                Self::TransientShaper(Box::new(TransientShaper::new(rate, s.shaping())))
+            }
+            EffectKind::Amp => Self::Amp(Box::new(Amp::new(rate, s.amp()))),
+            EffectKind::Chorus | EffectKind::Phaser | EffectKind::Tremolo => {
+                Self::Modulation(Box::new(Modulation::new(rate, s.modulation(), 120.0)))
+            }
+            EffectKind::Gain => Self::Gain(Box::new(Gain::new(rate, s.gain()))),
         };
         new.set(s);
         new.reset();
@@ -290,13 +400,17 @@ impl Unit {
     fn latency(&self) -> usize {
         match self {
             Self::Saturator(x) => x.latency_frames(),
+            Self::Amp(x) => x.latency_frames(),
             _ => 0,
         }
     }
 
     /// Whether it does the mixing of dry and wet itself.
     fn blends(&self) -> bool {
-        matches!(self, Self::Saturator(_) | Self::Delay(_) | Self::Reverb(_))
+        matches!(
+            self,
+            Self::Saturator(_) | Self::Delay(_) | Self::Reverb(_) | Self::Modulation(_)
+        )
     }
 
     #[nonblocking]
@@ -315,13 +429,38 @@ impl Unit {
             Self::Saturator(x) => x.set(s.saturation()),
             Self::Delay(x) => x.set(s.delay()),
             Self::Reverb(x) => x.set(s.reverb()),
+            Self::DrumGate(x) => x.set(s.gating()),
+            Self::TransientShaper(x) => x.set(s.shaping()),
+            Self::Amp(x) => x.set(s.amp()),
+            Self::Modulation(x) => x.set(s.modulation()),
+            Self::Gain(x) => x.set(s.gain()),
         }
     }
 
     #[nonblocking]
     fn set_bpm(&mut self, bpm: f64) {
-        if let Self::Delay(x) = self {
-            x.set_bpm(bpm);
+        match self {
+            Self::Delay(x) => x.set_bpm(bpm),
+            Self::Modulation(x) => x.set_bpm(bpm),
+            _ => {}
+        }
+    }
+
+    /// Nothing of it sounds, and the song is at `beat`.
+    #[nonblocking]
+    fn start_at(&mut self, beat: f64) {
+        if let Self::Modulation(x) = self {
+            x.start_at(beat);
+        }
+    }
+
+    /// The song is at `beat`, if that is not where it was going to be anyway.
+    #[nonblocking]
+    fn keep_to(&mut self, beat: f64) {
+        if let Self::Modulation(x) = self {
+            if (x.beat() - beat).abs() > OFF_BEAT {
+                x.set_beat(beat);
+            }
         }
     }
 
@@ -334,6 +473,11 @@ impl Unit {
             Self::Saturator(x) => x.process(left, right),
             Self::Delay(x) => x.process(left, right),
             Self::Reverb(x) => x.process(left, right),
+            Self::DrumGate(x) => x.process(left, right),
+            Self::TransientShaper(x) => x.process(left, right),
+            Self::Amp(x) => x.process(left, right),
+            Self::Modulation(x) => x.process(left, right),
+            Self::Gain(x) => x.process(left, right),
         }
     }
 
@@ -346,12 +490,32 @@ impl Unit {
             Self::Saturator(x) => x.reset(),
             Self::Delay(x) => x.reset(),
             Self::Reverb(x) => x.reset(),
+            Self::DrumGate(x) => x.reset(),
+            Self::TransientShaper(x) => x.reset(),
+            Self::Amp(x) => x.reset(),
+            Self::Modulation(x) => x.reset(),
+            Self::Gain(x) => x.reset(),
         }
     }
 }
 
+/// Where the song is at the next frame.
+#[derive(Clone, Copy)]
+struct Moment {
+    bpm: f64,
+    /// In quarter notes.
+    beat: f64,
+    /// Whether it is at a multiple of [`TEMPO_STEP`]. Only then may a wave be
+    /// put right, so that the block size makes no difference.
+    on_step: bool,
+}
+
 struct State {
     unit: Unit,
+    /// The dry sound, as late as the wet, unless the unit does the mixing.
+    dry: DelayLine,
+    /// The unit has been told where the song is.
+    placed: bool,
     /// The [`SharedEffect::revision`] it is set to.
     revision: u32,
     /// Is to forget everything, and to settle, before the next frame.
@@ -401,7 +565,9 @@ impl SharedEffect {
             idle: AtomicBool::new(false),
             fade_out: (FADE_OUT_SECS * rate.as_f64()) as usize,
             state: UnsafeCell::new(State {
+                dry: DelayLine::new(2, if unit.blends() { 0 } else { latency }),
                 unit,
+                placed: false,
                 revision: 0,
                 fresh: !sounding,
                 primed: latency == 0,
@@ -466,23 +632,33 @@ impl SharedEffect {
         state.quiet = 0;
     }
 
-    /// Processes the next frames in place, at a tempo of `bpm` if there is one
-    /// to follow.
+    /// Processes the next frames in place, which come at `moment` if there is a
+    /// tempo to follow.
     ///
     /// # Safety
     /// One thread at a time, as for [`SharedProcessor::process`].
     #[nonblocking]
-    unsafe fn process(&self, bpm: Option<f64>, left: &mut [f32], right: &mut [f32]) {
+    unsafe fn process(&self, moment: Option<Moment>, left: &mut [f32], right: &mut [f32]) {
         // SAFETY: the caller sees to it that nothing else uses it.
         let state = unsafe { &mut *self.state.get() };
-        if let Some(bpm) = bpm.filter(|&bpm| bpm != state.bpm) {
-            state.bpm = bpm;
-            state.unit.set_bpm(bpm);
+        if let Some(now) = moment {
+            if now.bpm != state.bpm {
+                state.bpm = now.bpm;
+                state.unit.set_bpm(now.bpm);
+            }
+            if !state.placed {
+                state.placed = true;
+                state.unit.start_at(now.beat);
+            } else if now.on_step && !state.fresh {
+                state.unit.keep_to(now.beat);
+            }
         }
         self.take_setting(state);
         if state.fresh {
             state.fresh = false;
             state.unit.reset();
+            state.unit.start_at(moment.map_or(0.0, |now| now.beat));
+            state.dry.reset();
             state.share.set_target_immediate(state.target);
         }
         if !state.on && !self.idle.load(Ordering::Relaxed) {
@@ -492,7 +668,8 @@ impl SharedEffect {
             }
         }
         let all_wet = state.target == 1.0 && state.share.current() == 1.0;
-        if state.unit.blends() || all_wet {
+        // The dry sound has to be kept if it comes out later.
+        if state.unit.blends() || (all_wet && self.latency == 0) {
             state.unit.process(left, right);
             return;
         }
@@ -501,7 +678,16 @@ impl SharedEffect {
             let [dry_left, dry_right] = &mut dry;
             dry_left[..left.len()].copy_from_slice(left);
             dry_right[..right.len()].copy_from_slice(right);
+            for (channel, dry) in [&mut *dry_left, &mut *dry_right].into_iter().enumerate() {
+                state
+                    .dry
+                    .process_channel_in_place(channel, &mut dry[..left.len()]);
+            }
+            state.dry.commit_block(left.len());
             state.unit.process(left, right);
+            if all_wet {
+                continue;
+            }
             let dry = dry_left.iter().zip(dry_right.iter());
             for ((l, r), (dry_l, dry_r)) in left.iter_mut().zip(right).zip(dry) {
                 let share = f64::from(state.share.next_value(state.target));
@@ -514,6 +700,15 @@ impl SharedEffect {
     }
 }
 
+/// Where the song is at `frame`, in quarter notes: between two ticks too.
+#[nonblocking]
+fn beat_at(tempo: &TempoMap, frame: i64) -> f64 {
+    let tick = tempo.tick_at(frame);
+    let (from, to) = (tempo.sample_of(tick), tempo.sample_of(tick + 1));
+    let into = (frame - from) as f64 / (to - from).max(1) as f64;
+    (tick as f64 + into) / TICKS_PER_QUARTER as f64
+}
+
 /// The effects of one lane or part in one plan, one after another. It gives
 /// out a frame when it has been given [`Self::latency`] more after it.
 pub(crate) struct Chain {
@@ -522,6 +717,8 @@ pub(crate) struct Chain {
     /// Set if an effect follows the tempo.
     tempo: Option<Arc<TempoMap>>,
     looped: Option<Loop>,
+    /// Has an effect that may keep to the song's beat.
+    has_waves: bool,
     /// The position whose frame goes into it next.
     clock: UnsafeCell<i64>,
 }
@@ -545,6 +742,10 @@ impl Chain {
     ) -> Self {
         Self {
             latency: effects.iter().map(|e| e.latency).sum(),
+            has_waves: effects.iter().any(|e| {
+                use EffectKind::{Chorus, Phaser, Tremolo};
+                matches!(e.kind, Chorus | Phaser | Tremolo)
+            }),
             effects,
             tempo,
             looped,
@@ -635,11 +836,24 @@ impl Chain {
             let into = frame.rem_euclid(TEMPO_STEP);
             let n = (frames - done).min((TEMPO_STEP - into).min(run) as usize);
             let bpm = tempo.bpm_at(tempo.tick_at(frame - into));
+            let on_step = into == 0;
+            let beat = match self.has_waves && (on_step || done == 0) {
+                true => beat_at(tempo, frame),
+                false => 0.0,
+            };
+            // What comes to an effect is as late as those before it are.
+            let mut late = 0;
             let part = done..done + n;
             for effect in effects {
                 let (left, right) = (&mut left[part.clone()], &mut right[part.clone()]);
+                let moment = Moment {
+                    bpm,
+                    beat: beat - late as f64 * bpm / 60.0 / tempo.sample_rate().as_f64(),
+                    on_step,
+                };
                 // SAFETY: as this function.
-                unsafe { effect.process(Some(bpm), left, right) };
+                unsafe { effect.process(Some(moment), left, right) };
+                late += effect.latency;
             }
             *clock += n as i64;
             done += n;
@@ -885,6 +1099,34 @@ mod tests {
         assert_eq!(s.saturation(), Saturation::default());
         let s = setting(EffectKind::Delay, &[]);
         assert_eq!(s.delay(), DelaySettings::default());
+        let s = setting(EffectKind::DrumGate, &[]);
+        assert_eq!(s.gating(), Gating::default());
+        let s = setting(EffectKind::TransientShaper, &[]);
+        assert_eq!(s.shaping(), Shaping::default());
+        for (name, kind) in ["clean", "crunch", "lead", "bass"]
+            .into_iter()
+            .zip(AmpKind::ALL)
+        {
+            let s = setting(EffectKind::Amp, &[("character", name.into())]);
+            let want = AmpSettings {
+                kind,
+                ..Default::default()
+            };
+            assert_eq!(s.amp(), want);
+        }
+        for (effect, kind) in [
+            (EffectKind::Chorus, ModKind::Chorus),
+            (EffectKind::Phaser, ModKind::Phaser),
+            (EffectKind::Tremolo, ModKind::Tremolo),
+        ] {
+            let s = setting(effect, &[]);
+            assert_eq!(s.modulation(), ModulationSettings::of(kind));
+            assert!(!s.follows_tempo());
+            assert!(setting(effect, &[("note", "half".into())]).follows_tempo());
+        }
+        let s = setting(EffectKind::Gain, &[]);
+        assert_eq!(s.gain(), GainSettings::default());
+        assert!(!s.follows_tempo());
         let s = setting(EffectKind::Eq, &[]);
         let q = 0.707;
         assert_eq!(
@@ -959,6 +1201,113 @@ mod tests {
         assert_eq!((d.time, d.feedback), (DelayTime::Ms(333.5), 0.5));
         assert_eq!((d.ping_pong, d.duck_release_ms), (true, 90.0));
         assert_eq!(Setting::unpack(s.kind, &s.pack()), s);
+        let s = setting(
+            EffectKind::DrumGate,
+            &[
+                ("threshold_centi_db", (-4150).into()),
+                ("hysteresis_centi_db", 350.into()),
+                ("ratio", 2500.into()),
+                ("most_centi_db", 1850.into()),
+                ("attack_us", 250.into()),
+                ("hold_us", 80_500.into()),
+                ("release_us", 120_250.into()),
+                ("key_low_cut_centi_hz", 8_050.into()),
+                ("key_high_cut_centi_hz", 400_050.into()),
+            ],
+        );
+        let gating = Gating {
+            on: true,
+            threshold_db: -41.5,
+            hysteresis_db: 3.5,
+            ratio: 2.5,
+            most_db: 18.5,
+            attack_ms: 0.25,
+            hold_ms: 80.5,
+            release_ms: 120.25,
+            key_low_cut_hz: 80.5,
+            key_high_cut_hz: 4000.5,
+            listen: false,
+        };
+        assert_eq!(s.gating(), gating);
+        let s = setting(
+            EffectKind::TransientShaper,
+            &[
+                ("attack_centi_db", 650.into()),
+                ("sustain_centi_db", (-350).into()),
+                ("attack_us", 12_500.into()),
+                ("sustain_us", 450_500.into()),
+                ("output_centi_db", (-250).into()),
+            ],
+        );
+        let shaping = Shaping {
+            on: true,
+            attack_db: 6.5,
+            sustain_db: -3.5,
+            attack_ms: 12.5,
+            sustain_ms: 450.5,
+            output_db: -2.5,
+        };
+        assert_eq!(s.shaping(), shaping);
+        let s = setting(
+            EffectKind::Amp,
+            &[
+                ("character", "lead".into()),
+                ("gain", 7_500.into()),
+                ("bass_centi_db", 150.into()),
+                ("mid_centi_db", (-250).into()),
+                ("treble_centi_db", 350.into()),
+                ("output_centi_db", (-450).into()),
+            ],
+        );
+        let amp = AmpSettings {
+            on: true,
+            kind: AmpKind::Lead,
+            gain: 7.5,
+            bass_db: 1.5,
+            mid_db: -2.5,
+            treble_db: 3.5,
+            output_db: -4.5,
+        };
+        assert_eq!(s.amp(), amp);
+        let s = setting(
+            EffectKind::Phaser,
+            &[
+                ("rate_milli_hz", 1_250.into()),
+                ("depth", 250.into()),
+                ("width", 750.into()),
+                ("feedback", 125.into()),
+            ],
+        );
+        let m = s.modulation();
+        assert_eq!((m.rate, m.depth), (ModRate::Hz(1.25), 0.25));
+        assert_eq!((m.width, m.feedback, m.shape), (0.75, 0.125, 0.0));
+        let s = setting(
+            EffectKind::Tremolo,
+            &[
+                ("note", "eighth".into()),
+                ("feel", "triplet".into()),
+                ("shape", 875.into()),
+            ],
+        );
+        let m = s.modulation();
+        let rate = ModRate::Note(NoteLength::Eighth, NoteFeel::Triplet);
+        assert_eq!((m.rate, m.feedback, m.shape), (rate, 0.0, 0.875));
+        let s = setting(
+            EffectKind::Gain,
+            &[
+                ("gain_centi_db", (-650).into()),
+                ("trim_left_centi_db", 150.into()),
+                ("trim_right_centi_db", (-250).into()),
+                ("invert_right", true.into()),
+            ],
+        );
+        let gain = GainSettings {
+            on: true,
+            gain_db: -6.5,
+            trim_db: [1.5, -2.5],
+            invert: [false, true],
+        };
+        assert_eq!(s.gain(), gain);
     }
 
     #[test]
