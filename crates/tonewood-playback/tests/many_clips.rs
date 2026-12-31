@@ -50,16 +50,34 @@ fn many_clips_child() {
     println!("child played {CLIPS} clips");
 }
 
+/// Lets the process that `command` starts have only `limit` files open. Not by
+/// way of a shell: macOS clears `DYLD_*` for `/bin/sh`, and with
+/// `RTSAN_ENABLE=1` the process needs it to find the sanitizer's library.
+fn limit_open_files(command: &mut Command, limit: u32) -> &mut Command {
+    use std::os::unix::process::CommandExt;
+
+    let limit = libc::rlimit {
+        rlim_cur: limit.into(),
+        rlim_max: limit.into(),
+    };
+    // SAFETY: setrlimit may be called between fork and exec, and the closure
+    // neither allocates nor locks.
+    unsafe {
+        command.pre_exec(move || match libc::setrlimit(libc::RLIMIT_NOFILE, &limit) {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        })
+    }
+}
+
 #[test]
 fn a_thousand_clips_play_under_low_file_limits() {
     // The default cap under the macOS soft limit, a tighter pair, and a cap
     // the process cannot reach.
     let default = PlayerConfig::default().max_open_files;
     for (limit, cap) in [(256, default), (64, 32), (64, default)] {
-        let exe = std::env::current_exe().unwrap();
-        let output = Command::new("sh")
-            .args(["-c", &format!("ulimit -n {limit} && exec \"$0\" \"$@\"")])
-            .arg(exe)
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        let output = limit_open_files(&mut command, limit)
             .args(["--exact", "many_clips_child", "--ignored", "--nocapture"])
             .env(CHILD, cap.to_string())
             .output()
