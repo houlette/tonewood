@@ -72,7 +72,8 @@ pub const TONEWOOD_EVENT_BRIDGE_FAILED: u32 = 7;
 /// The song given to `tonewood_set_song` was made ready for the open device,
 /// taken in again after an edit, or found to have audio that cannot be played.
 /// `code` is OK if it plays: then `value0` recordings are silent, `value1` of
-/// them because their files are missing, and `text` says which. Else `code` and
+/// them because their files are missing, `value2` sample libraries cannot be
+/// played, and `text` says which. Else `code` and
 /// `text` say why none of it plays, or why an edit is not heard.
 pub const TONEWOOD_EVENT_SONG: u32 = 8;
 
@@ -259,7 +260,7 @@ pub struct TonewoodEvent {
     pub request_id: u64,
     pub value0: u64,
     pub value1: u64,
-    /// Only used by `tonewood_keep_played`.
+    /// Only used by `tonewood_keep_played` and `TONEWOOD_EVENT_SONG`.
     pub value2: u64,
     pub kind: u32,
     pub code: i32,

@@ -22,6 +22,8 @@ const SHORTEST_LOOP: u64 = 16;
 const LEAST_PRELOAD: usize = 2_048;
 /// `offset_random` moves the start within what is in memory.
 const MOST_RANDOM_OFFSET: u64 = 65_536;
+/// A sample played so slowly that it takes longer is cut off there.
+const LONGEST_RING_SECS: f64 = 120.0;
 const MOST_PROBLEMS: usize = 50;
 const MOST_IGNORED: usize = 200;
 
@@ -299,6 +301,49 @@ impl Instrument {
         let samples = self.samples.len() * std::mem::size_of::<Sample>();
         let index = 4 * (self.on_press.regions.len() + self.on_release.regions.len());
         self.report.preload_bytes + (regions + samples + index) as u64
+    }
+
+    /// How many seconds it sounds at most, at any rate, once all is let go, if
+    /// only these `keys` were played.
+    pub fn longest_ring_secs(&self, keys: impl Fn(u8) -> bool) -> f64 {
+        let rings = self.regions.iter().filter_map(|region| {
+            let (spec, audio) = (&region.spec, region.audio?);
+            let [low, high] = spec.keys;
+            // What a controller sets off plays at its own pitch.
+            let own = !spec.cc_triggers.is_empty();
+            let mut played = (0..=127_u8)
+                .filter(|&k| keys(k) && (low..=high).contains(&i32::from(k)))
+                .map(f64::from)
+                .chain(own.then_some(region.center));
+            let first = played.next()?;
+            // The slowest is one of the two ends.
+            let ends = [first, played.last().unwrap_or(first)];
+            let track = f64::from(spec.keytrack);
+            let cents = ends.map(|key| track * (key - region.center));
+            let moved: f64 = spec.tune_cc.iter().map(|c| f64::from(c.amount.abs())).sum();
+            let cents = cents[0].min(cents[1])
+                + f64::from(spec.tune)
+                + 100.0 * f64::from(spec.transpose)
+                + f64::from(spec.pitch_veltrack).min(0.0)
+                - f64::from(spec.pitch_random.abs())
+                - moved;
+            let rate = f64::from(self.samples[audio.sample].info.rate_hz);
+            let whole = (audio.end - audio.start) as f64 / rate / (cents / 1200.0).exp2();
+            let held = !own && !matches!(spec.trigger, Trigger::Release | Trigger::ReleaseKey);
+            let secs = if held && region.loop_mode != LoopMode::OneShot {
+                // It falls by 78 dB in that time, and ends 80 dB down.
+                let release = f64::from(spec.envelope.release).max(0.01) * 1.03;
+                match audio.loop_points {
+                    Some(_) => release,
+                    None => release.min(whole),
+                }
+            } else {
+                whole
+            };
+            Some(secs + f64::from(spec.delay_secs))
+        });
+        // And what is cut off at the end dies away.
+        rings.fold(0.0, f64::max).min(LONGEST_RING_SECS) + 0.05
     }
 
     pub(crate) fn on_press(&self, key: u8) -> &[u32] {

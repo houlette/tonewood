@@ -74,6 +74,7 @@ pub(crate) fn describe(param: &Param) -> String {
         Range::Drawbars(count, start) => {
             format!("{count} drawbars, each 0 to 8, starts at {start:0count$}")
         }
+        Range::Path => "a file or folder".to_string(),
     }
 }
 

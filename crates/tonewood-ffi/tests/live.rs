@@ -3,7 +3,7 @@
 mod common;
 
 use common::*;
-use tonewood_dsp::SampleRate;
+use tonewood_dsp::{write_bwf_wav, SampleRate, WavBitDepth, WavSpec};
 use tonewood_ffi::*;
 use tonewood_kernel::{assert_zero_allocations, CountingAllocator};
 
@@ -145,4 +145,43 @@ fn the_choice_is_kept_from_device_to_device() {
         .ok(unsafe { tonewood_set_song(rig.bridge.ptr, std::ptr::null()) });
     rig.midi(&[0x90, 64, 100]);
     assert_eq!(rig.peak(50), 0.0);
+}
+
+#[test]
+fn samples_that_are_not_there_are_told_apart_from_recordings() {
+    let mut rig = Rig::new("live_samples");
+    let library = rig.dir.join("Kit");
+    let sampler = format!(
+        r#"[{{"set_instrument":{{"owner":4,"kind":"sampler","settings":{{"library":{library:?}}}}}}}]"#
+    );
+    rig.song.edit("Sampler", &sampler).expect("edit");
+    rig.bridge.ok(live(&rig.bridge, KEYS, false));
+    rig.bridge.ok(rig.bridge.give(&rig.song));
+    let told = rig.bridge.wait_event(TONEWOOD_EVENT_SONG);
+    assert_eq!(told.code, TONEWOOD_CODE_OK);
+    assert_eq!((told.value0, told.value1, told.value2), (0, 0, 1));
+    let said = text(&told.text);
+    assert!(
+        said.contains("Kit cannot be played (it is not there)"),
+        "{said}"
+    );
+
+    // Once they are there, the next edit finds them, and they play live.
+    std::fs::create_dir(&library).expect("folder");
+    let spec = WavSpec::new(SampleRate::Hz48000, 1, WavBitDepth::Float32);
+    write_bwf_wav(library.join("C4.wav"), &spec, &[&[0.5; 8_000]]).expect("wav");
+    let quieter = r#"[{"change_instrument":{"owner":4,"settings":{"level_centi_db":-100}}}]"#;
+    rig.song.edit("Level", quieter).expect("edit");
+    rig.bridge.ok(rig.bridge.give(&rig.song));
+    assert_eq!(rig.bridge.wait_event(TONEWOOD_EVENT_SONG).value2, 0);
+    // Its sampler is made on another thread.
+    let start = std::time::Instant::now();
+    loop {
+        rig.midi(&[0x90, 60, 100]);
+        if rig.peak(20) > 0.05 {
+            break;
+        }
+        rig.midi(&[0x80, 60, 0]);
+        assert!(start.elapsed().as_secs() < 20, "never heard");
+    }
 }

@@ -81,7 +81,7 @@ public final class Engine {
                 onSong?(
                     SongReport(
                         code: event.code, silent: Int(event.value0), missing: Int(event.value1),
-                        text: string(event.text)))
+                        libraries: Int(event.value2), text: string(event.text)))
             case UInt32(TONEWOOD_EVENT_TAKE_FINISHED):
                 onTake?(TakeReport(start: event.value1))
             case UInt32(TONEWOOD_EVENT_TAKE_ERROR):

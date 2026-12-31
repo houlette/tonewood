@@ -61,19 +61,27 @@ impl From<PlaybackError> for Failure {
     }
 }
 
-/// Recordings that cannot be played.
+/// Recordings and sample libraries that cannot be played.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Silent {
     pub recordings: u64,
     /// How many of them are missing from the song's folder.
     pub missing: u64,
+    /// Sample libraries that cannot be played either.
+    pub libraries: u64,
     pub text: String,
 }
 
 impl Silent {
     fn of(problems: &[Problem]) -> Self {
-        let files: BTreeMap<&str, &ProblemKind> = problems
-            .iter()
+        let (samples, recordings): (Vec<_>, Vec<_>) =
+            (problems.iter()).partition(|p| matches!(p.kind, ProblemKind::Library(_)));
+        let samples: BTreeMap<&str, &ProblemKind> = samples
+            .into_iter()
+            .map(|p| (p.file.as_str(), &p.kind))
+            .collect();
+        let files: BTreeMap<&str, &ProblemKind> = recordings
+            .into_iter()
             .map(|p| (p.file.as_str(), &p.kind))
             .collect();
         let missing = files.values().filter(|&&k| *k == ProblemKind::Missing);
@@ -85,7 +93,10 @@ impl Silent {
         if files.len() > said.len() {
             said.push(format!("and {} more", files.len() - said.len()));
         }
+        let found = samples.iter().take(3);
+        said.extend(found.map(|(file, kind)| format!("the samples in {file} {kind}")));
         Self {
+            libraries: samples.len() as u64,
             recordings: files.len() as u64,
             missing: missing.count() as u64,
             text: said.join(", "),

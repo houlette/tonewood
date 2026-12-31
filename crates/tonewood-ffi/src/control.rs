@@ -882,15 +882,25 @@ impl Control {
             Audio::New(audio) => self.hand_over(Some(audio)),
             Audio::Nothing => self.hand_over(None),
         }
+        let mut libraries = 0;
         let outcome = match news.outcome {
-            Ok(silent) => Outcome {
-                values: [silent.recordings, silent.missing],
-                ..refused(TONEWOOD_CODE_OK, silent.text)
-            },
+            Ok(silent) => {
+                libraries = silent.libraries;
+                Outcome {
+                    values: [silent.recordings, silent.missing],
+                    ..refused(TONEWOOD_CODE_OK, silent.text)
+                }
+            }
             Err(Failure::Rate(why)) => refused(TONEWOOD_CODE_SONG_RATE, why),
             Err(Failure::Other(why)) => refused(TONEWOOD_CODE_SONG_ERROR, why),
         };
-        self.emit(TONEWOOD_EVENT_SONG, 0, outcome);
+        let Outcome { code, values, text } = outcome;
+        self.shared.events.push(TonewoodEvent {
+            value2: libraries,
+            ..event(TONEWOOD_EVENT_SONG, 0, code, values, &text)
+        });
+        // Its samples may be in memory now, for playing live too.
+        self.send_keys();
     }
 
     fn hand_over(&mut self, song: SessionSong) {
@@ -904,11 +914,14 @@ impl Control {
         let Some(open) = self.open.as_mut().filter(|o| o.fault.is_none()) else {
             return;
         };
-        open.keys.maintain();
+        let samples = open.keys.maintain();
         let controller = open.device.controller();
         controller.free_songs();
         if let Some(song) = self.song_due.take() {
             self.song_due = controller.set_song(song).err();
+        }
+        if samples {
+            self.send_keys();
         }
     }
 

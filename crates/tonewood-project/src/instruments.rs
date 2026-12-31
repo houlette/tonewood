@@ -3,6 +3,8 @@
 //!
 //! As for effects, one table per kind drives validation, editing and listing.
 
+use std::path::PathBuf;
+
 use serde_json::Value;
 use tonewood_dsp::{
     Manual, OrganSettings, Percussion, PianoKind, PianoSettings, RotarySpeed, SynthEnvelope,
@@ -11,13 +13,15 @@ use tonewood_dsp::{
 };
 
 use crate::model::Instrument;
-use crate::settings::{self, choice, drawbars, number, switch, Param, Settings};
+use crate::settings::{self, choice, drawbars, number, path, switch, Param, Settings};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum InstrumentKind {
     Organ,
     ElectricPiano,
     Synth,
+    /// Plays a library of samples, which stays where it is on the disk.
+    Sampler,
 }
 
 const LEVEL: Param = number("level_centi_db", -6_000, 1_200, 0);
@@ -48,6 +52,8 @@ const ELECTRIC_PIANO: &[Param] = &[
     switch("pan", true),
     LEVEL,
 ];
+
+const SAMPLER: &[Param] = &[path("library"), path("library_root"), LEVEL];
 
 const WAVES: &[&str] = &["analog", "pulse", "vocal", "glass"];
 
@@ -97,7 +103,7 @@ const PRESETS: [(&str, SynthPreset); 5] = [
 ];
 
 /// An instrument as its processor wants it.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Sound {
     Organ {
         /// Where the notes are played.
@@ -109,6 +115,13 @@ pub enum Sound {
     },
     ElectricPiano(PianoSettings),
     Synth(SynthSettings),
+    Sampler {
+        /// An SFZ file, or a folder of samples. Empty if none was chosen.
+        library: PathBuf,
+        /// The folder that all of its files have to be in, if that is not the
+        /// one that holds the SFZ file.
+        root: Option<PathBuf>,
+    },
 }
 
 impl Sound {
@@ -121,13 +134,15 @@ impl Sound {
             } => PEDAL_KEYS,
             Self::Organ { .. } => MANUAL_KEYS,
             Self::ElectricPiano(s) => s.kind.keys(),
-            Self::Synth(_) => [0, 127],
+            Self::Synth(_) | Self::Sampler { .. } => [0, 127],
         }
     }
 }
 
 impl InstrumentKind {
-    pub const ALL: [Self; 3] = [Self::Organ, Self::ElectricPiano, Self::Synth];
+    pub const ALL: [Self; 4] = [Self::Organ, Self::ElectricPiano, Self::Synth, Self::Sampler];
+    /// Those that need nothing from the disk.
+    pub const MODELED: [Self; 3] = [Self::Organ, Self::ElectricPiano, Self::Synth];
 
     /// As in song files.
     pub fn name(self) -> &'static str {
@@ -135,6 +150,7 @@ impl InstrumentKind {
             Self::Organ => "organ",
             Self::ElectricPiano => "electric_piano",
             Self::Synth => "synth",
+            Self::Sampler => "sampler",
         }
     }
 
@@ -147,6 +163,7 @@ impl InstrumentKind {
             Self::Organ => ORGAN,
             Self::ElectricPiano => ELECTRIC_PIANO,
             Self::Synth => SYNTH,
+            Self::Sampler => SAMPLER,
         }
     }
 
@@ -273,7 +290,17 @@ impl Instrument {
         let on = |name: &str| raw(name) != 0;
         let scaled = |name: &str, unit: f64| f64::from(raw(name)) / unit;
         let share = |name: &str| scaled(name, 1e3);
+        let file = |name: &str| {
+            let known = kind.params().iter().find(|p| p.name == name);
+            let value = self.settings.get(name);
+            let value = value.filter(|v| known.is_some_and(|p| p.number(v).is_some()));
+            PathBuf::from(value.and_then(Value::as_str).unwrap_or_default())
+        };
         Some(match kind {
+            InstrumentKind::Sampler => Sound::Sampler {
+                library: file("library"),
+                root: Some(file("library_root")).filter(|r| !r.as_os_str().is_empty()),
+            },
             InstrumentKind::Organ => {
                 let speed = match raw("rotary_speed") {
                     0 => RotarySpeed::Slow,
@@ -457,6 +484,7 @@ mod tests {
                     Range::Choice(names, _) => json!(names[names.len() - 1]),
                     Range::Switch(on) => json!(!on),
                     Range::Drawbars(count, _) => json!("1".repeat(count)),
+                    Range::Path => json!("/Samples/Piano.sfz"),
                 };
                 other.settings.insert(param.name.into(), value);
                 other.check().expect("in range");
@@ -490,6 +518,27 @@ mod tests {
         for bad in [json!("88800000"), json!("888000009"), json!(888000000)] {
             let given = Settings::from([("upper".to_string(), bad.clone())]);
             assert!(InstrumentKind::Organ.check_new(&given).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_library_is_a_path_from_the_root() {
+        let kind = InstrumentKind::Sampler;
+        let made = new(kind, None, json!({ "library": "/Samples/Kit" }));
+        let want = Sound::Sampler {
+            library: "/Samples/Kit".into(),
+            root: None,
+        };
+        assert_eq!(made.sound(), Some(want));
+        for bad in [
+            json!("Samples/Kit"),
+            json!("../Kit"),
+            json!("/a\0b"),
+            json!(7),
+            json!(format!("/{}", "a".repeat(2_000))),
+        ] {
+            let given = Settings::from([("library".to_string(), bad.clone())]);
+            assert!(kind.check_new(&given).is_err(), "{bad}");
         }
     }
 

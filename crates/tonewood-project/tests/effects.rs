@@ -292,7 +292,7 @@ fn values_follow_the_tables() {
                     (json!(names[n]), n as i32)
                 }
                 Range::Switch(now) => (json!(!now), i32::from(!now)),
-                Range::Drawbars(..) => panic!("no effect has drawbars"),
+                Range::Drawbars(..) | Range::Path => panic!("no effect has {}", param.name),
             };
             let one = set(&[(param.name, value)]);
             let mut want_all = defaults;

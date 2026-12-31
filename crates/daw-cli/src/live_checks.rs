@@ -2,12 +2,14 @@
 //! same merger, session and live player as from a keyboard, and what comes out
 //! of the speakers is held against the same notes in the song.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-use tonewood_dsp::SampleRate;
+use tonewood_dsp::{write_bwf_wav, SampleRate, WavBitDepth, WavSpec};
 use tonewood_kernel::session::{build_session, BlockTime, HalBuffer, SessionConfig};
 use tonewood_kernel::{midi_input, MonitorSettings, OutputRole};
 use tonewood_playback::{LiveKeys, LivePart};
+use tonewood_project::effects::Settings;
 use tonewood_project::model::{ControlChange, Note, Song, SUSTAIN_PEDAL};
 use tonewood_project::{EffectKind, InstrumentKind, Op, Position, PPQ};
 
@@ -61,9 +63,20 @@ fn play(song: &Song, part: u64, frames: usize, block: usize) -> Result<[Vec<f32>
     let (mut callback, mut controller) = session.map_err(text)?;
     let (mut keys, live) = LiveKeys::new(RATE);
     controller.set_live(Some(Box::new(live))).map_err(text)?;
-    let or_piano = false;
-    keys.set(Some(song), Some(LivePart { part, or_piano }), None)
-        .map_err(text)?;
+    let live = Some(LivePart {
+        part,
+        or_piano: false,
+    });
+    keys.set(Some(song), live, None).map_err(text)?;
+    let kind = song.instrument(part).map(|i| i.known_kind());
+    if kind == Some(Ok(InstrumentKind::Sampler)) {
+        let start = Instant::now();
+        while !keys.maintain() {
+            ensure(start.elapsed().as_secs() < 20, "the samples were not read")?;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        keys.set(Some(song), live, None).map_err(text)?;
+    }
     // Rounded up, so that a frame's time is not before it.
     let ns = |frame: usize| (frame as u64 * 1_000_000_000).div_ceil(48_000);
     let played = by_hand();
@@ -111,18 +124,41 @@ struct Written {
     want: [Vec<f32>; 2],
 }
 
+/// A looped sample with a noise at the end of each note, both short enough to
+/// stay in memory: these checks run faster than a disk.
+fn library(dir: &Path) -> Result<PathBuf, String> {
+    let write = |name: &str, frames: usize, turn: f32| {
+        let audio: Vec<f32> = (0..frames).map(|i| 0.2 * (i as f32 * turn).sin()).collect();
+        let spec = WavSpec::new(RATE, 1, WavBitDepth::Float32);
+        write_bwf_wav(dir.join(name), &spec, &[&audio]).map_err(text)
+    };
+    write("tone.wav", 6_000, 0.03)?;
+    write("off.wav", 2_000, 0.9)?;
+    let sfz = "<region> sample=tone.wav loop_mode=loop_continuous loop_start=1000 loop_end=5000
+               ampeg_release=0.3 <region> sample=off.wav trigger=release";
+    let path = dir.join("tone.sfz");
+    std::fs::write(&path, sfz).map_err(text)?;
+    Ok(path)
+}
+
 /// The notes on `kind`, with effects or bare.
 fn written(dir: &Path, kind: InstrumentKind, bare: bool) -> Result<Written, String> {
     let dir = dir.join(format!("{}{bare}", kind.name()));
     std::fs::create_dir_all(&dir).map_err(text)?;
     let (mut p, bundle) = new_song(&dir)?;
     let part = p.song().parts[3].id;
+    let mut settings = Settings::new();
+    if kind == InstrumentKind::Sampler {
+        let path = library(&dir)?;
+        let path = path.to_str().ok_or("not in UTF-8")?;
+        settings.insert("library".into(), path.into());
+    }
     let mut ops = vec![
         Op::SetInstrument {
             owner: part,
             kind,
             preset: None,
-            settings: Default::default(),
+            settings,
         },
         Op::AddNoteClip {
             part,
@@ -140,7 +176,7 @@ fn written(dir: &Path, kind: InstrumentKind, bare: bool) -> Result<Written, Stri
     let mut late = match kind {
         InstrumentKind::Organ => 31,
         InstrumentKind::ElectricPiano => 15,
-        InstrumentKind::Synth => 0,
+        InstrumentKind::Synth | InstrumentKind::Sampler => 0,
     };
     if !bare {
         for kind in [
@@ -202,7 +238,7 @@ fn check_same(dir: &Path) -> Outcome {
         }
     }
     Ok(format!(
-        "organ, electric piano and synth played by hand null with the same notes in the song, \
+        "organ, electric piano, synth and sampler played by hand null with the same notes in the song, \
          each on its frame, bare and through effects, level and room: {worst:.0} dBFS at most"
     ))
 }

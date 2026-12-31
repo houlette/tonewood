@@ -101,7 +101,8 @@
 // The song given to `tonewood_set_song` was made ready for the open device,
 // taken in again after an edit, or found to have audio that cannot be played.
 // `code` is OK if it plays: then `value0` recordings are silent, `value1` of
-// them because their files are missing, and `text` says which. Else `code` and
+// them because their files are missing, `value2` sample libraries cannot be
+// played, and `text` says which. Else `code` and
 // `text` say why none of it plays, or why an edit is not heard.
 #define TONEWOOD_EVENT_SONG 8
 
@@ -415,7 +416,7 @@ typedef struct TonewoodEvent {
   uint64_t request_id;
   uint64_t value0;
   uint64_t value1;
-  // Only used by `tonewood_keep_played`.
+  // Only used by `tonewood_keep_played` and `TONEWOOD_EVENT_SONG`.
   uint64_t value2;
   uint32_t kind;
   int32_t code;

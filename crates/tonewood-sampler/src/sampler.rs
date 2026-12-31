@@ -23,6 +23,8 @@ const TAIL_SECS: f64 = 0.001;
 const RELEASED_COUNTS: f32 = 0.25;
 /// Frames that [`render`] plays between two visits to the disk.
 const OFFLINE_BLOCK: usize = 64;
+/// Where chance starts.
+const SEED: u64 = 0x9E37_79B9_7F4A_7C15;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SamplerConfig {
@@ -168,7 +170,7 @@ impl Sampler {
             turns: vec![0; instrument.regions.len()],
             event: 0,
             started: 0,
-            random: 0x9E37_79B9_7F4A_7C15,
+            random: SEED,
             cut: [0.0; 2],
             counts: Arc::new(Counts::default()),
         };
@@ -192,6 +194,34 @@ impl Sampler {
         let state = &self.state;
         let voices = state.voices.len() * (RING_BYTES + BYTES_PER_VOICE);
         (voices + 4 * state.turns.len()) as u64
+    }
+
+    /// Silent and as new, but for chance and round robins: they go on as after
+    /// `turn` key presses. Without a fade, so only for when nothing sounds.
+    #[nonblocking]
+    pub fn reset(&mut self, turn: u32) {
+        let state = &mut self.state;
+        for voice in state.voices.iter_mut().filter(|v| v.active) {
+            voice.cut();
+        }
+        state.cut = [0.0; 2];
+        state.clock = 0;
+        state.until_tick = 0;
+        state.controllers = self.instrument.controllers;
+        state.bend = 0.0;
+        state.keys = [Key::default(); 128];
+        state.last_switch = self.instrument.sw_default;
+        state.turns.fill(turn);
+        state.event = 0;
+        state.started = 0;
+        // Never 0, as the lowest bit is set.
+        state.random = SEED ^ (u64::from(turn) << 1).wrapping_mul(SEED);
+    }
+
+    /// Takes in a message before the next frame.
+    #[nonblocking]
+    pub fn tell(&mut self, message: MidiMessage) {
+        self.state.message(&self.instrument, message);
     }
 
     /// Whether anything sounds.
