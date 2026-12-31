@@ -160,8 +160,8 @@ public struct AudioDevice: Equatable, Identifiable {
         buffers = raw.min_buffer_frames...max(raw.min_buffer_frames, raw.max_buffer_frames)
     }
 
-    /// The engine needs inputs and outputs in one device.
-    public var isUsable: Bool { inputs > 0 && outputs > 0 && rates != 0 }
+    /// Without inputs there is still something to hear.
+    public var isUsable: Bool { outputs > 0 && rates != 0 }
 
     /// Best first.
     private var supportedRates: [UInt32] {
@@ -179,6 +179,36 @@ public struct AudioDevice: Equatable, Identifiable {
     var preferredRate: UInt32 {
         let supported = supportedRates
         return supported.contains(rate) ? rate : supported.first ?? 48_000
+    }
+
+    /// Whether it is a mic that a pair can be made with.
+    var isMic: Bool { inputs > 0 && outputs == 0 }
+
+    /// This output with `mic` for its inputs, as one device to the engine. Nil
+    /// if they have no sample rate in common.
+    func joined(with mic: AudioDevice) -> AudioDevice? {
+        var pair = self
+        pair.uid = "\(TONEWOOD_PAIR_PREFIX)\(uid)\n\(mic.uid)"
+        pair.name = "\(name) with \(mic.name)"
+        pair.inputs = mic.inputs
+        pair.rates = rates & mic.rates
+        let least = max(buffers.lowerBound, mic.buffers.lowerBound)
+        pair.buffers = least...max(least, min(buffers.upperBound, mic.buffers.upperBound))
+        guard inputs == 0, isUsable, mic.isMic, pair.rates != 0, pair.uid.utf8.count <= Int(TONEWOOD_UID_MAX)
+        else { return nil }
+        return pair
+    }
+
+    /// The device, or the two joined, that `uid` stands for.
+    static func find(_ uid: String?, in devices: [AudioDevice]) -> (device: AudioDevice, output: AudioDevice, mic: AudioDevice?)? {
+        guard let uid else { return nil }
+        if let device = devices.first(where: { $0.uid == uid }) { return (device, device, nil) }
+        guard uid.hasPrefix(TONEWOOD_PAIR_PREFIX) else { return nil }
+        let uids = uid.dropFirst(TONEWOOD_PAIR_PREFIX.count).split(separator: "\n", maxSplits: 1).map(String.init)
+        guard uids.count == 2, let output = devices.first(where: { $0.uid == uids[0] }),
+            let mic = devices.first(where: { $0.uid == uids[1] }), let pair = output.joined(with: mic)
+        else { return nil }
+        return (pair, output, mic)
     }
 
     var preferredBuffer: UInt32 { min(max(128, buffers.lowerBound), buffers.upperBound) }

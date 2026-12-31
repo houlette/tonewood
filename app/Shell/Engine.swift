@@ -142,6 +142,11 @@ public final class Engine {
         return []
     }
 
+    /// Plays MIDI on the open device at once, as one more keyboard does.
+    @discardableResult func playMIDI(_ bytes: [UInt8]) -> Bool {
+        tonewood_play_midi(bridge, bytes, UInt32(bytes.count)) == TONEWOOD_OK
+    }
+
     /// As if the simulated device's keyboard sent MIDI.
     @discardableResult func simulateMIDI(_ bytes: [UInt8]) -> Bool {
         tonewood_simulate_midi(bridge, bytes, UInt32(bytes.count)) == TONEWOOD_OK

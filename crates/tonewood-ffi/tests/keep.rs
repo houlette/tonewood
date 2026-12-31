@@ -237,7 +237,17 @@ fn what_was_played_while_stopped_has_no_place_of_its_own() {
     b.ok(b.close());
     b.code(b.keep(&again), TONEWOOD_CODE_NOT_OPEN);
     b.open(&[]);
-    b.code(b.keep(&again), TONEWOOD_CODE_NO_CAPTURE_INPUTS);
+    // Without inputs there are still the keys: here those of the app itself.
+    let keys = dir.join("keys.wav");
+    blocks(0, 100, 0.9);
+    b.code(b.keep(&keys), TONEWOOD_CODE_NOTHING_PLAYED);
+    b.play_midi(&[0x90, 60, 100]);
+    b.live_blocks(100);
+    b.play_midi(&[0x80, 60, 0]);
+    b.live_blocks(100);
+    let kept = b.ok(b.keep(&keys));
+    assert_eq!((kept.text[0], kept.value2), (0, TONEWOOD_NO_POSITION));
+    assert!(kept.value1 > 0 && !keys.exists());
     drop(b);
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -165,3 +165,54 @@ fn live_playing_follows_the_song_frame_by_frame() {
     run();
     assert_eq!(run()[0], 0.0);
 }
+
+/// Such as the speakers of a Mac, for which there is no input list.
+#[test]
+fn a_device_without_inputs_plays_and_keeps_what_the_keys_did() {
+    let config = SessionConfig {
+        chunk_frames: BLOCK,
+        retrospective_seconds: 1,
+        ..SessionConfig::new(SampleRate::Hz48000, 0, 2)
+    };
+    let (mut keys, merger) = midi_input(1, 64, 64, 48_000);
+    // Nobody has said what the outputs are.
+    let settings = MonitorSettings::new(0, 2);
+    let (mut callback, mut controller) =
+        build_session(config, settings, Vec::new(), Some(merger)).expect("session");
+    let (tell, _told) = spsc_channel::<Given>(16);
+    assert!(controller.set_live(Some(Box::new(Told(tell)))).is_ok());
+    assert!(controller.set_song(Some(Box::new(Late::default()))).is_ok());
+    controller.locate(140).expect("locate");
+    let mut block = 0;
+    let mut run = || {
+        let mut output = vec![0.0_f32; 2 * BLOCK];
+        let mut outs = [HalBuffer {
+            channels: 2,
+            byte_size: (4 * output.len()) as u32,
+            data: output.as_mut_ptr().cast(),
+        }];
+        let time = BlockTime {
+            host_ns: block * 1_000_000,
+            sleep_offset_ns: 0,
+        };
+        // SAFETY: the buffer is live.
+        unsafe { callback.render(&[], &mut outs, time) };
+        block += 1;
+        output
+    };
+    let (channel, key, velocity) = (0, 60, 100);
+    let on = MidiMessage::NoteOn {
+        channel,
+        key,
+        velocity,
+    };
+    keys[0].push(0, on);
+    for _ in 0..200 {
+        run();
+    }
+    assert!((run()[1] - 0.14).abs() < 1.0e-3, "it is not heard");
+    let kept = controller.retrospective().expect("kept").take(u64::MAX);
+    assert_eq!((kept.channels, kept.keys().len()), (0, 1));
+    let played = kept.played().expect("played");
+    assert!(!kept.sounds_in(&played));
+}

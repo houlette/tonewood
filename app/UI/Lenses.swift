@@ -127,7 +127,7 @@ struct SculptView: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            timeline.frame(minHeight: 260).layoutPriority(1)
+            timeline.frame(minHeight: model.typedKeys == nil ? 260 : 260 - TypedKeysStrip.height).layoutPriority(1)
             Panel(title: model.part.name) {
                 if !model.takes.isEmpty {
                     Text(model.takesFolded ? model.takeCount : "Drag across a take to use it there")

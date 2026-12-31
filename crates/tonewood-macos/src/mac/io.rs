@@ -1,4 +1,5 @@
-//! One duplex device driving one session.
+//! One device driving one session. It needs outputs; without inputs, such as
+//! the Mac's own speakers, it only plays.
 
 use std::ffi::c_void;
 use std::mem::{align_of, size_of};
@@ -18,8 +19,9 @@ use tonewood_kernel::session::{
 use tonewood_kernel::{HostClock, MonitorSettings, WorkgroupHandle, MAX_MONITOR_CHANNELS};
 
 use super::hal::{self, GLOBAL, INPUT, OUTPUT};
+use super::pair::Pair;
 use super::sys::{self, host_clock};
-use crate::{DeviceInfo, Error, HardwareConfig, Result};
+use crate::{pair_of, DeviceInfo, Error, HardwareConfig, Result};
 
 const CHANGE_TIMEOUT: Duration = Duration::from_secs(3);
 const STALL_MS: u64 = 2_000;
@@ -214,10 +216,13 @@ fn watched(device: AudioObjectID) -> Vec<(AudioObjectID, AudioObjectPropertyAddr
     list
 }
 
-fn required(selector: u32) -> bool {
+fn required(address: &AudioObjectPropertyAddress, inputs: usize) -> bool {
+    let selector = address.mSelector;
     selector == kAudioDevicePropertyDeviceIsAlive
         || selector == kAudioDevicePropertyNominalSampleRate
-        || selector == kAudioDevicePropertyStreamConfiguration
+        || (selector == kAudioDevicePropertyStreamConfiguration
+            // A device without inputs need not have it for them.
+            && (inputs > 0 || address.mScope != INPUT))
 }
 
 /// Polls until `read` returns `want`.
@@ -232,9 +237,7 @@ fn wait_for(what: &'static str, want: u32, read: impl Fn() -> Result<u32>) -> Re
     Ok(())
 }
 
-/// Sets the rate and buffer size and returns what the device then uses.
-fn configure(device: AudioObjectID, rate: SampleRate, buffer: u32) -> Result<(SampleRate, u32)> {
-    let want = rate.as_hz();
+pub fn set_rate(device: AudioObjectID, want: u32) -> Result<()> {
     if hal::sample_rate(device)? != want {
         hal::set(
             device,
@@ -245,6 +248,12 @@ fn configure(device: AudioObjectID, rate: SampleRate, buffer: u32) -> Result<(Sa
         // The change is asynchronous.
         wait_for("sample rate change", want, || hal::sample_rate(device))?;
     }
+    Ok(())
+}
+
+/// Sets the rate and buffer size and returns what the device then uses.
+fn configure(device: AudioObjectID, rate: SampleRate, buffer: u32) -> Result<(SampleRate, u32)> {
+    set_rate(device, rate.as_hz())?;
     let range = hal::info(device)?.buffer_range;
     let buffer = buffer.clamp(range.0, range.1.max(range.0));
     if hal::buffer_frames(device)? != buffer {
@@ -271,6 +280,8 @@ pub struct HardwareSession {
     running: bool,
     /// Dropped after the callback object, whose threads joined it.
     workgroup: Option<Workgroup>,
+    /// Taken apart last of all.
+    _pair: Option<Pair>,
 }
 
 impl HardwareSession {
@@ -278,16 +289,26 @@ impl HardwareSession {
     /// open a new one to restart.
     pub fn open(config: HardwareConfig) -> Result<Self> {
         hal::use_own_notification_thread();
-        let device = hal::find(&config.uid)?;
-        if hal::channels(device, INPUT)? == 0 || hal::channels(device, OUTPUT)? == 0 {
-            return Err(Error::NotDuplex);
+        let pair = pair_of(&config.uid)
+            .map(|(output, mic)| Pair::join(output, mic, config.sample_rate))
+            .transpose()?;
+        let device = match &pair {
+            Some(pair) => pair.device,
+            None => hal::find(&config.uid)?,
+        };
+        if hal::channels(device, OUTPUT)? == 0 {
+            return Err(Error::NoOutputs);
         }
         let (rate, buffer) = configure(device, config.sample_rate, config.buffer_frames)?;
         if !hal::all_float32(device)? {
             return Err(Error::UnsupportedFormat);
         }
         // Read after the rate change: channel counts can depend on the rate.
-        let info = hal::info(device)?;
+        // Known by what it was opened as, also if it is a pair.
+        let info = DeviceInfo {
+            uid: config.uid,
+            ..hal::info(device)?
+        };
         let (inputs, outputs) = (info.input_channels as usize, info.output_channels as usize);
         let settings = MonitorSettings::from_aliases(
             &config.aliases,
@@ -341,6 +362,7 @@ impl HardwareSession {
             started: Instant::now(),
             running: true,
             workgroup,
+            _pair: pair,
         };
         // SAFETY: the context outlives the IOProc, being leaked.
         let status = unsafe {
@@ -368,7 +390,7 @@ impl HardwareSession {
                 Ok(()) => session.listening.push((object, address)),
                 // Without these a removal or layout change could go unnoticed
                 // until the next `poll`.
-                Err(e) if required(address.mSelector) => return Err(e),
+                Err(e) if required(&address, inputs) => return Err(e),
                 Err(_) => {}
             }
         }

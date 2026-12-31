@@ -27,8 +27,10 @@ pub enum Error {
     /// Not macOS.
     Unsupported,
     NoSuchDevice(String),
-    /// The device lacks inputs or outputs; a session uses one duplex device.
-    NotDuplex,
+    /// The device has no outputs.
+    NoOutputs,
+    /// The mic of a pair has no inputs, or its output has some of its own.
+    NotAPair,
     UnsupportedRate(u32),
     /// A stream does not present 32-bit float samples.
     UnsupportedFormat,
@@ -47,7 +49,8 @@ impl fmt::Display for Error {
         match self {
             Error::Unsupported => f.write_str("unsupported: audio and MIDI hardware needs macOS"),
             Error::NoSuchDevice(uid) => write!(f, "no audio device with UID {uid:?}"),
-            Error::NotDuplex => f.write_str("the device needs both inputs and outputs"),
+            Error::NoOutputs => f.write_str("the device has no outputs"),
+            Error::NotAPair => f.write_str("these two can't be used as a microphone and an output"),
             Error::UnsupportedRate(hz) => write!(f, "sample rate {hz} Hz is not supported"),
             Error::UnsupportedFormat => f.write_str("the device does not present 32-bit float"),
             Error::Timeout(what) => write!(f, "timed out waiting for the {what}"),
@@ -128,8 +131,22 @@ impl DeviceInfo {
     }
 }
 
+const PAIR: &str = "tonewood-pair:";
+
+/// The UID to open `output` with that takes its inputs from another device,
+/// `mic`: a headset is often two devices.
+pub fn pair_uid(output: &str, mic: &str) -> String {
+    format!("{PAIR}{output}\n{mic}")
+}
+
+/// The output and the mic of a [`pair_uid`].
+pub fn pair_of(uid: &str) -> Option<(&str, &str)> {
+    uid.strip_prefix(PAIR)?.split_once('\n')
+}
+
 /// What to open.
 pub struct HardwareConfig {
+    /// A device's, or a [`pair_uid`].
     pub uid: String,
     pub sample_rate: SampleRate,
     pub buffer_frames: u32,
@@ -200,6 +217,16 @@ mod tests {
         assert!(!is_float32(lpcm, 0b1011, 32), "big endian");
         assert!(!is_float32(lpcm, 0b1001, 24));
         assert!(!is_float32(u32::from_be_bytes(*b"cac3"), 0b1001, 32));
+    }
+
+    #[test]
+    fn a_pair_is_told_from_a_device() {
+        let uid = pair_uid("Built-in: Headphones", "Built-in Mic");
+        assert_eq!(
+            pair_of(&uid),
+            Some(("Built-in: Headphones", "Built-in Mic"))
+        );
+        assert_eq!(pair_of("Built-in: Headphones"), None);
     }
 
     #[test]

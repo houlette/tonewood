@@ -8,13 +8,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
 use tonewood_kernel::session::{Fault, PeakMeters};
-use tonewood_kernel::MonitoringMode;
+use tonewood_kernel::{MidiPortInput, MonitoringMode};
 use tonewood_playback::LivePart;
 
 use crate::control::{Control, KeptKeys};
 use crate::player::SongRef;
 use crate::publish::{event, Events, ListCell, StatusCell};
-use crate::sim::{SimAudio, SimOptions};
+use crate::sim::{host_time_ns, SimAudio, SimOptions};
 use crate::types::{
     TonewoodStatus, TONEWOOD_CODE_INTERNAL, TONEWOOD_EVENT_BRIDGE_FAILED,
     TONEWOOD_STATE_BRIDGE_FAILED,
@@ -95,6 +95,8 @@ pub(crate) struct Shared {
     pub(crate) meters: Arc<PeakMeters>,
     /// What was played on a keyboard in what was kept last.
     pub(crate) kept: Mutex<Option<KeptKeys>>,
+    /// The open device's port for what the app itself plays.
+    pub(crate) typed: Mutex<Option<MidiPortInput>>,
     pub(crate) stop: AtomicBool,
     /// The open simulated device, for stepping it.
     pub(crate) sim: Mutex<Option<Arc<SimAudio>>>,
@@ -201,6 +203,20 @@ impl TonewoodBridge {
     pub fn sim_midi(&self, bytes: &[u8]) -> bool {
         self.sim_audio().is_some_and(|audio| {
             audio.receive(bytes);
+            true
+        })
+    }
+
+    /// Plays MIDI 1.0 bytes on the open device, as of now, as one more keyboard.
+    /// `false` if none is open.
+    pub(crate) fn play_midi(&self, bytes: &[u8]) -> bool {
+        let mut typed = self
+            .shared
+            .typed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        typed.as_mut().is_some_and(|port| {
+            port.push_bytes(host_time_ns(), bytes);
             true
         })
     }

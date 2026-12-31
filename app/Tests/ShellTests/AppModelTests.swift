@@ -204,6 +204,10 @@ final class AppModelTests: XCTestCase {
                 try await wait(model, "bar 1") { model.position.bar == 1 }
             case .nextSection, .previousSection:
                 XCTAssertEqual(model.message, "This song has no sections.")
+            case .typedKeys:
+                XCTAssertNotNil(model.typedKeys)
+                model.run(command)
+                XCTAssertNil(model.typedKeys)
             case .forgetBars:
                 XCTAssertEqual(model.message, "No bars are chosen.")
             case .repeatBars:
@@ -975,7 +979,7 @@ final class AppModelTests: XCTestCase {
         try await openSimulated(model)
         model.keepWhatIPlayed()
         try await wait(model, "silence") { !model.keeping }
-        XCTAssertEqual(model.message, "Nothing to keep: Input 1 was silent for the last two minutes, and no MIDI keyboard was played.")
+        XCTAssertEqual(model.message, "Nothing to keep: Input 1 was silent for the last two minutes, and no notes were played.")
         model.mayRecord = { false }
         model.keepWhatIPlayed()
         XCTAssertFalse(model.keeping)
@@ -1341,6 +1345,67 @@ final class AppModelTests: XCTestCase {
         try await wait(model, "held") { model.level.lit > 0 }
         model.selectedPart = model.parts[0].id
         try await play(62, false, "vocals again")
+    }
+
+    func testTheMacsOwnKeyboardPlays() async throws {
+        let model = try makeModel()
+        model.toggleTypedKeys()
+        XCTAssertNil(model.typedKeys, "there is nothing to play")
+        XCTAssertNotNil(model.message)
+        model.newSong(at: try songURL("Typed"))
+        try await wait(model, "a song") { model.song != nil }
+        let a: UInt16 = 0, r: UInt16 = 15, tab: UInt16 = 48
+        XCTAssertFalse(model.pressTypedKey(a, typing: false), "not asked to yet")
+        model.run(.typedKeys)
+        XCTAssertEqual(model.part.name, "Keys / Organ")
+        XCTAssertEqual(model.typedKeysProblem?.text, "Not connected to anything that sounds")
+        try await openSimulated(model)
+        // The input hears it from there.
+        model.setUse(.output(.headphones), channel: 0)
+        try await wait(model, "reopened") { model.hasHeadphones && model.isReady }
+        XCTAssertNil(model.typedKeysProblem)
+
+        XCTAssertFalse(model.pressTypedKey(a, typing: true), "a text field has the letters")
+        XCTAssertFalse(model.pressTypedKey(r, typing: false), "R still records")
+        XCTAssertTrue(model.pressTypedKey(a, typing: false))
+        XCTAssertTrue(model.pressTypedKey(a, typing: false, repeated: true))
+        try await wait(model, "heard") { model.level.lit > 0 }
+        XCTAssertEqual(TypedKeys.keys.filter { model.typedKeys?.isDown($0) == true }.map(\.label), ["A"])
+        model.releaseTypedKey(a)
+        try await wait(model, "let go") { model.level.lit == 0 }
+        // The pedal goes with the keys when the window is left.
+        XCTAssertTrue(model.pressTypedKey(tab, typing: false))
+        XCTAssertTrue(model.pressTypedKey(a, typing: false))
+        model.releaseTypedKey(a)
+        try await wait(model, "sustained") { model.level.lit > 0 }
+        XCTAssertEqual(model.typedKeys?.sustains, true)
+        model.letGoOfTypedKeys()
+        try await wait(model, "all let go") { model.level.lit == 0 }
+
+        model.selectedPart = model.parts[0].id
+        XCTAssertEqual(model.typedKeysProblem?.text, "Vocals has no instrument")
+        model.playInstrument()
+        XCTAssertNil(model.typedKeysProblem)
+        XCTAssertTrue(model.press(.escape, typing: false))
+        XCTAssertNil(model.typedKeys)
+        XCTAssertFalse(model.pressTypedKey(a, typing: false))
+    }
+
+    func testTypedNotesAreKept() async throws {
+        // Its input does not hear them, or their sound would be kept instead.
+        let model = try makeModel(Engine(simulated: true))
+        model.newSong(at: try songURL("Kept"))
+        try await wait(model, "a song") { model.song != nil }
+        try await openSimulated(model)
+        model.toggleTypedKeys()
+        // C, and with it the G above.
+        for code: UInt16 in [0, 5] { XCTAssertTrue(model.pressTypedKey(code, typing: false)) }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        for code: UInt16 in [0, 5] { model.releaseTypedKey(code) }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        model.run(.keepPlayed)
+        try await wait(model, "in the song") { !model.keeping }
+        XCTAssertEqual(model.playedNotes.first?.notes.map(\.key), [60, 67])
     }
 
     func testASectionHasItsOwnTempoTimeAndEnding() async throws {

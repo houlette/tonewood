@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import TonewoodShell
 
@@ -23,6 +24,7 @@ public struct RootView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if let keys = model.typedKeys { TypedKeysStrip(model: model, keys: keys) }
         }
         .foregroundStyle(Theme.text)
         .background(Theme.deep)
@@ -35,10 +37,15 @@ public struct RootView: View {
                     .background(Theme.elevated, in: Capsule())
                     .overlay(Capsule().strokeBorder(Theme.border))
                     .padding(24)
+                    .padding(.bottom, model.typedKeys == nil ? 0 : TypedKeysStrip.height)
             }
         }
         .overlay {
             if model.palette != nil { PaletteView(model: model) }
+        }
+        .onChange(of: model.typedKeys == nil) { _, stopped in
+            // A text field would take the letters.
+            if !stopped { NSApp.keyWindow?.makeFirstResponder(nil) }
         }
         .sheet(isPresented: $model.settingUp) { SetupView(model: model) }
         .preferredColorScheme(.dark)

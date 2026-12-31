@@ -13,6 +13,9 @@ use crate::{is_float32, supported_rates, DeviceInfo, Error, Latency, Result};
 /// `kAudioHardwarePropertyRunLoop`, declared only with the deprecated API.
 const RUN_LOOP: u32 = u32::from_be_bytes(*b"rnlp");
 
+/// How the UIDs start of the devices that this process puts together.
+pub const PRIVATE: &str = "com.houlette.tonewood.pair.";
+
 pub const SYSTEM: AudioObjectID = kAudioObjectSystemObject as AudioObjectID;
 pub const GLOBAL: u32 = kAudioObjectPropertyScopeGlobal;
 pub const INPUT: u32 = kAudioObjectPropertyScopeInput;
@@ -254,6 +257,7 @@ pub fn devices() -> Result<Vec<DeviceInfo>> {
     Ok(device_ids()?
         .into_iter()
         .filter_map(|id| info(id).ok())
+        .filter(|device| !device.uid.starts_with(PRIVATE))
         .collect())
 }
 
