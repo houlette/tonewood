@@ -120,7 +120,7 @@ pub struct CaptureWriter {
     /// `TimeReference` of the current take is on disk.
     stamped: bool,
     #[cfg(test)]
-    fail_write_after_frames: Option<u64>,
+    pub(crate) fail_write_after_frames: Option<u64>,
     #[cfg(test)]
     fail_finalize: bool,
 }
@@ -366,6 +366,10 @@ impl CaptureWriter {
             std::fs::remove_file(path)?;
         }
         Ok(())
+    }
+
+    pub(crate) fn has_file(&self) -> bool {
+        self.writer.is_some()
     }
 
     /// Whether a take is armed that was not punched in.

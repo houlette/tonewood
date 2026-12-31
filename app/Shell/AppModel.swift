@@ -1739,8 +1739,10 @@ public final class AppModel {
         case TONEWOOD_CODE_NOTHING_PLAYED:
             say(
                 "Nothing to keep: \(describe(inputs: recordInputs)) was silent for the last two minutes, and no MIDI keyboard was played.")
-        case TONEWOOD_CODE_NOT_OPEN, TONEWOOD_CODE_NO_CAPTURE_INPUTS:
+        case TONEWOOD_CODE_NOT_OPEN:
             say("Nothing to keep: Tonewood isn't connected to your audio interface.")
+        case TONEWOOD_CODE_NO_CAPTURE_INPUTS:
+            say("Nothing to keep: this interface doesn't have the input you chose. Choose another.")
         case TONEWOOD_CODE_FILE_ERROR:
             say("Not kept: \(Self.whyNotWritten(outcome.text)). You can try again for two minutes.")
         default:
