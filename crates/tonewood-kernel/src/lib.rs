@@ -78,8 +78,8 @@ pub use queue::{
 };
 pub use rcu::{swap_channel, SwapPublisher, SwapReceiver, DEFAULT_SWAP_CAPACITY};
 pub use retrospective::{
-    retrospective, CapturedMidi, Played, Retrospective, RetrospectiveConfig, RetrospectiveReader,
-    RetrospectiveTap, Span, RETROSPECTIVE_SECONDS,
+    retrospective, CapturedMidi, Played, PlayedNotes, Retrospective, RetrospectiveConfig,
+    RetrospectiveReader, RetrospectiveTap, Span, RETROSPECTIVE_SECONDS,
 };
 pub use sample_ring::{sample_ring, SampleRingConsumer, SampleRingProducer};
 pub use scheduler::{ParallelScheduler, SchedulerConfig, WorkgroupHandle};

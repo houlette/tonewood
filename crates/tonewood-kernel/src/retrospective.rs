@@ -24,7 +24,10 @@ use std::sync::atomic::{fence, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use rtsan_standalone::nonblocking;
-use tonewood_dsp::{BwfStreamWriter, SampleRate, WavBitDepth, WavError, WavLayout, WavSpec};
+use tonewood_dsp::{
+    BwfStreamWriter, Performance, PerformedControl, PerformedNote, SampleRate, WavBitDepth,
+    WavError, WavLayout, WavSpec,
+};
 
 use crate::cache_padded::CachePadded;
 use crate::midi::{BlockMidiEvent, MidiMessage, PortId, MAX_MIDI_PORTS};
@@ -44,9 +47,12 @@ const HEARD: f32 = 0.003_162;
 /// A stretch with this many tenths of a second of sound is something played,
 /// and not a guitar being put down.
 const PLAYED_TENTHS: usize = 30;
+/// A stretch with this many notes is something played, and not a key brushed.
+const PLAYED_NOTES: usize = 8;
 /// Song position of a mark while the transport stands still.
 const STILL: u64 = u64::MAX;
 
+const MODULATION: u8 = 1;
 const SUSTAIN: u8 = 64;
 const ALL_SOUND_OFF: u8 = 120;
 const RESET_CONTROLLERS: u8 = 121;
@@ -315,6 +321,17 @@ pub struct CapturedMidi {
     pub message: MidiMessage,
 }
 
+/// The part of a capture in which notes were played.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayedNotes {
+    /// Frame of the first note, counted from the start of the capture.
+    pub start: usize,
+    /// Song position of that; `None` if it was played while the transport stood
+    /// still.
+    pub position: Option<u64>,
+    pub performance: Performance,
+}
+
 /// What was played, copied out.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Retrospective {
@@ -451,6 +468,47 @@ impl Retrospective {
             }
         }
         most.map(|(_, played)| played)
+    }
+
+    /// The notes that were just played: those of the last stretch, with the
+    /// song or without, that has eight, or else of the one that has most. From
+    /// the first of them until the last key and the pedal are let go, or the
+    /// stretch ends. All ports and channels together, but pedals and
+    /// controllers only from those that notes came from. `None` without notes.
+    pub fn played_notes(&self) -> Option<PlayedNotes> {
+        let mut most: Option<(usize, usize, Span)> = None;
+        for &span in self.spans.iter().rev() {
+            let within = span.start..span.start + span.frames;
+            let mut strikes = self
+                .midi
+                .iter()
+                .filter(|e| matches!(e.message, MidiMessage::NoteOn { .. }))
+                .map(|e| e.frame)
+                .filter(|frame| within.contains(frame));
+            let Some(first) = strikes.next() else {
+                continue;
+            };
+            let count = 1 + strikes.count();
+            if most.is_some_and(|(before, ..)| before >= count) {
+                continue;
+            }
+            most = Some((count, first, span));
+            if count >= PLAYED_NOTES {
+                break;
+            }
+        }
+        let (_, start, span) = most?;
+        let events: Vec<_> = self
+            .midi
+            .iter()
+            .map(|e| (e.frame as u64, e.port, e.message))
+            .collect();
+        let end = (span.start + span.frames) as u64;
+        Some(PlayedNotes {
+            start,
+            position: span.position.map(|p| p + (start - span.start) as u64),
+            performance: perform(&cut_midi(&events, start as u64, end)),
+        })
     }
 
     /// Writes the audio to a new Broadcast WAV, stamped with
@@ -689,6 +747,97 @@ fn cut_midi(events: &[(u64, PortId, MidiMessage)], start: u64, end: u64) -> Vec<
         }
     }
     out
+}
+
+/// Whether a controller belongs to the playing. Those that choose a sound (0,
+/// 32, 6, 38 and 96 to 101), that MIDI gives no meaning (102 to 119, where
+/// keyboards have their transport buttons) and the channel modes do not.
+fn is_playing(controller: u8) -> bool {
+    controller < 96 && !matches!(controller, 0 | 6 | 32 | 38)
+}
+
+/// The notes and controllers of `events`, which start with a note and let go of
+/// everything at the end.
+fn perform(events: &[CapturedMidi]) -> Performance {
+    let source = |e: &CapturedMidi| Some((e.port, channel_of(e.message)?));
+    let mut sources = Vec::new();
+    for event in events {
+        if matches!(event.message, MidiMessage::NoteOn { .. }) && !sources.contains(&source(event))
+        {
+            sources.push(source(event));
+        }
+    }
+    let mut played = Performance::default();
+    // Where each key that is down came from, and its note.
+    let mut down = Vec::new();
+    for event in events.iter().filter(|e| sources.contains(&source(e))) {
+        let (from, frame) = (source(event), event.frame as u64);
+        let mut control = |controller, value| {
+            played.controls.push(PerformedControl {
+                frame,
+                controller,
+                value,
+            });
+        };
+        let mut let_go = |note: usize| {
+            if let Some(note) = played.notes.get_mut(note) {
+                note.frames = (frame - note.frame).max(1);
+            }
+        };
+        match event.message {
+            MidiMessage::NoteOn { key, velocity, .. } => {
+                down.push((from, key, played.notes.len()));
+                played.notes.push(PerformedNote {
+                    frame,
+                    frames: 1,
+                    key,
+                    velocity,
+                });
+            }
+            MidiMessage::NoteOff { key, .. } => {
+                let held = down.iter().position(|d| (d.0, d.1) == (from, key));
+                if let Some(held) = held {
+                    let_go(down.remove(held).2);
+                }
+            }
+            MidiMessage::ControlChange {
+                controller: RESET_CONTROLLERS,
+                ..
+            } => {
+                control(SUSTAIN, 0);
+                control(MODULATION, 0);
+            }
+            MidiMessage::ControlChange { controller, .. }
+                if controller == ALL_SOUND_OFF || controller >= ALL_NOTES_OFF =>
+            {
+                down.retain(|d| {
+                    if d.0 == from {
+                        let_go(d.2);
+                    }
+                    d.0 != from
+                });
+            }
+            MidiMessage::ControlChange {
+                controller, value, ..
+            } if is_playing(controller) => control(controller, value),
+            _ => {}
+        }
+    }
+    let ends = played.notes.iter().map(|n| n.frame + n.frames);
+    let last = ends.max().unwrap_or(0);
+    // A pedal that is down as the last key comes up goes on holding it.
+    let pedal = |c: &&PerformedControl| c.controller == SUSTAIN;
+    let mut pedals = played.controls.iter().filter(pedal);
+    let held = pedals.clone().take_while(|c| c.frame <= last).last();
+    played.frames = match held {
+        Some(c) if c.value >= 64 => pedals
+            .find(|c| c.frame > last && c.value < 64)
+            .map_or(last, |c| c.frame),
+        _ => last,
+    };
+    let frames = played.frames;
+    played.controls.retain(|c| c.frame < frames);
+    played
 }
 
 #[cfg(test)]

@@ -89,7 +89,8 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # organ pitch, silence, block size and cost,
 # gain levels, null and automation,
 # effects in songs: null, timing, sound, block size and edits,
-# notes in songs: sound, timing, null, block size, locate and edits,
+# notes in songs: sound, timing, null, block size, locate, edits and
+# what was played without recording,
 # sampler null, pitch, choice of regions, block size and broken files,
 # export dither, rate conversion, block size and stems,
 # loudness and true-peak limiter)
@@ -230,11 +231,12 @@ cargo run -p daw-cli -- project click "River.songproj" --out test-renders/headph
 - **Its place in the song:** the transport's starts, stops and jumps are noted. `position()` lines the capture up with the last stretch played along with the song, and `write_wav` stamps it into a new Broadcast WAV. If the transport stood still throughout, there is no place.
 - **What was just played:** `played()` finds the last stretch, with the song or without, that holds three seconds of sound above -50 dBFS, or else the one that holds most, and leaves out the silence around it. The level and the length were chosen by judgment.
 - **MIDI** is cut so that it plays by itself: pedals, controllers, program and bend start as they were, a key already down at the start is left out, and what is still down at the end is let go.
+- **The notes just played:** `played_notes()` finds the last stretch, with the song or without, that has eight notes, or else the one that has most. It takes them until the last key and the pedal are let go. Pedals and controllers come only from the keyboards that were played, without transport buttons and those that choose a sound. `Project::place_notes` puts them into the song as one undo step: each on the tick nearest to where it was played, so within half a tick, and not quantized. A first note struck up to an eighth of a quarter note ahead of a section belongs to that section.
 - **Memory:** 24 MB for each recording input at 48 kHz (125 seconds, five of them spare for copying), and 2 MB for 131,072 MIDI events. If more were played, the oldest are gone and the capture says so.
 
 The app keeps audio with it (see "Keeping what you just played" above), corrected for the latency the interface reports.
 
-**Not there yet:** the app does not use the captured MIDI. It has not run on an audio interface.
+**Not there yet:** the app and its bridge do not use the captured notes. What was played while stopped has no tempo of its own: it keeps its timing in seconds at the song's tempo. Notes from several keyboards go into one clip. A key struck just before the transport starts is left out. Pitch bend and aftertouch are not kept, as songs have no place for them. It has not run on an audio interface.
 
 ### Playing a song (P4.1)
 

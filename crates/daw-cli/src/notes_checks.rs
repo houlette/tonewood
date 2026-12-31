@@ -7,6 +7,7 @@ use tonewood_dsp::{
     ElectricPiano, KeyEvent, Manual, Organ, OrganEvent, OrganSettings, PianoKind, PianoSettings,
     RotarySpeaker, SampleRate, Synth, SynthPreset, SynthSettings, TimedKeyEvent, TimedOrganEvent,
 };
+use tonewood_kernel::{retrospective, BlockMidiEvent, MidiMessage, PortId, RetrospectiveConfig};
 use tonewood_playback::{Player, PlayerAudio};
 use tonewood_project::model::{ControlChange, Note, SUSTAIN_PEDAL};
 use tonewood_project::{Id, InstrumentKind, Op, Position, Project, PPQ};
@@ -271,6 +272,81 @@ fn check_live_edits(dir: &Path) -> Outcome {
     ))
 }
 
+/// Notes played to a song without recording, taken from what the engine keeps
+/// and put into the song: the same as if they had been written there.
+fn check_captured(dir: &Path) -> Outcome {
+    const BLOCK: usize = 128;
+    /// How late what is played to the song comes in.
+    const LATE: u64 = 300;
+    let (mut p, bundle, parts) = band(dir)?;
+    let part = parts[1];
+    let mut events: Vec<(usize, MidiMessage)> = Vec::new();
+    let channel = 0;
+    for (tick, length, key, velocity) in NOTES {
+        let at = AT + tick as usize * TICK + LATE as usize;
+        let on = MidiMessage::NoteOn {
+            channel,
+            key,
+            velocity,
+        };
+        let off = MidiMessage::NoteOff {
+            channel,
+            key,
+            velocity: 64,
+        };
+        events.extend([(at, on), (at + length as usize * TICK, off)]);
+    }
+    events.sort_by_key(|e| e.0);
+
+    // The song starts after a second, and stops after four bars.
+    let begins = 48_000;
+    let (mut tap, kept) = retrospective(RetrospectiveConfig::new(RATE, 0));
+    for start in (0..begins + 420_000).step_by(BLOCK) {
+        let due = |frame: usize| (start..start + BLOCK).contains(&(begins + frame));
+        let now: Vec<_> = events
+            .iter()
+            .filter(|e| due(e.0))
+            .map(|&(frame, message)| BlockMidiEvent {
+                offset: (begins + frame - start) as u32,
+                port: PortId(0),
+                message,
+                reset: false,
+            })
+            .collect();
+        let end = start + BLOCK;
+        let playing = end > begins && end <= begins + 400_000;
+        let moved = if playing { BLOCK.min(end - begins) } else { 0 };
+        let position = start.saturating_sub(begins) as u64;
+        tap.push(&[], &now, BLOCK, moved, position);
+    }
+    let played = kept.take(u64::MAX).played_notes().ok_or("nothing found")?;
+    let position = played.position.ok_or("no place in the song")? as i64;
+    p.place_notes(
+        part,
+        None,
+        "Kept",
+        RATE,
+        position - LATE as i64,
+        &played.performance,
+    )
+    .map_err(text)?;
+    let rendered = |p: &Project| {
+        let (mut player, mut half) = open(&bundle, p.song(), 0)?;
+        render(&mut player, &mut half, 512)
+    };
+    let got = rendered(&p)?;
+    p.undo().map_err(text)?;
+    ensure(p.song().note_clips.is_empty(), "undo leaves notes")?;
+    p.apply("Notes", &[add_notes(part)]).map_err(text)?;
+    let want = rendered(&p)?;
+    ensure(want[0].iter().any(|&x| x != 0.0), "the song is silent")?;
+    ensure(got == want, "they do not sound as played")?;
+    Ok(format!(
+        "{} notes played along without recording lie in the song bit for bit as if written there",
+        played.performance.notes.len()
+    ))
+}
+
 pub fn run_notes_checks() -> Vec<GraphCheck> {
     vec![
         run("song_notes_are_the_processors", check_processors),
@@ -278,5 +354,6 @@ pub fn run_notes_checks() -> Vec<GraphCheck> {
         run("song_notes_block_and_repeat", check_blocks),
         run("song_notes_locate", check_locate),
         run("song_notes_live_edits", check_live_edits),
+        run("song_notes_captured", check_captured),
     ]
 }

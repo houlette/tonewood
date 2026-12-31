@@ -6,11 +6,13 @@ mod common;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use common::{config, settings, temp_path, Rig, Rng};
-use tonewood_dsp::{read_bwf_wav, SampleRate, WavBitDepth, WavError};
+use tonewood_dsp::{
+    read_bwf_wav, PerformedControl, PerformedNote, SampleRate, WavBitDepth, WavError,
+};
 use tonewood_kernel::session::Fault;
 use tonewood_kernel::{
     assert_zero_allocations, midi_input, retrospective, BlockMidiEvent, CapturedMidi,
-    CountingAllocator, MidiMessage, PortId, RetrospectiveConfig, RetrospectiveReader,
+    CountingAllocator, MidiMessage, PlayedNotes, PortId, RetrospectiveConfig, RetrospectiveReader,
     RetrospectiveTap, Span,
 };
 
@@ -495,4 +497,146 @@ fn what_was_just_played_is_found_without_the_silence_around_it() {
     // Nothing lasts three seconds: the longest, and of equals the last.
     let short = [(10, LOUD, None), (20, LOUD, song(7)), (20, LOUD, None)];
     assert_eq!(just_played(&short), Some((30, 20, None)));
+}
+
+/// Blocks of 1000 frames, each with where the song is, if it plays, and events.
+fn notes_of(blocks: &[(Option<u64>, &[BlockMidiEvent])]) -> Option<PlayedNotes> {
+    let (mut tap, reader) = keep(0, 10);
+    for &(at, events) in blocks {
+        let (moved, at) = at.map_or((0, 0), |at| (1_000, at));
+        tap.push(&[], events, 1_000, moved, at);
+    }
+    reader.take(u64::MAX).played_notes()
+}
+
+fn note(frame: u64, frames: u64, key: u8) -> PerformedNote {
+    PerformedNote {
+        frame,
+        frames,
+        key,
+        velocity: 90,
+    }
+}
+
+fn control(frame: u64, controller: u8, value: u8) -> PerformedControl {
+    PerformedControl {
+        frame,
+        controller,
+        value,
+    }
+}
+
+/// As many short notes as count as something played.
+fn riff(from: u8) -> Vec<BlockMidiEvent> {
+    let pairs = (0..8_u8).flat_map(|i| {
+        let at = 100 + 50 * u32::from(i);
+        [event(at, on(from + i)), event(at + 40, off(from + i))]
+    });
+    pairs.collect()
+}
+
+#[test]
+fn the_notes_just_played_are_the_last_that_are_more_than_a_brushed_key() {
+    let brushed = [event(700, on(30)), event(710, off(30))];
+    assert_eq!(notes_of(&[]), None);
+    assert_eq!(notes_of(&[(None, &[event(0, cc(64, 127))])]), None);
+    // Stopped, along with the song, elsewhere in it, and stopped again.
+    let (first, second) = (riff(40), riff(60));
+    let played = notes_of(&[
+        (None, &first),
+        (Some(5_000), &second),
+        (Some(9_000), &brushed),
+        (None, &brushed),
+    ]);
+    let played = played.expect("played");
+    assert_eq!((played.start, played.position), (1_100, Some(5_100)));
+    let expected: Vec<_> = (0..8_u8)
+        .map(|i| note(50 * u64::from(i), 40, 60 + i))
+        .collect();
+    assert_eq!(played.performance.notes, expected);
+    assert_eq!(played.performance.frames, 390);
+
+    // While stopped there is no place, and few notes are better than none.
+    let still = notes_of(&[(Some(5_000), &[]), (None, &first)]).expect("played");
+    assert_eq!((still.start, still.position), (1_100, None));
+    let few = notes_of(&[(None, &brushed), (Some(0), &[])]).expect("played");
+    assert_eq!((few.start, few.performance.notes.len()), (700, 1));
+    // As many in two places: the later.
+    let twice = notes_of(&[(None, &brushed), (Some(0), &brushed)]).expect("played");
+    assert_eq!((twice.start, twice.position), (1_700, Some(700)));
+}
+
+#[test]
+fn notes_end_with_their_key_and_the_pedal_or_when_the_song_stops() {
+    let of = |events: &[BlockMidiEvent]| {
+        let played = notes_of(&[(Some(0), events), (None, &[])]).expect("played");
+        played.performance
+    };
+    // The pedal went down before, and holds on after the last key.
+    let held = of(&[
+        event(10, cc(64, 127)),
+        event(100, on(60)),
+        event(150, on(60)),
+        event(160, off(60)),
+        event(200, off(60)),
+        event(300, cc(64, 80)),
+        event(400, cc(64, 0)),
+        event(500, cc(64, 127)),
+    ]);
+    // Of two on one key the older goes first.
+    assert_eq!(held.notes, [note(0, 60, 60), note(50, 50, 60)]);
+    assert_eq!(held.controls, [control(0, 64, 127), control(200, 64, 80)]);
+    assert_eq!(held.frames, 300);
+
+    // Struck and let go in one frame; still down as the song stops.
+    let cut = of(&[event(100, on(60)), event(100, off(60)), event(200, on(61))]);
+    assert_eq!(cut.notes, [note(0, 1, 60), note(100, 800, 61)]);
+    assert_eq!(cut.frames, 900);
+
+    // A keyboard pulled out, and controllers reset.
+    let gone = of(&[
+        event(0, on(60)),
+        event(1, cc(64, 127)),
+        event(50, cc(121, 0)),
+        event(80, cc(123, 0)),
+    ]);
+    assert_eq!(gone.notes, [note(0, 80, 60)]);
+    assert_eq!(gone.frames, 80);
+    let released = control(50, 64, 0);
+    assert!(gone.controls.contains(&released), "{:?}", gone.controls);
+}
+
+#[test]
+fn only_what_belongs_to_the_playing_goes_with_the_notes() {
+    let elsewhere = |offset, message| BlockMidiEvent {
+        port: PortId(3),
+        ..event(offset, message)
+    };
+    let played = notes_of(&[(
+        None,
+        &[
+            event(0, cc(0, 1)), // chooses a sound
+            event(0, cc(1, 20)),
+            elsewhere(0, cc(64, 127)), // a pedal that nobody plays to
+            event(100, on(60)),
+            event(110, cc(118, 127)), // a transport button
+            elsewhere(120, cc(4, 90)),
+            event(130, cc(4, 91)),
+            event(200, off(60)),
+        ],
+    )]);
+    let played = played.expect("played").performance;
+    assert_eq!(played.controls, [control(0, 1, 20), control(30, 4, 91)]);
+    // Two that are played are kept apart until their keys are let go.
+    let both = notes_of(&[(
+        None,
+        &[
+            event(100, on(60)),
+            elsewhere(110, on(60)),
+            elsewhere(120, off(60)),
+            event(200, off(60)),
+        ],
+    )]);
+    let both = both.expect("played").performance;
+    assert_eq!(both.notes, [note(0, 100, 60), note(10, 10, 60)]);
 }

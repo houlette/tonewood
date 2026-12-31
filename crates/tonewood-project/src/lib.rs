@@ -25,6 +25,7 @@ mod lock;
 pub mod model;
 mod ops;
 mod patch;
+mod played;
 mod project;
 mod saver;
 mod settings;
