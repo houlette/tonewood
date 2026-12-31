@@ -21,7 +21,7 @@ use tonewood_dsp::{SampleRate, TempoMap};
 use tonewood_kernel::session::{LiveAudio, LivePlace};
 use tonewood_kernel::{
     swap_channel, BlockMidiEvent, MidiMessage, SwapPublisher, SwapReceiver, DEFAULT_SWAP_CAPACITY,
-    MAX_MIDI_PORTS,
+    MAX_MIDI_PORTS, RESET_CONTROLLERS,
 };
 use tonewood_project::instruments::Sound;
 use tonewood_project::model::{Instrument, Part, MODULATION_WHEEL, SUSTAIN_PEDAL};
@@ -47,7 +47,6 @@ const SETTLE_SECS: f64 = 5.0;
 const DRUMS: u8 = 9;
 
 const ALL_SOUND_OFF: u8 = 120;
-const RESET_CONTROLLERS: u8 = 121;
 const ALL_NOTES_OFF: u8 = 123;
 
 type Block = [f32; CHUNK];

@@ -21,7 +21,7 @@ public final class Engine {
 
     public typealias Completion = (Outcome) -> Void
 
-    private let bridge: OpaquePointer
+    let bridge: OpaquePointer
     private var waiting: [UInt64: Completion] = [:]
 
     /// Told by `poll` when a song's recordings are ready to play, or can't be:
@@ -185,7 +185,8 @@ public final class Engine {
 
     /// Writes the last two minutes of the inputs that a take records to the new
     /// file `path`, though nothing was recorded, and finds what was just played
-    /// in them.
+    /// in them or on a MIDI keyboard. The answer's text is empty if there was no
+    /// sound: then there is no file.
     public func keepPlayed(_ path: String, done: Completion? = nil) {
         expect(tonewood_keep_played(bridge, path), done)
     }

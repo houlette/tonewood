@@ -13,6 +13,7 @@ use crate::cursor::{self, Shape};
 use crate::disk::{is_dir, sync_dir, Disk, Hook, Step};
 use crate::error::{Context, ProjectError};
 use crate::history::{History, DEFAULT_HISTORY_LIMIT};
+use crate::keys::{self, PlayedKeys};
 use crate::lock::Lock;
 use crate::model::{Document, Extra, Home, Id, Song};
 use crate::ops::{self, Op};
@@ -534,6 +535,7 @@ impl Project {
             label,
             heard,
             None,
+            Vec::new(),
             timeout,
         )
     }
@@ -567,6 +569,7 @@ impl Project {
             label,
             heard,
             Some(stretch),
+            Vec::new(),
             timeout,
         )
     }
@@ -642,7 +645,9 @@ impl Project {
     }
 
     /// As [`Self::place_take`] for a file of which only a part is to be heard;
-    /// the rest of it stays in the file.
+    /// the rest of it stays in the file. What was played on a keyboard at the
+    /// same time comes along, in the same undo step.
+    #[allow(clippy::too_many_arguments)]
     pub fn place_part(
         &mut self,
         source: impl AsRef<Path>,
@@ -650,9 +655,12 @@ impl Project {
         name: &str,
         label: &str,
         heard: Heard,
+        keys: Option<&PlayedKeys>,
         timeout: Duration,
     ) -> Result<Id, ProjectError> {
         let layout = audio::layout(source.as_ref())?;
+        let keys = keys.map(|k| keys::add(&self.doc.song, k)).transpose();
+        let keys = keys.map_err(ProjectError::Invalid)?.unwrap_or_default();
         self.place(
             source.as_ref(),
             &layout,
@@ -661,8 +669,22 @@ impl Project {
             label,
             heard,
             None,
+            keys,
             timeout,
         )
+    }
+
+    /// Adds only what was played on a keyboard.
+    pub fn place_keys(
+        &mut self,
+        label: &str,
+        keys: &PlayedKeys,
+        timeout: Duration,
+    ) -> Result<(), ProjectError> {
+        self.writable()?;
+        let edits = keys::add(&self.doc.song, keys).map_err(ProjectError::Invalid)?;
+        let applied = self.apply(label, &edits)?;
+        self.wait_saved(applied.seq, timeout)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -675,6 +697,7 @@ impl Project {
         label: &str,
         heard: Heard,
         punched: Option<Stretch>,
+        more: Vec<Op>,
         timeout: Duration,
     ) -> Result<Id, ProjectError> {
         self.writable()?;
@@ -738,6 +761,7 @@ impl Project {
                     .map_err(ProjectError::Invalid)?,
             ),
         }
+        edits.extend(more);
         let names = [name.to_string()];
         only(&self.adopt(source, layout, label, &names, edits, timeout)?)
     }

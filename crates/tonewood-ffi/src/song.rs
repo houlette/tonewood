@@ -644,18 +644,23 @@ pub unsafe extern "C" fn tonewood_song_add_take(
     }
 }
 
-/// As `tonewood_song_add_take`, for a file of which only `frames` from
-/// `first_frame` on are to be heard, at transport frame `at_frame`: what
-/// `tonewood_keep_played` wrote. For something played along with the song, add
+/// Adds what `tonewood_keep_played` of `bridge` kept last, in one undo step: as
+/// `tonewood_song_add_take` its file, of which only `frames` from `first_frame`
+/// on are to be heard, at transport frame `at_frame`; and what was played on a
+/// keyboard then, as notes of `keys_part`, which gets an electric piano if it
+/// has no instrument. `path` is null if there is no file, and with a null
+/// `bridge` no notes are added. For something played along with the song, add
 /// `TonewoodStatus.latency_frames` to `first_frame`. The rest stays in the file.
 ///
 /// # Safety
-/// As for `tonewood_song_add_take`.
+/// As for `tonewood_song_add_take`, and `bridge` must be null or live.
 #[no_mangle]
 pub unsafe extern "C" fn tonewood_song_add_played(
     song: *const TonewoodSong,
+    bridge: *const TonewoodBridge,
     path: *const c_char,
     part: u64,
+    keys_part: u64,
     name: *const c_char,
     label: *const c_char,
     at_frame: u64,
@@ -667,9 +672,24 @@ pub unsafe extern "C" fn tonewood_song_add_played(
     unsafe {
         report(result, || {
             let song = song.as_ref().ok_or_else(|| bad("no song"))?;
-            let path = input(path, TONEWOOD_PATH_MAX).ok_or_else(|| bad("the path is too long"))?;
             let name = input(name, TONEWOOD_NAME_MAX).ok_or_else(|| bad("bad name"))?;
             let label = input(label, TONEWOOD_NAME_MAX).ok_or_else(|| bad("bad label"))?;
+            let keys = bridge.as_ref().and_then(|bridge| {
+                let kept = bridge.shared.kept.lock();
+                let kept = kept.unwrap_or_else(PoisonError::into_inner);
+                let keys = kept.as_ref()?;
+                Some(keys.placed(keys_part, at_frame, first_frame, frames))
+            });
+            let keys = keys.filter(|k| !k.keys.is_empty());
+            if path.is_null() {
+                let keys = keys.ok_or_else(|| bad("nothing was played"))?;
+                return song.change(|project| {
+                    project
+                        .place_keys(&label, &keys, DISK_WAIT)
+                        .map(|()| Some(()))
+                });
+            }
+            let path = input(path, TONEWOOD_PATH_MAX).ok_or_else(|| bad("the path is too long"))?;
             let heard = Heard {
                 at: at_frame,
                 offset: first_frame,
@@ -677,7 +697,7 @@ pub unsafe extern "C" fn tonewood_song_add_played(
             };
             song.change(|project| {
                 project
-                    .place_part(path, part, &name, &label, heard, DISK_WAIT)
+                    .place_part(path, part, &name, &label, heard, keys.as_ref(), DISK_WAIT)
                     .map(|_| Some(()))
             })
         });

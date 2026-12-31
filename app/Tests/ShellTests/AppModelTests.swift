@@ -21,9 +21,9 @@ final class AppModelTests: XCTestCase {
 
     private var labelFile: URL { folder.appendingPathComponent("labels/io-aliases.txt") }
 
-    private func makeModel() throws -> AppModel {
+    private func makeModel(_ engine: Engine? = nil) throws -> AppModel {
         AppModel(
-            engine: try XCTUnwrap(Engine(simulated: true, loopback: true)),
+            engine: try XCTUnwrap(engine ?? Engine(simulated: true, loopback: true)),
             settings: try XCTUnwrap(UserDefaults(suiteName: suite)), labelFile: labelFile)
     }
 
@@ -781,8 +781,8 @@ final class AppModelTests: XCTestCase {
 
     /// A new song at a quick tempo, with the first output, which the first input
     /// hears, going to headphones so that the click is on it.
-    private func studio(_ name: String) async throws -> AppModel {
-        let model = try makeModel()
+    private func studio(_ name: String, _ engine: Engine? = nil) async throws -> AppModel {
+        let model = try makeModel(engine)
         try await openSimulated(model)
         model.setUse(.output(.headphones), channel: 0)
         model.setUse(.input(.line), channel: 0)
@@ -903,6 +903,66 @@ final class AppModelTests: XCTestCase {
         XCTAssertNil(model.notice)
     }
 
+    func testNotesFromAKeyboardAreKeptWithoutAnySound() async throws {
+        let engine = try XCTUnwrap(Engine(simulated: true, loopback: true))
+        let model = try makeModel(engine)
+        model.newSong(at: try songURL("Notes"))
+        try await wait(model, "a song") { model.song != nil }
+        try await openSimulated(model)
+        let keys = try XCTUnwrap(model.parts.first { $0.name == "Keys / Organ" })
+        XCTAssertNotEqual(model.selectedPart, keys.id)
+        XCTAssertTrue(engine.simulateMIDI([0x90, 60, 100, 0x90, 67, 100]))
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertTrue(engine.simulateMIDI([0x80, 60, 0, 0x80, 67, 0]))
+        try await Task.sleep(nanoseconds: 100_000_000)
+        model.keepWhatIPlayed()
+        try await wait(model, "in the song") { !model.keeping }
+        XCTAssertEqual(
+            model.message, "Kept the notes you just played on Keys / Organ at bar 1. Undo takes them out.")
+        XCTAssertNil(model.notice)
+        XCTAssertEqual(model.song?.takes, [])
+        XCTAssertEqual(try files(of: model), [])
+        XCTAssertEqual(model.song?.parts.first { $0.id == keys.id }?.instrument?.kind, "electric_piano")
+        let block = try XCTUnwrap(model.playedNotes.first)
+        XCTAssertEqual(block.part, keys.id)
+        XCTAssertEqual(block.notes.map(\.key), [60, 67])
+        XCTAssertGreaterThan(block.notes[0].to, block.notes[0].from)
+        model.undo()
+        XCTAssertEqual(model.playedNotes, [])
+        // It has an instrument no more, but still the name.
+        XCTAssertEqual(model.partForNotes, keys.id)
+        XCTAssertNil(model.song?.parts.first { $0.id == keys.id }?.instrument)
+    }
+
+    /// The click is what is sung, and the keyboard is played with it.
+    func testNotesPlayedAlongWithSoundGoOnTheirOwnPart() async throws {
+        let engine = try XCTUnwrap(Engine(simulated: true, loopback: true))
+        let model = try await studio("Both", engine)
+        let keys = try XCTUnwrap(model.parts.first { $0.name == "Keys / Organ" })
+        model.playOrStop()
+        try await wait(model, "bar 2") { model.position.bar == 2 }
+        XCTAssertTrue(engine.simulateMIDI([0x90, 60, 100]))
+        try await wait(model, "bar 3") { model.position.bar == 3 }
+        XCTAssertTrue(engine.simulateMIDI([0x80, 60, 0]))
+        model.keepWhatIPlayed()
+        try await wait(model, "in the song") { !model.keeping }
+        XCTAssertEqual(
+            model.message,
+            "Kept what you just played as Vocals 1, and its notes on Keys / Organ, at bar 1, where you played it. Undo takes it out."
+        )
+        XCTAssertEqual(model.recordings.map { $0.part }, [model.parts[0].id])
+        XCTAssertEqual(model.playedNotes.map { $0.part }, [keys.id])
+        model.undo()
+        XCTAssertEqual(model.recordings, [])
+        XCTAssertEqual(model.playedNotes, [])
+        // On the keyboard's own part its sound is enough.
+        model.selectedPart = keys.id
+        model.keepWhatIPlayed()
+        try await wait(model, "in the song again") { !model.keeping }
+        XCTAssertEqual(model.recordings.map { $0.part }, [keys.id])
+        XCTAssertEqual(model.playedNotes, [])
+    }
+
     func testWhyNothingWasKept() async throws {
         let model = try makeModel()
         model.keepWhatIPlayed()
@@ -915,7 +975,7 @@ final class AppModelTests: XCTestCase {
         try await openSimulated(model)
         model.keepWhatIPlayed()
         try await wait(model, "silence") { !model.keeping }
-        XCTAssertEqual(model.message, "Nothing to keep: Input 1 was silent for the last two minutes.")
+        XCTAssertEqual(model.message, "Nothing to keep: Input 1 was silent for the last two minutes, and no MIDI keyboard was played.")
         model.mayRecord = { false }
         model.keepWhatIPlayed()
         XCTAssertFalse(model.keeping)

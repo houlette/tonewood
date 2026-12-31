@@ -39,6 +39,12 @@ public struct Song: Decodable, Equatable {
         public var effects: [Effect]?
         public var makeRoom: [MakeRoom]?
         public var lanes: [Named]?
+        /// What plays its notes; left out if there is none.
+        public var instrument: Instrument?
+    }
+
+    public struct Instrument: Decodable, Equatable {
+        public var kind: String
     }
 
     /// Something a part's sound goes through.
@@ -294,8 +300,19 @@ public final class SongFile: @unchecked Sendable {
             var sourceOffsetFrames: Int64
         }
 
+        /// What was played on a keyboard.
+        struct NoteClip: Decodable, Equatable {
+            var id: UInt64
+            var part: UInt64
+            var start: Int64
+            var end: Int64
+            /// Each its start, its end and its key; 60 is middle C.
+            var notes: [[Int64]]
+        }
+
         var sections: [SongSection]
         var clips: [Clip]
+        var noteClips: [NoteClip] = []
         var takes: [Take] = []
     }
 
@@ -450,13 +467,16 @@ public final class SongFile: @unchecked Sendable {
     }
 
     /// Puts the part of a file that was `played` on `part`, at transport frame
-    /// `start`. Waits for the disk.
+    /// `start`, and the notes that `from` kept with it on theirs. Without a file
+    /// there are only notes. Waits for the disk.
     func addPlayed(
-        _ played: Played, at path: String, to part: BandPart.ID, name: String, start: UInt64
+        _ played: Played, at path: String?, to part: BandPart.ID, notes: (from: Engine, part: BandPart.ID)?,
+        name: String, start: UInt64
     ) -> Problem? {
         Self.problem {
             tonewood_song_add_played(
-                handle, path, part, name, "Kept \(name)", start, played.first, played.frames, $0)
+                handle, notes?.from.bridge, path, part, notes?.part ?? part, name, "Kept \(name)",
+                start, played.first, played.frames, $0)
         }
     }
 

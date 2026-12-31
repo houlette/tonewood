@@ -335,11 +335,13 @@ pub unsafe extern "C" fn tonewood_disarm(bridge: *const TonewoodBridge) -> u64 {
 /// after a fault, until the device is closed. Nothing is used up by it.
 ///
 /// Answered once the file is written, with the part of it that was just played:
-/// the last stretch with the song or without that holds a few seconds of sound.
+/// the last stretch with the song or without that holds a few seconds of sound,
+/// or of keys held down on a MIDI keyboard. `text` is the file's path, or empty
+/// if there was no sound: then there is no file, only what was played on keys.
 /// It is `value1` frames from frame `value0` of the file on, and was played with
 /// the transport at frame `value2`, or `TONEWOOD_NO_POSITION` if that stood
-/// still. `tonewood_song_add_played` puts it in a song. Without any sound there
-/// is no file (`TONEWOOD_CODE_NOTHING_PLAYED`).
+/// still. `tonewood_song_add_played` puts it in a song. If nothing was played
+/// at all, it answers `TONEWOOD_CODE_NOTHING_PLAYED`.
 ///
 /// # Safety
 /// `bridge` must be null or live and `path` null or a C string.

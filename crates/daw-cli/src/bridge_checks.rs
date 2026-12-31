@@ -384,7 +384,9 @@ fn keep_in(dir: &std::path::Path) -> Result<String, String> {
         let (first, frames) = (kept.value0 + latency, kept.value1 - latency);
         tonewood_song_add_played(
             studio.song,
+            b,
             path,
+            1,
             1,
             name,
             name,
@@ -422,6 +424,98 @@ fn keep_in(dir: &std::path::Path) -> Result<String, String> {
         clip.length_frames,
         file.channels[0].len()
     ))
+}
+
+/// A chord on the keyboard, played along with the song while the input is
+/// silent, and kept.
+fn keys() -> Result<String, String> {
+    in_folder(keys_in)
+}
+
+fn keys_in(dir: &std::path::Path) -> Result<String, String> {
+    let studio = studio(dir)?;
+    let bridge = &studio.bridge;
+    let b = bridge.0;
+    // SAFETY: zero is a valid result; live bridge, song and strings throughout.
+    let mut result: TonewoodSongResult = unsafe { std::mem::zeroed() };
+    let path = unsafe { tonewood_song_take_path(studio.song, c"Keys 1".as_ptr(), &mut result) };
+    if path.is_null() {
+        return Err(format!("the song answered {}", result.code));
+    }
+    // Past the recording, so that only the keys are played.
+    let from = 288_000;
+    let send = |bytes: &[u8]| match unsafe {
+        tonewood_simulate_midi(b, bytes.as_ptr(), bytes.len() as u32)
+    } {
+        TONEWOOD_OK => Ok(()),
+        code => Err(format!("the keyboard answered {code}")),
+    };
+    bridge.done("locate", unsafe { tonewood_locate(b, from) })?;
+    bridge.done("click", unsafe {
+        tonewood_set_click_routing(b, 0, 0, 0.0, 0.0)
+    })?;
+    bridge.done("play", unsafe { tonewood_play(b) })?;
+    studio.wait("played", &|s| s.transport_frame > from + 24_000)?;
+    // A learned knob, the pedal, and a chord held for half a second.
+    send(&[0xB0, 21, 99, 0xB0, 64, 127])?;
+    let struck = bridge.status()?.transport_frame;
+    send(&[0x90, 60, 100, 0x90, 64, 80])?;
+    studio.wait("held", &|s| s.transport_frame > struck + 24_000)?;
+    send(&[0x80, 60, 0, 0x80, 64, 0, 0xB0, 64, 0])?;
+    studio.wait("over", &|s| s.transport_frame > struck + 60_000)?;
+    bridge.done("stop", unsafe { tonewood_stop(b) })?;
+    let kept = bridge.done("keep", unsafe { tonewood_keep_played(b, path) })?;
+    if kept.text[0] != 0 {
+        return Err("a silent recording was written".into());
+    }
+    unsafe {
+        tonewood_string_free(path);
+        let name = c"Keys 1".as_ptr();
+        let (at, first, frames) = (kept.value2, kept.value0, kept.value1);
+        let none = std::ptr::null();
+        tonewood_song_add_played(
+            studio.song,
+            b,
+            none,
+            1,
+            4,
+            name,
+            name,
+            at,
+            first,
+            frames,
+            &mut result,
+        );
+        if result.code == TONEWOOD_SONG_OK {
+            tonewood_song_save(studio.song, &mut result);
+        }
+    }
+    if result.code != TONEWOOD_SONG_OK {
+        return Err(format!("the song answered {}", result.code));
+    }
+    let saved = tonewood_project::inspect(dir.join("Play.songproj")).map_err(|e| e.to_string())?;
+    let song = &saved.document.song;
+    let ([clip], 1) = (&song.note_clips[..], song.takes.len()) else {
+        return Err("not one clip of notes, and nothing else".into());
+    };
+    let played: Vec<_> = clip.notes.iter().map(|n| (n.key, n.velocity)).collect();
+    let pedal: Vec<_> = (clip.controls.iter())
+        .map(|c| (c.controller, c.value))
+        .collect();
+    if played != [(60, 100), (64, 80)] || pedal != [(64, 127), (64, 0)] {
+        return Err(format!("kept {played:?} and {pedal:?}"));
+    }
+    // 25 frames a tick at 120 bpm. The simulated keyboard and the status are
+    // only told apart to within some 50 ms.
+    let near = |ticks: i64, frames: u64| (ticks * 25).abs_diff(frames as i64) < 2_400;
+    let first = &clip.notes[0];
+    if !near(clip.at.tick + first.tick, struck) || !near(first.length_ticks, 24_000) {
+        return Err(format!("struck at {struck}, kept as {clip:?}"));
+    }
+    if song.part(4).and_then(|p| p.instrument.as_ref()).is_none() {
+        return Err("nothing plays them".into());
+    }
+    Ok("a chord and its pedal, in the song where they were played, with a piano".into())
 }
 
 /// A verse and a chorus, played through with the click off.
@@ -577,6 +671,7 @@ pub fn run_bridge_checks() -> Vec<GraphCheck> {
         check("bridge_song_playback", song()),
         check("bridge_take_in_song", take()),
         check("bridge_keep_what_was_played", keep()),
+        check("bridge_keep_played_keys", keys()),
         check("bridge_section_cues", cues()),
     ]
 }

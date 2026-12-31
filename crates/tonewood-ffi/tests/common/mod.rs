@@ -435,7 +435,9 @@ impl Song {
         answer(|r| unsafe {
             tonewood_song_add_played(
                 self.0,
+                std::ptr::null(),
                 file.as_ptr(),
+                part,
                 part,
                 name.as_ptr(),
                 label.as_ptr(),

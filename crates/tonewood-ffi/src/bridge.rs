@@ -11,7 +11,7 @@ use tonewood_kernel::session::{Fault, PeakMeters};
 use tonewood_kernel::MonitoringMode;
 use tonewood_playback::LivePart;
 
-use crate::control::Control;
+use crate::control::{Control, KeptKeys};
 use crate::player::SongRef;
 use crate::publish::{event, Events, ListCell, StatusCell};
 use crate::sim::{SimAudio, SimOptions};
@@ -93,6 +93,8 @@ pub(crate) struct Shared {
     pub(crate) events: Events,
     pub(crate) lists: ListCell,
     pub(crate) meters: Arc<PeakMeters>,
+    /// What was played on a keyboard in what was kept last.
+    pub(crate) kept: Mutex<Option<KeptKeys>>,
     pub(crate) stop: AtomicBool,
     /// The open simulated device, for stepping it.
     pub(crate) sim: Mutex<Option<Arc<SimAudio>>>,
