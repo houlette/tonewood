@@ -19,8 +19,8 @@ pub struct Headphones {
 }
 
 impl Headphones {
-    /// For the song's active arrangement. Cues are chimes: there is no speech
-    /// to hand in yet.
+    /// For the song's active arrangement. Cues are chimes: the app has speech to
+    /// hand in, but this does not.
     pub fn new(song: &Song, rate: SampleRate, cues: bool) -> Result<Self, String> {
         let timeline = Timeline::new(song, song.header.active_arrangement, rate)?;
         let click = MapClick::new(ClickConfig {

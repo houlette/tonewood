@@ -36,6 +36,13 @@ pub(crate) enum Command {
     Bpm(f64),
     /// The song whose active arrangement plays and leads the click.
     Song(Option<SongRef>),
+    /// One of `TONEWOOD_CUES_*`.
+    Cues(u32),
+    CueWord {
+        text: String,
+        rate_hz: u32,
+        samples: Vec<f32>,
+    },
     Arm(PathBuf),
     PunchIn,
     /// Starts the armed take with the transport, after this many beats.

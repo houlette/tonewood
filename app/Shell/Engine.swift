@@ -231,6 +231,23 @@ public final class Engine {
         expect(tonewood_set_reverb_level(bridge, level), done)
     }
 
+    /// Announces a song's sections in the headphones.
+    public func setSectionCues(_ cues: SectionCues, done: Completion? = nil) {
+        let kind =
+            switch cues {
+            case .none: TONEWOOD_CUES_OFF
+            case .chime: TONEWOOD_CUES_CHIME
+            case .voice: TONEWOOD_CUES_SPOKEN
+            }
+        expect(tonewood_set_section_cues(bridge, UInt32(kind)), done)
+    }
+
+    /// How a section's name, or "2" and so on for the count, sounds when spoken.
+    public func addCueWord(_ text: String, samples: [Float], sampleRate: Double, done: Completion? = nil) {
+        expect(
+            tonewood_add_cue_word(bridge, text, UInt32(sampleRate), samples, UInt32(samples.count)), done)
+    }
+
     public func setHeard(_ heard: Bool, input: Int, done: Completion? = nil) {
         expect(tonewood_set_monitored(bridge, UInt32(input), heard ? 1 : 0), done)
     }

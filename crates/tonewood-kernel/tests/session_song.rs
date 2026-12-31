@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use common::{config, settings, temp_path, Rig};
 use tonewood_dsp::{
-    read_bwf_wav, ClickConfig, MapClick, MeterChange, SampleRate, TempoChange, TempoMap,
-    WavBitDepth, WavSpec,
+    read_bwf_wav, ClickConfig, MapClick, MeterChange, SampleRate, SectionCues, TempoChange,
+    TempoMap, WavBitDepth, WavSpec,
 };
 use tonewood_kernel::session::{RecordError, SongAudio};
 
@@ -489,4 +489,78 @@ fn the_click_goes_round_with_the_song() {
     };
     assert!(loudest(END) > 0.05, "a first beat at once");
     assert!((loudest(END) - loudest(2 * END)).abs() < 1e-5);
+}
+
+#[test]
+fn sections_are_announced_in_the_headphones_only() {
+    let map = |rate| {
+        let tempo = [TempoChange {
+            tick: 0,
+            milli_bpm: 240_000,
+            bend: None,
+        }];
+        let meter = [MeterChange {
+            tick: 0,
+            beats: 4,
+            unit: 4,
+        }];
+        TempoMap::new(rate, &tempo, &meter).expect("map")
+    };
+    let cues = |rate| {
+        let map = map(rate);
+        let bar = map.beat_at(0).next_tick * 4;
+        let mut cues = SectionCues::new(&map, &[0, 2 * bar], None);
+        cues.set_enabled(true);
+        cues
+    };
+    // The second of two bars of 48000 frames announces what follows.
+    let (bar, offline) = (48_000, cues(SampleRate::Hz48000));
+    let expected = |from: usize, len: usize| {
+        let mut out = vec![0.0_f32; len];
+        offline.mix_into_cue(from as i64, &mut [&mut out]);
+        out
+    };
+
+    // The click is off, and the speakers are on.
+    let mut rig = rig(false);
+    assert!(rig
+        .ctl
+        .set_section_cues(Some(cues(SampleRate::Hz44100)))
+        .is_err());
+    rig.ctl
+        .set_tempo_map(Some(map(SampleRate::Hz48000)))
+        .expect("map");
+    rig.ctl
+        .set_section_cues(Some(cues(SampleRate::Hz48000)))
+        .expect("cues");
+    rig.ctl.play().expect("play");
+    let heard = rig.silence(bar + 6_400);
+    assert_eq!(heard[2], expected(0, bar + 6_400));
+    assert_eq!(heard[2], heard[3]);
+    assert!(heard[2][bar..].iter().any(|s| s.abs() > 0.1));
+    for speaker in [0, 1] {
+        assert!(heard[speaker].iter().all(|&s| s == 0.0));
+    }
+
+    // A stop fades the chime out within 5 ms.
+    rig.ctl.stop().expect("stop");
+    let heard = rig.silence(640);
+    assert!(heard[2][..100].iter().any(|&s| s != 0.0));
+    assert!(heard[2][240..].iter().all(|&s| s == 0.0));
+
+    // Counting in to the new section says which it is.
+    let path = temp_path("cue_take");
+    let spec = WavSpec::new(SampleRate::Hz48000, 1, WavBitDepth::Float32);
+    rig.ctl.arm(&path, &spec).expect("arm");
+    rig.silence(640);
+    rig.ctl
+        .start_take(2 * bar as u64, bar as u64)
+        .expect("take");
+    let heard = rig.silence(bar);
+    let want = expected(bar, bar);
+    for i in 240..bar {
+        assert!((heard[2][i] - want[i]).abs() < 1e-6, "frame {i}");
+    }
+    assert!(heard[0].iter().all(|&s| s == 0.0));
+    let _ = std::fs::remove_file(&path);
 }

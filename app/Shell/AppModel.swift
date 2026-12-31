@@ -158,6 +158,7 @@ public final class AppModel {
     /// 0 is all band, 1 all me.
     public private(set) var balance = 0.5
     public private(set) var reverb = false
+    public private(set) var sectionCues = SectionCues.none
     /// Inputs heard in the headphones, counted from 0.
     public private(set) var heard: Set<Int> = []
 
@@ -205,6 +206,11 @@ public final class AppModel {
     /// How long until it is given up on.
     @ObservationIgnored private var learningLeft = 0.0
     @ObservationIgnored private var pickups: [ControlID: Pickup] = [:]
+    /// Has a voice say something, without playing it: answers with the samples
+    /// and their rate, or with none.
+    @ObservationIgnored public var speak: ((String, @escaping @MainActor ([Float], Double) -> Void) -> Void)?
+    /// What the voice was asked to say already.
+    @ObservationIgnored private var spoken: Set<String> = []
     @ObservationIgnored private let engine: Engine?
     @ObservationIgnored private let settings: UserDefaults
     @ObservationIgnored private let labelFile: URL
@@ -231,6 +237,9 @@ public final class AppModel {
     private static let deviceKey = "audioDevice"
     private static let controlsKey = "keyboardControls"
     private static let songKey = "openSong"
+    private static let sectionCuesKey = "sectionCues"
+    /// The count goes this far; past it there are chimes.
+    private static let mostCounted = 12
     private static let runUpKey = "runUpBars"
     private static let recordInputsKey = "recordInputs"
     private static let recentKey = "recentSongs"
@@ -245,6 +254,8 @@ public final class AppModel {
         recordInputs = savedRecordInputs
         let saved = settings.integer(forKey: Self.runUpKey)
         if Self.runUps.contains(saved) { runUp = saved }
+        sectionCues = settings.string(forKey: Self.sectionCuesKey).flatMap(SectionCues.init) ?? .none
+        engine?.setSectionCues(sectionCues)
         listRecentSongs()
         engine?.onTake = { [weak self] report in
             MainActor.assumeIsolated { self?.takeEnded(report) }
@@ -841,6 +852,25 @@ public final class AppModel {
         engine?.setReverb(on ? Self.reverbLevel : 0)
     }
 
+    /// Chimes, or a voice that says the section's name and counts.
+    public func setSectionCues(_ cues: SectionCues) {
+        sectionCues = cues
+        settings.set(cues.rawValue, forKey: Self.sectionCuesKey)
+        engine?.setSectionCues(cues)
+        speakSections()
+    }
+
+    /// Until a word has been spoken, there is a chime in its place.
+    private func speakSections() {
+        guard sectionCues == .voice, let speak, let engine, !sections.isEmpty else { return }
+        for word in sections.map(\.name) + (2...Self.mostCounted).map(String.init)
+        where spoken.insert(word).inserted {
+            speak(word) { samples, rate in
+                if !samples.isEmpty { engine.addCueWord(word, samples: samples, sampleRate: rate) }
+            }
+        }
+    }
+
     private func sendHeadphones() {
         setBalance(balance)
         setReverb(reverb)
@@ -1087,6 +1117,7 @@ public final class AppModel {
         set(\.saveState, file.saveState)
         if !parts.contains(where: { $0.id == selectedPart }) { selectedPart = parts[0].id }
         giveSong(file)
+        speakSections()
         followSongRate()
         showBars()
         readOutlines()
@@ -1867,6 +1898,7 @@ public final class AppModel {
             lens = .sculpt
             showPlayhead()
         case .reverb: setReverb(!reverb)
+        case .announce(let cues): setSectionCues(cues)
         case .setUp: setUp()
         case .foldTone:
             lens = .sculpt

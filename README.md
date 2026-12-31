@@ -223,7 +223,13 @@ An edit counts as saved once its journal record is synced; `Project::status` rep
 
 ### Tempo, click and section cues (P2.5)
 
-Each section can carry its own tempo (held or curved) and signature changes, and `tonewood-project`'s `Timeline` turns an arrangement into the `TempoMap` of `tonewood-dsp`. A click follows the map, and section cues (the next section's name, then a count) go to the headphone cue bus only. Cues use a built-in chime, or speech buffers handed in by the app; no speech is generated yet. In the app the click follows a song's tempo map; **cues are not connected to live audio**, and none of it has been heard on an audio interface. `./scripts/verify-p2-5.sh` runs its gates.
+Each section can carry its own tempo (held or curved) and signature changes, and `tonewood-project`'s `Timeline` turns an arrangement into the `TempoMap` of `tonewood-dsp`. A click follows the map, and section cues (the next section's name, then a count) go to the headphone cue bus only. In the app both follow the song that plays, and cues are chosen under Headphones or with `Cmd+K`: nothing, a chime, or the section's name spoken by the Mac's own voice.
+
+- **Never on the speakers or in a recording:** cues have a way of their own to the headphones, whatever the click is set to.
+- **Counting in** before a section says its name, too. While bars repeat, what follows them is not announced.
+- **A long name** goes on instead of the count. Until the voice has said a word, or if it can't, there is a chime.
+
+None of it has been heard on an audio interface, and nobody has judged how loud the cues are or how the voice keeps time. `./scripts/verify-p2-5.sh` runs its gates.
 
 ```bash
 cargo run -p daw-cli -- project info "River.songproj"    # section start times

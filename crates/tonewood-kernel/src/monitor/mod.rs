@@ -9,7 +9,7 @@
 //! # Signal flow
 //!
 //! * **Headphone outputs:** `me_gain * (dry Me + reverb) + band_gain *
-//!   (playback + click)`, where "Me" is the sum of the monitored inputs and the
+//!   (playback + click + section cues)`, where "Me" is the sum of the monitored inputs and the
 //!   gains come from the "More Me <-> More Band" tilt. A stereo-linked
 //!   zero-latency peak limiter holds this mix at or below
 //!   [`HEADPHONE_CEILING`] (-1 dBFS sample peak); below it, the mix is
@@ -376,6 +376,8 @@ pub struct MonitorBlock<'a> {
     pub playback: &'a [&'a [f32]],
     /// Mono click, before routing.
     pub click: &'a [f32],
+    /// Mono section cues. They go to the headphones and nowhere else.
+    pub cues: &'a [f32],
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -776,6 +778,7 @@ impl MonitorEngine {
             let level = self.reverb_level.next_value(level_target);
             let click = finite(block.click.get(f).copied().unwrap_or(0.0));
             let click_cue = click * self.click_cue.next_value(click_cue_target);
+            let said = finite(block.cues.get(f).copied().unwrap_or(0.0));
             let click_speakers = click * self.click_speakers.next_value(click_speakers_target);
             let (wet_l, wet_r) = self.reverb.next_wet(finite(me as f32));
             let dry_me = (me * f64::from(dry)) as f32;
@@ -790,7 +793,7 @@ impl MonitorEngine {
                 if level != 0.0 {
                     own += wet[side] * level;
                 }
-                cue[side] = me_gain * own + band_gain * (band + click_cue);
+                cue[side] = me_gain * own + band_gain * (band + click_cue + said);
                 if let Some(s) = self.mixes.speakers[side].get_mut(i) {
                     *s = finite(band + click_speakers + live);
                 }

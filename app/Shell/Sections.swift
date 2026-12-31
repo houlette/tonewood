@@ -70,6 +70,13 @@ public struct Prompt: Equatable {
     }
 }
 
+/// What the player hears in the bar before a section, in the headphones only.
+public enum SectionCues: String, CaseIterable, Identifiable {
+    case none, chime, voice
+
+    public var id: Self { self }
+}
+
 /// What a new section can be.
 public enum SectionKind: String, CaseIterable, Identifiable {
     case intro = "Intro"

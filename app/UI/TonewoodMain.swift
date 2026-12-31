@@ -26,6 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel(
         engine: Engine(simulated: CommandLine.arguments.contains("--simulated")),
         settings: .standard, labelFile: AppModel.defaultLabelFile)
+    private let speaker = Speaker()
     private var timer: Timer?
     private var keys: Any?
 
@@ -45,6 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let answer = AVCaptureDevice.authorizationStatus(for: .audio)
             return answer != .denied && answer != .restricted
         }
+        model.speak = { [speaker] in speaker.say($0, heard: $1) }
         // Unless the app was started by opening another song.
         model.openLastSong()
         keys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [model] event in

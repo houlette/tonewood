@@ -25,6 +25,14 @@ struct HeadphonesView: View {
             }
             Toggle("Headphone reverb", isOn: Binding { model.reverb } set: { model.setReverb($0) })
             Text("Only you hear it. It is never recorded.").foregroundStyle(Theme.faint)
+            Picker("Before a section", selection: Binding { model.sectionCues } set: { model.setSectionCues($0) }) {
+                Text("Nothing").tag(SectionCues.none)
+                Text("Chime").tag(SectionCues.chime)
+                Text("Say its name").tag(SectionCues.voice)
+            }
+            Text("In the bar before it starts. The speakers and your recordings stay free of it.")
+                .foregroundStyle(Theme.faint)
+                .fixedSize(horizontal: false, vertical: true)
             Button("Set up inputs and outputs…") {
                 dismiss()
                 model.setUp()

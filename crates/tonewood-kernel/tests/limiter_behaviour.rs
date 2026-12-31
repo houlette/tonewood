@@ -62,6 +62,7 @@ fn headphones_never_exceed_the_ceiling_and_speakers_are_not_limited() {
                     inputs: &[&a, &b],
                     playback: &[&l, &r],
                     click: &click,
+                    cues: &[],
                 },
                 &mut outs,
                 n,

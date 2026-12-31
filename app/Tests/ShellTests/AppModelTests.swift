@@ -225,6 +225,8 @@ final class AppModelTests: XCTestCase {
                 XCTAssertEqual(model.arrangement?.name, "B")
             case .addSection(let kind):
                 XCTAssertTrue(model.sections.last?.name.hasPrefix(kind.rawValue) ?? false, command.title)
+            case .announce(let cues):
+                XCTAssertEqual(model.sectionCues, cues)
             case .go(let lens):
                 XCTAssertEqual(model.lens, lens)
             default:
@@ -232,6 +234,37 @@ final class AppModelTests: XCTestCase {
                 XCTAssertFalse(before == after, command.title)
             }
         }
+    }
+
+    func testTheVoiceSaysEachNameOnceAndTheChoiceIsRemembered() async throws {
+        let model = try makeModel()
+        var asked: [String] = []
+        var answers: [@MainActor ([Float], Double) -> Void] = []
+        model.speak = {
+            asked.append($0)
+            answers.append($1)
+        }
+        try await openSimulated(model)
+        model.newSong(at: try songURL("Announced"))
+        try await wait(model, "a song") { model.song != nil }
+        model.setSectionCues(.voice)
+        XCTAssertEqual(asked, [], "there is nothing to announce")
+        model.add(.verse)
+        model.add(.chorus)
+        try await wait(model, "sections") { model.sections.count == 2 }
+        let names = model.sections.map(\.name)
+        XCTAssertEqual(Set(asked), Set(names + (2...12).map(String.init)))
+        XCTAssertEqual(asked.count, 13)
+        // One that worked, and one that did not.
+        answers[0]([Float](repeating: 0.1, count: 4_000), 22_050)
+        answers[1]([], 0)
+        model.add(.verse)
+        try await wait(model, "a third") { model.sections.count == 3 }
+        XCTAssertEqual(asked.count, 14)
+        XCTAssertNil(model.message)
+        XCTAssertEqual(try makeModel().sectionCues, .voice)
+        model.setSectionCues(.none)
+        XCTAssertEqual(try makeModel().sectionCues, .none)
     }
 
     // MARK: Songs
