@@ -540,3 +540,65 @@ fn a_session_that_takes_no_maps_says_so() {
     rig.silence(64);
     rig.ctl.set_tempo_map(None).expect("room again");
 }
+
+/// As when an interface has fewer inputs at a higher sample rate.
+#[test]
+fn a_capture_input_the_device_lacks_only_stops_recording() {
+    let mut config = config(2, 4, &[1, 5]);
+    config.retrospective_seconds = 1;
+    let mut rig = Rig::new(config);
+    rig.ctl.set_monitored(1, true).expect("monitor");
+    rig.silence(16_000);
+    let audio = vec![vec![0.0; 640], vec![0.25; 640]];
+    assert_eq!(rig.run(&audio, 640)[0], audio[1], "monitoring works");
+    // Not half of what was asked for, with silence for the rest.
+    assert!(rig.ctl.retrospective().is_none());
+    let path = temp_path("lacking");
+    assert!(matches!(
+        rig.ctl.arm(&path, &mono()),
+        Err(RecordError::MissingCaptureInput)
+    ));
+    assert!(!path.exists());
+    assert!(!rig.ctl.armed());
+    assert_eq!(rig.ctl.status().fault, None);
+}
+
+#[test]
+fn a_disarm_that_found_the_engine_busy_can_be_repeated() {
+    let mut rig = Rig::new(config(2, 4, &[0]));
+    let path = temp_path("busy");
+    rig.ctl.arm(&path, &mono()).expect("arm");
+    rig.silence(256);
+    // The audio thread takes none of these.
+    let mut on = false;
+    while rig.ctl.set_monitored(1, on).is_ok() {
+        on = !on;
+    }
+    assert!(matches!(rig.ctl.disarm(), Err(RecordError::Monitor(_))));
+    assert!(matches!(rig.ctl.punch_in(), Err(RecordError::NotArmed)));
+    rig.silence(64);
+    rig.ctl.disarm().expect("disarm again");
+    assert!(!path.exists());
+    assert!(!rig.ctl.armed());
+    rig.silence(16_000);
+    assert!(!rig.ctl.status().monitor.fully_muted, "speakers are back");
+    rig.ctl.arm(&path, &mono()).expect("arm again");
+    rig.ctl.disarm().expect("disarm");
+}
+
+#[test]
+fn a_take_called_off_in_the_count_in_can_be_disarmed_at_once() {
+    let mut rig = Rig::new(config(2, 4, &[1]));
+    let path = temp_path("called_off");
+    rig.ctl.arm(&path, &mono()).expect("arm");
+    rig.silence(256);
+    rig.ctl.start_take(0, 48_000).expect("start");
+    rig.silence(64);
+    rig.ctl.punch_out().expect("punch out");
+    rig.silence(64);
+    // No `service_capture` in between.
+    rig.ctl.disarm().expect("disarm");
+    assert!(!path.exists(), "an unused take leaves no file");
+    rig.ctl.arm(&path, &mono()).expect("arm again");
+    rig.ctl.disarm().expect("disarm");
+}

@@ -49,7 +49,7 @@ fn band(dir: &Path) -> Result<(Project, PathBuf, [Id; 3]), String> {
     let parts = [0, 1, 2].map(|i| p.song().parts[i].id);
     let instruments = [0, 1, 2].map(|i| Op::SetInstrument {
         owner: parts[i],
-        kind: InstrumentKind::ALL[i],
+        kind: InstrumentKind::MODELED[i],
         preset: None,
         settings: Default::default(),
     });
@@ -104,13 +104,14 @@ fn bare(kind: InstrumentKind, frames: usize) -> ([Vec<f32>; 2], usize) {
             Synth::new(RATE, settings).process(&mut left, &mut right, &keys);
             0
         }
+        InstrumentKind::Sampler => unreachable!("not one of those modeled"),
     };
     ([left, right], late)
 }
 
 fn check_processors(dir: &Path) -> Outcome {
     let frames = 45_000;
-    for (i, kind) in InstrumentKind::ALL.into_iter().enumerate() {
+    for (i, kind) in InstrumentKind::MODELED.into_iter().enumerate() {
         let dir = dir.join(kind.name());
         std::fs::create_dir_all(&dir).map_err(text)?;
         let (mut p, bundle, parts) = band(&dir)?;

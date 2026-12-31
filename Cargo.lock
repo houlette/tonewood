@@ -486,6 +486,7 @@ dependencies = [
  "tonewood-dsp",
  "tonewood-kernel",
  "tonewood-project",
+ "tonewood-sampler",
 ]
 
 [[package]]

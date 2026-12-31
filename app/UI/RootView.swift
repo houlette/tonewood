@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import TonewoodShell
 
@@ -23,6 +24,7 @@ public struct RootView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if let keys = model.typedKeys { TypedKeysStrip(model: model, keys: keys) }
         }
         .foregroundStyle(Theme.text)
         .background(Theme.deep)
@@ -35,10 +37,15 @@ public struct RootView: View {
                     .background(Theme.elevated, in: Capsule())
                     .overlay(Capsule().strokeBorder(Theme.border))
                     .padding(24)
+                    .padding(.bottom, model.typedKeys == nil ? 0 : TypedKeysStrip.height)
             }
         }
         .overlay {
             if model.palette != nil { PaletteView(model: model) }
+        }
+        .onChange(of: model.typedKeys == nil) { _, stopped in
+            // A text field would take the letters.
+            if !stopped { NSApp.keyWindow?.makeFirstResponder(nil) }
         }
         .sheet(isPresented: $model.settingUp) { SetupView(model: model) }
         .preferredColorScheme(.dark)
@@ -80,29 +87,35 @@ struct TopBar: View {
             Button(model.playing ? "■ Stop" : "▶ Play") { model.playOrStop() }
                 .buttonStyle(ShellButtonStyle())
                 .disabled(!model.isReady || model.recording == .finishing)
-                .help("Play or stop (Space)")
+                .help(playHelp)
             HStack(spacing: 2) {
                 Button(recordTitle) { model.recordOrStop() }
                     .buttonStyle(ShellButtonStyle(recording: model.isLive))
                     .disabled(model.recording == .finishing)
-                    .help("Record \(model.takeName)\(model.stretchName.map { " in \($0) only" } ?? ""), or stop (R)")
+                    .help(recordHelp)
                 Button("↺") { model.retake() }
                     .buttonStyle(ShellButtonStyle())
                     .disabled(!model.canRetake)
-                    .help("Try again: set this take aside and record it anew (⇧R)")
+                    .help(retakeHelp)
                     .accessibilityLabel("Try again")
                 Button("▾") { showsRecordChoices.toggle() }
                     .buttonStyle(ShellButtonStyle())
                     .disabled(model.recording != .off)
-                    .help("Choose the part and the input to record")
+                    .help(model.unlessRecording("Choose the part, the input and the bars to record"))
                     .accessibilityLabel("Choose what to record")
                     .popover(isPresented: $showsRecordChoices, arrowEdge: .bottom) { RecordView(model: model) }
             }
-            Text(model.position.description)
-                .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                .frame(minWidth: 72, minHeight: 28)
-                .background(Theme.deep, in: RoundedRectangle(cornerRadius: 6))
-                .accessibilityLabel("Bar \(model.position.bar), beat \(model.position.beat)")
+            VStack(spacing: 2) {
+                Text(model.position.description)
+                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                    .accessibilityLabel("Bar \(model.position.bar), beat \(model.position.beat)")
+                // Below it, as a narrow window has no room beside it. Track has
+                // bars of its own, to be read from afar.
+                if model.isReady, !model.hasNoInputs, model.lens != .track { RecordingMeter(model: model) }
+            }
+            .padding(.horizontal, 6)
+            .frame(minWidth: 72, minHeight: 28)
+            .background(Theme.deep, in: RoundedRectangle(cornerRadius: 6))
         }
     }
 
@@ -121,6 +134,7 @@ struct TopBar: View {
             }
             Button("Headphones ▾") { showsHeadphones.toggle() }
                 .buttonStyle(ShellButtonStyle())
+                .help("Change what you hear in your headphones: you or the band, reverb and section cues")
                 .popover(isPresented: $showsHeadphones, arrowEdge: .bottom) {
                     HeadphonesView(model: model) { showsHeadphones = false }
                 }
@@ -129,6 +143,34 @@ struct TopBar: View {
                 .help("Find a command (⌘K)")
                 .accessibilityLabel("Commands")
         }
+    }
+
+    private var playHelp: String {
+        switch model.recording {
+        case .finishing: "Wait until the take is saved"
+        case .on, .countIn: "Stop recording (Space)"
+        case .off:
+            if !model.isReady {
+                model.unlessConnecting("Set up your inputs and outputs first")
+            } else {
+                model.playing ? "Stop (Space)" : "Play from the playhead (Space)"
+            }
+        }
+    }
+
+    private var recordHelp: String {
+        switch model.recording {
+        case .off: "Record \(model.takeName)\(model.stretchName.map { " in \($0) only" } ?? "") (R)"
+        case .countIn: "Stop before the take begins (R)"
+        case .on: "Stop recording and keep the take (R)"
+        case .finishing: "Wait until the take is saved"
+        }
+    }
+
+    private var retakeHelp: String {
+        if model.canRetake { return "Try again: set this take aside and record it anew (⇧R)" }
+        return model.recording == .finishing
+            ? "Wait until the take is saved" : "Nothing to try again: record \(model.part.name) first"
     }
 
     private var recordTitle: String {
@@ -170,7 +212,7 @@ private struct LensTab: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("\(lens.title) (⌘\(lens.rawValue))")
+        .help(lens.help)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
@@ -187,6 +229,7 @@ private struct NoticeBar: View {
             if let offered = notice.fix {
                 Button(label(offered)) { fix(offered) }
                     .buttonStyle(ShellButtonStyle())
+                    .help(help(offered))
             }
         }
         .font(.system(size: 13))
@@ -194,6 +237,15 @@ private struct NoticeBar: View {
         .padding(.vertical, 8)
         .background(Theme.amber.opacity(0.1))
         .overlay(alignment: .bottom) { Theme.amber.opacity(0.5).frame(height: 1) }
+    }
+
+    private func help(_ fix: AppModel.Notice.Fix) -> String {
+        switch fix {
+        case .reopen: "Connect to your interface again"
+        case .setUp: "Choose your interface, and say what is plugged into it"
+        case .saveAgain: "Try to save your latest changes again (⌘S)"
+        case .dismiss: "Hide this message"
+        }
     }
 
     private func label(_ fix: AppModel.Notice.Fix) -> String {

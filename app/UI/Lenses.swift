@@ -93,14 +93,17 @@ struct TrackView: View {
         return left > 0 ? "\(left)" : "Get ready"
     }
 
-    private var warns: Bool { model.level.verdict == .tooLoud }
+    private var warns: Bool {
+        // Before a take, quiet may only mean that nobody plays yet.
+        model.level.verdict == .tooLoud || model.level.verdict == .tooQuiet && model.isLive
+    }
 
     private var verdict: String {
         (warns ? "▲ " : "") + (model.isReady ? model.level.verdict.title : "No signal")
     }
 }
 
-/// The loudest input. The words beside it say the same.
+/// The inputs chosen for recording. The words beside it say the same.
 private struct LevelBar: View {
     var level: InputLevel
 
@@ -126,8 +129,16 @@ struct SculptView: View {
     private static let headerWidth = 270.0
 
     var body: some View {
+        GeometryReader { panels(tight: $0.size.height < Self.roomForTone) }
+    }
+
+    /// With an instrument to adjust, less than this is too little for the Tone
+    /// Strip as well: the parts could not be read.
+    private static let roomForTone = 544.0
+
+    private func panels(tight: Bool) -> some View {
         VStack(spacing: 12) {
-            timeline.frame(minHeight: model.editor == .instrument ? 186 : 260).layoutPriority(1)
+            timeline.frame(minHeight: timelineHeight).layoutPriority(1)
             Panel(title: model.part.name) {
                 if model.editor == .instrument {
                     InstrumentChoice(model: model)
@@ -153,12 +164,19 @@ struct SculptView: View {
                 }
             }
             .frame(minHeight: panelHeights.lowerBound, maxHeight: panelHeights.upperBound)
-            ToneStrip(model: model)
+            if !tight || model.editor != .instrument { ToneStrip(model: model) }
         }
         .padding(12)
     }
 
     private var takesHidden: Bool { model.editor == .takes && model.takesFolded && !model.takes.isEmpty }
+
+    /// The least it needs. The keys at the bottom of the window take their room
+    /// from it, unless the Tone Strip makes way.
+    private var timelineHeight: CGFloat {
+        if model.editor == .instrument { return 186 }
+        return model.typedKeys == nil ? 260 : 260 - TypedKeysStrip.height
+    }
 
     private var panelHeights: ClosedRange<CGFloat> {
         // With the timeline at its least, the smallest window has room for this.
@@ -431,6 +449,10 @@ private struct PartHeader: View {
                     Color.clear.contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .help(
+                    selected
+                        ? "\(part.name) is selected: its takes and tone are below"
+                        : "Select \(part.name), to see its takes and shape its tone")
                 .accessibilityLabel(part.name)
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 layout {
@@ -465,20 +487,20 @@ private struct PartHeader: View {
             Button("Mute") { model.setMuted(!part.muted, part) }
                 .buttonStyle(MixButtonStyle(on: part.muted))
                 .focused($focus, equals: .mute)
-                .help(part.muted ? "Hear \(part.name) again" : "Silence \(part.name)")
+                .help(model.muteHelp(part))
                 .accessibilityLabel("Mute \(part.name)")
                 .accessibilityAddTraits(part.muted ? .isSelected : [])
             Button("Solo") { model.setSolo(!part.solo, part) }
                 .buttonStyle(MixButtonStyle(on: part.solo))
                 .focused($focus, equals: .solo)
-                .help(part.solo ? "Stop soloing \(part.name)" : "Hear only \(part.name) and other solo parts")
+                .help(model.soloHelp(part))
                 .accessibilityLabel("Solo \(part.name)")
                 .accessibilityAddTraits(part.solo ? .isSelected : [])
             if withLevel {
                 Slider(value: level, in: BandPart.levels, onEditingChanged: { model.holdLevel($0) })
                     .controlSize(.mini)
                     .focused($focus, equals: .level)
-                    .help("How loud \(part.name) is")
+                    .help(model.levelHelp(part))
                     .accessibilityLabel("\(part.name) level")
                     .accessibilityValue(part.levelText)
                 Text(part.levelText)

@@ -14,10 +14,13 @@ use tonewood_dsp::{
     ElectricPiano, KeyEvent, Manual, Organ, OrganEvent, RotarySpeaker, RotarySpeed, SampleRate,
     Synth, TempoMap,
 };
+use tonewood_kernel::MidiMessage;
 use tonewood_project::instruments::Sound;
 use tonewood_project::model::{NoteClip, Part, MODULATION_WHEEL, SUSTAIN_PEDAL};
 use tonewood_project::Song;
+use tonewood_sampler::{SampleStreamer, Sampler};
 
+use crate::library::Library;
 use crate::mix::gain_from_centi_db;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -52,12 +55,18 @@ struct Phrase {
     /// How the pedal and the rotary speaker stand at its start.
     pedal: bool,
     fast: Option<bool>,
+    /// How many keys were struck before it.
+    turn: u32,
 }
 
 /// Everything a source's instrument plays.
 #[derive(Debug, PartialEq)]
 pub(crate) struct NoteTrack {
     sound: Sound,
+    /// What a sampler plays.
+    library: Option<Library>,
+    /// Seconds until it has died away once all is let go.
+    tail_secs: f64,
     level_centi_db: i32,
     rate: SampleRate,
     events: Vec<Event>,
@@ -73,8 +82,13 @@ struct Unplayed {
     controllers: BTreeSet<u8>,
 }
 
-/// How long the instrument takes to die away once all is let go.
-pub(crate) fn tail_secs(sound: &Sound) -> f64 {
+/// How long the instrument takes to die away once all is let go, if only these
+/// `keys` were played.
+pub(crate) fn tail_secs(
+    sound: &Sound,
+    library: Option<&Library>,
+    keys: impl Fn(u8) -> bool,
+) -> f64 {
     match sound {
         // Its preamp takes out the offset that drive makes by 27 dB in a tenth
         // of a second.
@@ -83,6 +97,7 @@ pub(crate) fn tail_secs(sound: &Sound) -> f64 {
         // The lowest key takes a third of a second for each 60 dB.
         Sound::ElectricPiano(_) => 0.8,
         Sound::Synth(s) => s.envelope.release * 5.0 / 3.0 + 0.01,
+        Sound::Sampler { .. } => library.map_or(0.0, |l| l.ring_secs(keys)),
     }
 }
 
@@ -110,6 +125,7 @@ impl NoteTrack {
     /// `clips` with the ticks they start at. `None` if there is nothing to hear.
     fn new(
         sound: Sound,
+        library: Option<Library>,
         level_centi_db: i32,
         clips: &[(&NoteClip, i64)],
         map: &TempoMap,
@@ -166,9 +182,16 @@ impl NoteTrack {
             (frame, asked.rank(), strike)
         });
 
-        let latency = Machine::new(&sound, rate).latency() as i64;
+        let latency = Machine::new(&sound, library.as_ref(), rate).0.latency() as i64;
+        let struck = |key| {
+            let strikes =
+                |a: &(i64, usize, Asked)| matches!(a.2, Asked::Strike { key: k, .. } if k == key);
+            asked.iter().any(strikes)
+        };
         let mut track = Self {
+            tail_secs: tail_secs(&sound, library.as_ref(), struck),
             sound,
+            library,
             level_centi_db,
             rate,
             events: Vec::new(),
@@ -182,7 +205,7 @@ impl NoteTrack {
 
     /// Turns what is asked for into phrases.
     fn play(&mut self, asked: &[(i64, usize, Asked)], clips: usize, latency: i64, organ: bool) {
-        let tail = (tail_secs(&self.sound) * self.rate.as_f64()).ceil() as i64 + latency;
+        let tail = (self.tail_secs * self.rate.as_f64()).ceil() as i64 + latency;
         // How many notes hold each key, and which clips hold the pedal.
         let mut holders = [0_u32; 128];
         let mut keys = 0;
@@ -192,6 +215,7 @@ impl NoteTrack {
         // Held by a key or the pedal, or else silent from `quiet_at` on.
         let mut ringing = false;
         let mut quiet_at = i64::MIN;
+        let mut turn = 0;
         for (i, &(frame, clip, asked_for)) in asked.iter().enumerate() {
             let frame = frame - latency;
             let inside = ringing || frame < quiet_at;
@@ -246,12 +270,14 @@ impl NoteTrack {
                             first: self.events.len(),
                             pedal: pedals_down > 0,
                             fast,
+                            turn,
                         });
                         if self.phrases.len() == 1 {
                             self.start = frame + latency;
                         }
                     }
                     ringing = true;
+                    turn = turn.wrapping_add(1);
                     What::Strike { key, velocity }
                 }
             };
@@ -299,6 +325,7 @@ pub(crate) fn track(
     lane: Option<usize>,
     clips: &[(&NoteClip, i64)],
     map: &TempoMap,
+    library: Option<Library>,
     said: &mut Vec<String>,
 ) -> Option<NoteTrack> {
     let lane = lane.map(|i| &part.lanes[i]);
@@ -311,8 +338,12 @@ pub(crate) fn track(
         return None;
     };
     let kind = instrument.known_kind().ok()?.name();
-    let (track, unplayed) =
-        NoteTrack::new(instrument.sound()?, instrument.level_centi_db(), clips, map);
+    let sound = instrument.sound()?;
+    if matches!(sound, Sound::Sampler { .. }) && library.is_none() {
+        return None;
+    }
+    let level = instrument.level_centi_db();
+    let (track, unplayed) = NoteTrack::new(sound, library, level, clips, map);
     if unplayed.notes > 0 {
         let [low, high] = instrument.sound()?.keys();
         said.push(format!(
@@ -367,6 +398,8 @@ pub(crate) enum Machine {
     },
     ElectricPiano(Box<ElectricPiano>),
     Synth(Box<Synth>),
+    Sampler(Box<Sampler>),
+    Nothing,
 }
 
 #[nonblocking]
@@ -379,8 +412,21 @@ fn speed(fast: bool) -> RotarySpeed {
 }
 
 impl Machine {
-    pub fn new(sound: &Sound, rate: SampleRate) -> Self {
-        match sound {
+    /// For a sampler also the half that reads its disk, which has to be served
+    /// while it plays. Without its library it is silent for good.
+    pub fn new(
+        sound: &Sound,
+        library: Option<&Library>,
+        rate: SampleRate,
+    ) -> (Self, Option<SampleStreamer>) {
+        let machine = match sound {
+            Sound::Sampler { .. } => {
+                let Some(library) = library else {
+                    return (Self::Nothing, None);
+                };
+                let (sampler, disk) = library.sampler(rate, MOST_FILES);
+                return (Self::Sampler(Box::new(sampler)), Some(disk));
+            }
             Sound::Organ {
                 manual,
                 settings,
@@ -392,7 +438,8 @@ impl Machine {
             },
             Sound::ElectricPiano(s) => Self::ElectricPiano(Box::new(ElectricPiano::new(rate, *s))),
             Sound::Synth(s) => Self::Synth(Box::new(Synth::new(rate, *s))),
-        }
+        };
+        (machine, None)
     }
 
     /// How many frames after it is told of a note the note sounds.
@@ -400,13 +447,15 @@ impl Machine {
         match self {
             Self::Organ { organ, .. } => organ.latency_frames(),
             Self::ElectricPiano(piano) => piano.latency_frames(),
-            Self::Synth(_) => 0,
+            Self::Synth(_) | Self::Sampler(_) | Self::Nothing => 0,
         }
     }
 
-    /// Silent and as new, with the pedal and the speaker as they should be.
+    /// Silent and as new, with the pedal and the speaker as they should be. The
+    /// round robins of a sampler are as after `turn` strikes: a drum that is hit
+    /// now and then is not to sound the same each time.
     #[nonblocking]
-    pub fn reset(&mut self, pedal: bool, fast: Option<bool>) {
+    pub fn reset(&mut self, pedal: bool, fast: Option<bool>, turn: u32) {
         match self {
             Self::Organ { organ, rotary, .. } => {
                 organ.reset();
@@ -417,9 +466,55 @@ impl Machine {
             }
             Self::ElectricPiano(piano) => piano.reset(),
             Self::Synth(synth) => synth.reset(),
+            Self::Sampler(sampler) => sampler.reset(turn),
+            Self::Nothing => {}
         }
         if pedal {
             self.tell(What::Pedal(true));
+        }
+    }
+
+    /// Whether [`Self::set`] can turn `from` into `to` under held keys.
+    pub fn adjusts(from: &Sound, to: &Sound) -> bool {
+        match (from, to) {
+            (
+                Sound::Organ { manual, rotary, .. },
+                Sound::Organ {
+                    manual: to_manual,
+                    rotary: to_rotary,
+                    ..
+                },
+            ) => manual == to_manual && rotary.is_some() == to_rotary.is_some(),
+            (Sound::ElectricPiano(from), Sound::ElectricPiano(to)) => from.kind == to.kind,
+            (Sound::Synth(_), Sound::Synth(_)) => true,
+            _ => from == to,
+        }
+    }
+
+    /// Glides to the settings of `sound`, which it [`adjusts`](Self::adjusts)
+    /// to. What is held goes on.
+    #[nonblocking]
+    pub fn set(&mut self, sound: &Sound) {
+        match (self, sound) {
+            (
+                Self::Organ { organ, rotary, .. },
+                Sound::Organ {
+                    settings,
+                    rotary: to,
+                    ..
+                },
+            ) => {
+                organ.set(*settings);
+                if let (Some((speaker, start)), Some(to)) = (rotary, *to) {
+                    if *start != to {
+                        *start = to;
+                        speaker.set_speed(to);
+                    }
+                }
+            }
+            (Self::ElectricPiano(piano), Sound::ElectricPiano(settings)) => piano.set(*settings),
+            (Self::Synth(synth), Sound::Synth(settings)) => synth.set(*settings),
+            _ => {}
         }
     }
 
@@ -451,6 +546,24 @@ impl Machine {
             }
             Self::ElectricPiano(piano) => piano.event(key_event),
             Self::Synth(synth) => synth.event(key_event),
+            Self::Sampler(sampler) => sampler.tell(match what {
+                What::Strike { key, velocity } => MidiMessage::NoteOn {
+                    channel: 0,
+                    key,
+                    velocity,
+                },
+                What::LetGo(key) => MidiMessage::NoteOff {
+                    channel: 0,
+                    key,
+                    velocity: 64,
+                },
+                What::Pedal(_) | What::Fast(_) => MidiMessage::ControlChange {
+                    channel: 0,
+                    controller: SUSTAIN_PEDAL,
+                    value: if what == What::Pedal(true) { 127 } else { 0 },
+                },
+            }),
+            Self::Nothing => {}
         }
     }
 
@@ -465,13 +578,26 @@ impl Machine {
             }
             Self::ElectricPiano(piano) => piano.process(left, right, &[]),
             Self::Synth(synth) => synth.process(left, right, &[]),
+            Self::Sampler(sampler) => sampler.process(left, right, &[]),
+            Self::Nothing => {
+                left.fill(0.0);
+                right.fill(0.0);
+            }
         }
     }
 }
 
+/// Files that each sampler of a song keeps open. It waits for its disk, so this
+/// can be few: an app may have 256 open at once.
+const MOST_FILES: usize = 8;
+/// Frames a sampler plays between two visits to its disk.
+const IN_STEP: usize = 64;
+
 /// An instrument playing a [`NoteTrack`], always the same one.
 pub(crate) struct NotePlayer {
     machine: Machine,
+    /// Reads for a sampler, in step with it.
+    disk: Option<SampleStreamer>,
     gain: f64,
     /// The next frame to play. `None` after a jump.
     at: Option<i64>,
@@ -485,8 +611,10 @@ pub(crate) struct NotePlayer {
 
 impl NotePlayer {
     pub fn new(track: &NoteTrack) -> Self {
+        let (machine, disk) = Machine::new(&track.sound, track.library.as_ref(), track.rate);
         Self {
-            machine: Machine::new(&track.sound, track.rate),
+            machine,
+            disk,
             gain: f64::from(gain_from_centi_db(track.level_centi_db)),
             at: None,
             phrase: 0,
@@ -535,11 +663,12 @@ impl NotePlayer {
         let from = frame - reach;
         // Keys in the order they were struck, and whether they are still held.
         let mut down: Vec<(u8, u8, bool)> = Vec::new();
-        let (mut pedal, mut fast) = (phrase.pedal, phrase.fast);
+        let (mut pedal, mut fast, mut turn) = (phrase.pedal, phrase.fast, phrase.turn);
         self.event = phrase.first;
         while let Some(event) = track.events.get(self.event).filter(|e| e.frame < from) {
             match event.what {
                 What::Strike { key, velocity } => {
+                    turn = turn.wrapping_add(1);
                     down.retain(|d| d.0 != key);
                     down.push((key, velocity, true));
                 }
@@ -555,7 +684,7 @@ impl NotePlayer {
             self.event += 1;
         }
         self.begun = true;
-        self.machine.reset(pedal, fast);
+        self.machine.reset(pedal, fast, turn);
         for &(key, velocity, held) in &down {
             self.machine.tell(What::Strike { key, velocity });
             if !held {
@@ -573,7 +702,7 @@ impl NotePlayer {
                     break;
                 }
                 at = phrase.start;
-                self.machine.reset(phrase.pedal, phrase.fast);
+                self.machine.reset(phrase.pedal, phrase.fast, phrase.turn);
                 self.begun = true;
                 self.event = phrase.first;
             }
@@ -589,7 +718,16 @@ impl NotePlayer {
             let [left, right] = &mut self.out;
             left.resize(frames, 0.0);
             right.resize(frames, 0.0);
-            self.machine.process(left, right);
+            match &mut self.disk {
+                Some(disk) => {
+                    let blocks = left.chunks_mut(IN_STEP).zip(right.chunks_mut(IN_STEP));
+                    for (left, right) in blocks {
+                        self.machine.process(left, right);
+                        disk.fill();
+                    }
+                }
+                None => self.machine.process(left, right),
+            }
             if let Some(sum) = &mut into {
                 let sum = &mut sum[(at - from) as usize..];
                 for (sum, (&l, &r)) in sum.iter_mut().zip(left.iter().zip(&*right)) {

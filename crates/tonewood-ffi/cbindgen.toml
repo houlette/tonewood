@@ -8,7 +8,10 @@ sys_includes = ["stdint.h"]
 after_includes = '''
 
 // UID of the simulated device. It records nothing real.
-#define TONEWOOD_SIMULATED_UID "tonewood-simulated"'''
+#define TONEWOOD_SIMULATED_UID "tonewood-simulated"
+
+// See tonewood_open_device.
+#define TONEWOOD_PAIR_PREFIX "tonewood-pair:"'''
 no_includes = true
 header = """
 /*

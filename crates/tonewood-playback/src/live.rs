@@ -15,9 +15,10 @@
 
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
+use std::thread::JoinHandle;
 
 use rtsan_standalone::nonblocking;
-use tonewood_dsp::{SampleRate, TempoMap};
+use tonewood_dsp::{RotarySpeed, SampleRate, TempoMap};
 use tonewood_kernel::session::{LiveAudio, LivePlace};
 use tonewood_kernel::{
     swap_channel, BlockMidiEvent, MidiMessage, SwapPublisher, SwapReceiver, DEFAULT_SWAP_CAPACITY,
@@ -26,23 +27,27 @@ use tonewood_kernel::{
 use tonewood_project::instruments::Sound;
 use tonewood_project::model::{Instrument, Part, MODULATION_WHEEL, SUSTAIN_PEDAL};
 use tonewood_project::{EffectKind, Id, InstrumentKind, Song};
+use tonewood_sampler::{SampleThread, Sampler};
 
 use crate::automation::StripCurves;
 use crate::effects::{Chain, Setting, SharedEffect};
 use crate::envelope::Envelope;
+use crate::library::{self, Library, Place};
 use crate::looped::{place, Loop};
 use crate::mix::{blend_at, gain_from_centi_db, transport_gain, FADE_MS};
 use crate::notes::{tail_secs, Machine, What};
 use crate::plan::{Control, Moving, Sides, Strip, STRIP};
 use crate::player::Mix;
 use crate::room::SharedRoom;
-use crate::schedule::PlaybackError;
+use crate::schedule::{library_place, PlaybackError};
 
 /// Frames processed at once.
 const CHUNK: usize = 64;
 /// How long effects go on after their sound has died away before they are taken
 /// to be as new: a compressor may still be letting go.
 const SETTLE_SECS: f64 = 5.0;
+/// Files that a sampler keeps open.
+const MOST_FILES: usize = 32;
 /// MIDI channel 10, where drum kits play: its keys are not pitches.
 const DRUMS: u8 = 9;
 
@@ -66,18 +71,48 @@ pub struct LiveKeys {
     publisher: SwapPublisher<Option<Voice>>,
     /// What the audio thread has had no room for yet.
     pending: Option<Option<Voice>>,
+    tunings: SwapPublisher<Option<Tuning>>,
+    pending_tuning: Option<Tuning>,
     now: Option<Handle>,
     /// The last number given to something that moves.
     revision: u64,
+    samples: Samples,
 }
 
-/// What another instrument is needed for. All else is changed in place.
+/// The samples for the next instrument. A thread of its own reads them and
+/// makes the sampler, as both take too long for this side.
+enum Samples {
+    Unasked,
+    Reading(Place, JoinHandle<Option<Ready>>),
+    Ready(Ready),
+    /// They cannot be played.
+    Failed(Place),
+}
+
+struct Ready {
+    library: Library,
+    sampler: Box<Sampler>,
+    disk: SampleThread,
+}
+
+/// Other settings for an instrument that goes on playing.
+struct Tuning {
+    /// Changes with every one there is.
+    revision: u64,
+    /// The instrument it is for: another may come before or after it.
+    voice: u64,
+    sound: Sound,
+    tail: i64,
+}
+
+/// What another instrument is needed for, but for what [`Machine::adjusts`]
+/// says of its sound. All else is changed in place.
 #[derive(Debug, PartialEq)]
 struct Identity {
     part: Id,
     lane: Option<Id>,
     sound: Sound,
-    level_centi_db: i32,
+    library: Option<Library>,
     /// Of the lane and of the part.
     effects: [Vec<(Id, EffectKind)>; 2],
     /// Set if an effect follows it.
@@ -94,15 +129,30 @@ struct Controls {
     blend_curve: Option<Arc<Moving<Envelope>>>,
     strip: Strip,
     curves: Option<Arc<Moving<StripCurves>>>,
+    /// The instrument's own level.
+    level: Arc<Control>,
     /// Frames until the effects are as new.
     rest: Arc<AtomicI64>,
 }
 
 /// The published instrument, as this side sees it.
 struct Handle {
+    voice: u64,
     identity: Identity,
     controls: Controls,
     effects: [Vec<Arc<SharedEffect>>; 2],
+}
+
+impl Identity {
+    /// Whether the instrument can go on, with other settings at most.
+    fn goes_on_as(&self, new: &Self) -> bool {
+        Machine::adjusts(&self.sound, &new.sound)
+            && (self.part, self.lane) == (new.part, new.lane)
+            && self.library == new.library
+            && self.effects == new.effects
+            && self.tempo == new.tempo
+            && self.looped == new.looped
+    }
 }
 
 /// The instrument of `part` and, if that is a lane's, the lane.
@@ -120,8 +170,11 @@ impl LiveKeys {
     pub fn new(rate: SampleRate) -> (Self, LiveKeysAudio) {
         let room = Arc::new(SharedRoom::new(Default::default(), rate));
         let (publisher, swaps) = swap_channel(DEFAULT_SWAP_CAPACITY);
+        let (tunings, tuned) = swap_channel(DEFAULT_SWAP_CAPACITY);
         let audio = LiveKeysAudio {
             swaps,
+            tuned,
+            tuning: Box::new(None),
             now: Box::new(None),
             leaving: Box::new(None),
             level: 0,
@@ -136,8 +189,11 @@ impl LiveKeys {
             room,
             publisher,
             pending: None,
+            tunings,
+            pending_tuning: None,
             now: None,
             revision: 0,
+            samples: Samples::Unasked,
         };
         (keys, audio)
     }
@@ -146,9 +202,14 @@ impl LiveKeys {
     /// `None`, or if that part has none, nothing. A part whose lanes have the
     /// instruments plays the first of those. Call it after each edit too.
     ///
-    /// What only sets a level, blend, pan, distance, room or effect glides, so
-    /// it can be called while a control is dragged. Anything else that changes
-    /// the sound lets go of all keys, with a short fade.
+    /// What only sets a level, blend, pan, distance, room, effect or the
+    /// instrument itself glides, so it can be called while a control is dragged.
+    /// Anything else that changes the sound lets go of all keys, with a short
+    /// fade: another instrument, tines for reeds, or an organ's rotary speaker
+    /// coming or going.
+    ///
+    /// A sampler is made on a thread of its own: see [`Self::maintain`]. Until
+    /// it is ready, nothing plays, or after an edit what played before.
     ///
     /// `looped` is what the song is played with. On an error nothing changes.
     pub fn set(
@@ -167,11 +228,19 @@ impl LiveKeys {
             };
             Some((song, part, lane, sound?, level))
         });
+        let place = part.as_ref().and_then(|p| library_place(&p.3));
+        let library = place.as_ref().and_then(library::loaded);
+        match &place {
+            None => self.samples = Samples::Unasked,
+            Some(place) if library.is_none() => self.read(place),
+            Some(_) => {}
+        }
+        let part = part.filter(|p| library.is_some() || !matches!(p.3, Sound::Sampler { .. }));
         let Some((song, part, lane, sound, level_centi_db)) = part else {
             if self.now.take().is_some() {
                 self.pending = Some(None);
             }
-            self.maintain();
+            self.hand_over();
             return Ok(());
         };
         let mut mix = Mix::of(song, self.rate, None)?;
@@ -187,7 +256,7 @@ impl LiveKeys {
             part: part.id,
             lane,
             sound,
-            level_centi_db,
+            library,
             effects: [0, 1].map(|i| settings[i].iter().map(|(id, s)| (*id, s.kind)).collect()),
             tempo: mix.tempo.take().filter(|_| follows),
             looped: looped.filter(|_| follows || blend_curve.is_some()),
@@ -199,18 +268,33 @@ impl LiveKeys {
             rest += (SETTLE_SECS * self.rate.as_f64()) as i64;
         }
 
-        let same = self.now.as_ref().filter(|now| {
-            now.identity == identity
+        let level = gain_from_centi_db(level_centi_db);
+        let tail = tail_secs(&identity.sound, identity.library.as_ref(), |_| true);
+        let tail = (tail * self.rate.as_f64()).ceil() as i64;
+
+        let same = self.now.as_mut().filter(|now| {
+            now.identity.goes_on_as(&identity)
                 && now.controls.curves.as_ref().map(|m| &m.curve) == curves.as_ref()
                 && now.controls.blend_curve.as_ref().map(|m| &m.curve) == blend_curve.as_ref()
         });
         if let Some(now) = same {
+            if now.identity.sound != identity.sound {
+                self.revision += 1;
+                self.pending_tuning = Some(Tuning {
+                    revision: self.revision,
+                    voice: now.voice,
+                    sound: identity.sound.clone(),
+                    tail,
+                });
+                now.identity.sound = identity.sound;
+            }
             let effects = now.effects.iter().flatten();
             for (effect, (_, setting)) in effects.zip(settings.iter().flatten()) {
                 effect.set(setting);
             }
             let controls = &now.controls;
             controls.rest.store(rest, Ordering::Relaxed);
+            controls.level.set(level);
             for (control, &gain) in controls.strip.iter().zip(&mix.strips[&part.id]) {
                 control.set(gain);
             }
@@ -220,10 +304,30 @@ impl LiveKeys {
                     control.set(gain);
                 }
             }
-            self.maintain();
+            self.hand_over();
             return Ok(());
         }
 
+        let made = match (&place, &identity.library) {
+            (Some(place), Some(library)) => {
+                let Some(ready) = self.ready(library) else {
+                    self.read(place);
+                    // The same samples may go on, but not another part's.
+                    let goes_on = |now: &mut Handle| {
+                        let now = &now.identity;
+                        (now.part, now.lane) == (identity.part, identity.lane)
+                            && now.library == identity.library
+                    };
+                    if self.now.take_if(|now| !goes_on(now)).is_some() {
+                        self.pending = Some(None);
+                    }
+                    self.hand_over();
+                    return Ok(());
+                };
+                Some((Machine::Sampler(ready.sampler), Some(ready.disk)))
+            }
+            _ => None,
+        };
         let curves = curves.map(|curve| self.moving(curve));
         let blend_curve = blend_curve.map(|curve| self.moving(curve));
         let rate = self.rate;
@@ -233,6 +337,7 @@ impl LiveKeys {
             blend_curve,
             strip: mix.strips[&part.id].map(control),
             curves,
+            level: control(level),
             rest: Arc::new(AtomicI64::new(rest)),
         };
         let effects = settings.map(|chain| {
@@ -241,12 +346,17 @@ impl LiveKeys {
         });
         let tempo = identity.tempo.clone().map(Arc::new);
         let chain = |effects: &Vec<_>| Chain::new(effects.clone(), tempo.clone(), identity.looped);
-        let machine = Machine::new(&identity.sound, rate);
-        let tail = (tail_secs(&identity.sound) * rate.as_f64()).ceil() as i64;
+        let (machine, disk) =
+            made.unwrap_or_else(|| (Machine::new(&identity.sound, None, rate).0, None));
+        self.revision += 1;
+        let voice = self.revision;
         self.pending = Some(Some(Voice {
+            number: voice,
+            tuning: 0,
             tail: tail + machine.latency() as i64,
             machine,
-            gain: f64::from(gain_from_centi_db(level_centi_db)),
+            _disk: disk,
+            strikes: 0,
             keys: identity.sound.keys(),
             organ: matches!(identity.sound, Sound::Organ { .. }),
             turns: matches!(
@@ -257,6 +367,10 @@ impl LiveKeys {
                 }
             ),
             fast: None,
+            speed: match identity.sound {
+                Sound::Organ { rotary, .. } => rotary,
+                _ => None,
+            },
             chains: [chain(&effects[0]), chain(&effects[1])],
             looped: identity.looped,
             controls: controls.clone(),
@@ -267,11 +381,12 @@ impl LiveKeys {
             rest_left: 0,
         }));
         self.now = Some(Handle {
+            voice,
             identity,
             controls,
             effects,
         });
-        self.maintain();
+        self.hand_over();
         Ok(())
     }
 
@@ -281,12 +396,69 @@ impl LiveKeys {
         Arc::new(Moving { revision, curve })
     }
 
+    /// The sampler that was made for `library`, if there is one.
+    fn ready(&mut self, library: &Library) -> Option<Ready> {
+        match std::mem::replace(&mut self.samples, Samples::Unasked) {
+            Samples::Ready(ready) if ready.library == *library => Some(ready),
+            other => {
+                self.samples = other;
+                None
+            }
+        }
+    }
+
+    /// Has a sampler made for the samples at `place`, unless that is under way
+    /// or has failed and they are still not in memory.
+    fn read(&mut self, place: &Place) {
+        match &self.samples {
+            Samples::Reading(at, _) if at == place => return,
+            Samples::Failed(at) if at == place && library::loaded(place).is_none() => return,
+            _ => {}
+        }
+        let (at, rate) = (place.clone(), self.rate);
+        let make = move || {
+            let library = library::load(&at).ok()?;
+            let (sampler, disk) = library.sampler(rate, MOST_FILES);
+            Some(Ready {
+                library,
+                sampler: Box::new(sampler),
+                disk: disk.spawn().ok()?,
+            })
+        };
+        let thread = std::thread::Builder::new().name("tw-samples".to_string());
+        self.samples = match thread.spawn(make) {
+            Ok(thread) => Samples::Reading(place.clone(), thread),
+            Err(_) => Samples::Failed(place.clone()),
+        };
+    }
+
     /// Frees what the audio thread has finished with and hands over what it had
-    /// no room for. Call it now and then.
-    pub fn maintain(&mut self) {
+    /// no room for. Call it now and then. If it returns true, a sampler is
+    /// ready or can be made now, and [`Self::set`] has to be called again.
+    pub fn maintain(&mut self) -> bool {
+        self.hand_over();
+        if !matches!(&self.samples, Samples::Reading(_, thread) if thread.is_finished()) {
+            return false;
+        }
+        let done = std::mem::replace(&mut self.samples, Samples::Unasked);
+        let Samples::Reading(place, thread) = done else {
+            return false;
+        };
+        let ready = thread.join().ok().flatten();
+        // If they turned up since, for the song, it is worth another try.
+        let again = ready.is_some() || library::loaded(&place).is_some();
+        self.samples = ready.map_or(Samples::Failed(place), Samples::Ready);
+        again
+    }
+
+    fn hand_over(&mut self) {
         self.publisher.collect_garbage();
         if let Some(voice) = self.pending.take() {
             self.pending = self.publisher.publish(voice).err();
+        }
+        self.tunings.collect_garbage();
+        if let Some(tuning) = self.pending_tuning.take() {
+            self.pending_tuning = self.tunings.publish(Some(tuning)).err().flatten();
         }
     }
 }
@@ -368,14 +540,22 @@ impl Hands {
 
 /// One instrument with all that is done to its sound.
 struct Voice {
+    number: u64,
+    /// The last [`Tuning`] it took.
+    tuning: u64,
     machine: Machine,
-    gain: f64,
+    /// Reads for a sampler.
+    _disk: Option<SampleThread>,
+    /// How many keys were struck.
+    strikes: u32,
     keys: [u8; 2],
     organ: bool,
     /// Has a rotary speaker.
     turns: bool,
-    /// The speed the rotary speaker was last told.
+    /// The speed the pedal or wheel last gave the rotary speaker, and the one it
+    /// has without them.
     fast: Option<bool>,
+    speed: Option<RotarySpeed>,
     /// The lane's and the part's.
     chains: [Chain; 2],
     looped: Option<Loop>,
@@ -406,6 +586,31 @@ impl Voice {
         self.machine_sounds() || self.rest_left > 0
     }
 
+    /// Takes over other settings, if they are for this instrument and new.
+    #[nonblocking]
+    fn tune(&mut self, tuning: &Tuning) {
+        if tuning.voice != self.number || tuning.revision == self.tuning {
+            return;
+        }
+        self.tuning = tuning.revision;
+        self.machine.set(&tuning.sound);
+        if let Sound::Organ {
+            rotary: Some(speed),
+            ..
+        } = tuning.sound
+        {
+            // Chosen since the pedal or wheel last moved.
+            if self.speed != Some(speed) {
+                (self.speed, self.fast) = (Some(speed), None);
+            }
+        }
+        self.tail = tuning.tail + self.machine.latency() as i64;
+        // It may now take longer to die away.
+        if self.machine_left > 0 {
+            self.machine_left = self.machine_left.max(self.tail);
+        }
+    }
+
     /// Tells the instrument, as a song's notes would: it starts afresh with each
     /// strike out of silence.
     #[nonblocking]
@@ -415,12 +620,15 @@ impl Voice {
             if !matches!(what, What::Strike { .. }) {
                 return;
             }
-            self.machine.reset(pedal, self.fast);
+            self.machine.reset(pedal, self.fast, self.strikes);
             if !self.sounds() {
                 self.settle();
             }
         }
         self.machine.tell(what);
+        self.strikes = self
+            .strikes
+            .wrapping_add(matches!(what, What::Strike { .. }).into());
         // The pedal also catches what is still dying away.
         self.ringing |= matches!(what, What::Strike { .. } | What::Pedal(true));
         if self.ringing && hands.keys == 0 && !pedal {
@@ -435,6 +643,7 @@ impl Voice {
         self.next = None;
         let controls = &self.controls;
         // SAFETY, throughout: only the audio thread has a voice.
+        unsafe { controls.level.snap(0) };
         for control in &controls.strip {
             unsafe { control.snap(self.revision(controls.curves.as_ref())) };
         }
@@ -470,8 +679,13 @@ impl Voice {
         let (left, right) = (&mut left[..n], &mut right[..n]);
         if self.machine_sounds() {
             self.machine.process(left, right);
-            for x in left.iter_mut().chain(right.iter_mut()) {
-                *x = (f64::from(*x) * self.gain) as f32;
+            let mut ramp = [0.0; CHUNK];
+            // SAFETY: only the audio thread has a voice.
+            unsafe { self.controls.level.ramp(&mut ramp[..n]) };
+            for side in [&mut *left, &mut *right] {
+                for (x, gain) in side.iter_mut().zip(&ramp) {
+                    *x *= gain;
+                }
             }
             if !self.ringing {
                 self.machine_left -= n as i64;
@@ -592,6 +806,9 @@ unsafe fn run(chain: &Chain, at: i64, moving: bool, left: &mut [f32], right: &mu
 /// the pedal and the modulation wheel.
 pub struct LiveKeysAudio {
     swaps: SwapReceiver<Option<Voice>>,
+    tuned: SwapReceiver<Option<Tuning>>,
+    /// The latest. It may be for an instrument that is still to come.
+    tuning: Box<Option<Tuning>>,
     now: Box<Option<Voice>>,
     /// The one before, fading out from `level`, or silent for good at 0.
     leaving: Box<Option<Voice>>,
@@ -610,6 +827,15 @@ impl LiveKeysAudio {
     /// faded out.
     #[nonblocking]
     fn take(&mut self) {
+        self.tuned.take_latest(&mut self.tuning);
+        self.take_voice();
+        if let (Some(voice), Some(tuning)) = (self.now.as_mut(), self.tuning.as_ref()) {
+            voice.tune(tuning);
+        }
+    }
+
+    #[nonblocking]
+    fn take_voice(&mut self) {
         if self.level > 0 || self.swaps.is_empty() {
             return;
         }
@@ -783,6 +1009,13 @@ impl LiveKeysAudio {
 }
 
 impl LiveAudio for LiveKeysAudio {
+    #[nonblocking]
+    fn late(&self) -> Option<usize> {
+        let voice = self.now.as_ref().as_ref()?;
+        let effects: usize = voice.chains.iter().map(|c| c.latency).sum();
+        Some(voice.machine.latency() + effects)
+    }
+
     #[nonblocking]
     fn process(
         &mut self,

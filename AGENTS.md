@@ -24,6 +24,7 @@ Before planning or writing code in this repository, read:
    - **Headless `daw-cli` Gate:** Every engine/DSP feature must be testable offline via `daw-cli`.
    - **DSP Numerical Gate:** `< -130 dBFS` unity & parallel dry/wet null cancellation; `0-sample` Dirac impulse PDC alignment across asymmetric branches; `<= -1.0 dBTP` true-peak limiter ceiling; calibrated ITU-R BS.1770-4 LUFS metering.
    - **UI Blueprint & Anti-Clutter Bans (`daw_prototype.html`):** Strictly enforce the 4 Lenses (`Cmd+1..4`), 6–8 Band Part containers, docked Tone Strip (zero floating windows, zero skeuomorphic 3D knobs, single anchored 3rd-party popover), single smart cursor + `Cmd+K` palette (zero toolbars), and zero user-visible patchbays / numbered `Bus 1–32` / `Aux Sends`.
+   - **Tooltips:** Every control in the app must have an informative tooltip that says what it does, and why if it is disabled (see section 4 of [`.antigravity/rules.md`](.antigravity/rules.md)).
 
 ---
 

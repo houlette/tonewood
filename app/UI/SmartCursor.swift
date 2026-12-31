@@ -77,6 +77,7 @@ struct SmartCursor: View {
             }
         }
         .clipped()
+        .help(tooltip)
         // The names say what lies there, and Cmd+K does all of this.
         .accessibilityHidden(true)
     }
@@ -85,6 +86,13 @@ struct SmartCursor: View {
         if let text = model.dragText { return text }
         guard model.held == nil, let under else { return nil }
         return under.block.problem ?? (hinted <= Self.hints ? under.hint : nil)
+    }
+
+    /// Takes over once the hint no longer shows by itself.
+    private var tooltip: String {
+        guard text == nil, model.held == nil, let under else { return "" }
+        let more = under.handle == .move ? ". Right-click to split it or take it out." : ""
+        return "\(under.block.title): \(under.hint)\(more)"
     }
 
     private func point(_ at: CGPoint, on timeline: Timeline) {

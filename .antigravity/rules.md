@@ -50,6 +50,20 @@ All DSP processors and graph routing compilers must pass automated numerical ver
   3. `Cmd+3` **Sculpt** (Context-Morphing Split View — Compact 6-Part timeline above, scrolling in its own area, with the Tone Strip pinned below and the window never scrolling; lower editor morphs to Vocal Pitch Blobs/Comping, Named V-Drums Grid + CC4/CC16, CC64 Sustain-Tail Piano Roll + B3 Drawbars, or Transient Warp & Master Human Pocket)
   4. `Cmd+4` **Stage & Master** (2D Spatial Soundstage Canvas + Band Part faders + ITU-R BS.1770-4 LUFS/True-Peak + Auto-LUFS Reference A/B Deck)
 
+### Tooltips
+Every control in the app must have an informative tooltip. A control is anything on screen that a person can click, drag, type in or choose from: buttons, sliders, pickers, toggles, steppers, text fields, and custom targets such as timeline blocks and the parts on the stage.
+
+- **Say what it does, in a musician's words.** Tell the reader something that the label does not. `Silence Bass` is informative on a `Mute` button, and `Mute` is not.
+- **Follow the control's state.** Name the part, take or section it acts on, and say what a click will do now: `Hear Bass again` once the part is muted.
+- **Give the keyboard shortcut** if there is one: `Play or stop (Space)`.
+- **Say why a control is disabled** and, if it helps, what would enable it: `Nothing to undo`.
+- **Use `.help(...)` in SwiftUI and `toolTip` in AppKit.** Keep the accessibility label as well, because a tooltip does not replace it.
+- **Never hide something essential in a tooltip.** Warnings and errors stay visible on screen in words.
+
+Menu items and the buttons in system alerts are exempt, so their titles must say in full what they do.
+
+A pull request that adds or changes a control must add or update its tooltip. A control without one fails `gate:ui-blueprint`.
+
 ### Permanent Anti-Clutter UI & Scope Bans
 - **Red means recording and nothing else.** Warnings are amber with words.
 - **Mute, solo and level live in each Band Part header** (hover, focus or selection; visible while muted or soloed).

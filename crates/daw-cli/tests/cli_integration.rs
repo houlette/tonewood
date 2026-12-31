@@ -1,4 +1,5 @@
-use std::process::Command;
+use std::process::{Command, Output};
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tonewood_dsp::{compute_null_report, read_bwf_wav, DEFAULT_NULL_GATE_DBFS};
@@ -11,13 +12,20 @@ fn tmp_path(label: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("tonewood_cli_{label}_{nanos}.wav"))
 }
 
+/// One run of every gate, shared by the tests that read its report: it is slow.
+fn verified() -> &'static Output {
+    static RUN: OnceLock<Output> = OnceLock::new();
+    RUN.get_or_init(|| {
+        Command::new(env!("CARGO_BIN_EXE_daw-cli"))
+            .args(["verify", "--json"])
+            .output()
+            .expect("failed to execute daw-cli verify")
+    })
+}
+
 #[test]
 fn daw_cli_verify_json_passes() {
-    let bin = env!("CARGO_BIN_EXE_daw-cli");
-    let output = Command::new(bin)
-        .args(["verify", "--json"])
-        .output()
-        .expect("failed to execute daw-cli verify");
+    let output = verified();
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -123,11 +131,7 @@ fn daw_cli_render_is_deterministic_and_passthrough_nulls() {
 
 #[test]
 fn daw_cli_verify_includes_p1_2_graph_gates() {
-    let bin = env!("CARGO_BIN_EXE_daw-cli");
-    let output = Command::new(bin)
-        .args(["verify", "--json"])
-        .output()
-        .expect("failed to execute daw-cli verify");
+    let output = verified();
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "stdout: {stdout}");
     for name in [
@@ -174,11 +178,7 @@ fn daw_cli_graph_bench_reports_128_track_graph() {
 
 #[test]
 fn daw_cli_verify_includes_p1_3_streaming_gates() {
-    let bin = env!("CARGO_BIN_EXE_daw-cli");
-    let output = Command::new(bin)
-        .args(["verify", "--json"])
-        .output()
-        .expect("failed to execute daw-cli verify");
+    let output = verified();
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "stdout: {stdout}");
     for name in [
@@ -266,10 +266,7 @@ fn daw_cli_click_creates_the_output_folder() {
 
 #[test]
 fn daw_cli_verify_includes_monitor_and_midi_gates() {
-    let output = Command::new(env!("CARGO_BIN_EXE_daw-cli"))
-        .args(["verify", "--json"])
-        .output()
-        .expect("failed to execute daw-cli verify");
+    let output = verified();
     let stdout = String::from_utf8_lossy(&output.stdout);
     for gate in [
         "monitor_safety_latch",

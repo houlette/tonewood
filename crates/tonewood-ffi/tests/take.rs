@@ -278,6 +278,10 @@ fn an_unplugged_interface_leaves_what_was_recorded() {
     b.code(started, TONEWOOD_CODE_FAULTED);
     b.wait_event(TONEWOOD_EVENT_FAULT);
     assert_eq!(b.status().count_in, 0);
+    // A song the stopped session cannot take keeps nobody waiting.
+    b.ok(b.give(&s.song));
+    b.code(b.start_take(0), TONEWOOD_CODE_FAULTED);
+    b.code(b.punch_in(), TONEWOOD_CODE_FAULTED);
     b.ok(b.close());
     assert!(!file.exists());
 }

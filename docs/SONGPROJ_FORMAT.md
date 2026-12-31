@@ -300,10 +300,20 @@ setting is when left out:
 | | `lfo_position` | 0 to 1000 | 0 |
 | | `velocity` | 0 to 1000 | 600 |
 | | `level_centi_db` | -6000 to 1200 | 0 |
+| `sampler` | `library` | a path from `/` on, or `""` | `""` |
+| | `library_root` | a path from `/` on, or `""` | `""` |
+| | `level_centi_db` | -6000 to 1200 | 0 |
 
 Units, and values and kinds that are not known, are as for effects; the notes of
 an unknown instrument are silent. The digits of the drawbars go from 16' to 1',
 on the pedals 16' and 8'.
+
+`library` is where the samples of a sampler are on this Mac: an SFZ file, or a
+folder of WAV files. The song only links to them. They are not in its folder, so
+a song that is moved to another Mac, or whose library is moved, plays those
+notes in silence and says so until `library` is set again. `library_root` is for
+a library that keeps its samples outside the folder of its SFZ file: the folder
+that holds both. No file outside it is opened.
 
 A version from before these fields keeps the notes and instruments in
 `project.json`, and plays without them. Going from one to the other, either way,
@@ -347,8 +357,11 @@ together are its words. How they are typed as text is described in
 in the arrangement; a clip counted from the song start always does. It starts
 on the timeline's sample for its position and plays `length_frames` of its
 take from `source_offset_frames`, unstretched, even past its section's end. A
-pickup before the song starts at a negative frame. There is no resampling:
-every take that plays must be at the playback rate. A mono take feeds both
+pickup before the song starts at a negative frame. A take at
+another rate than the song is played at is converted. Its clips lie where they
+would at the take's own rate, and all their frames, fades and a lane's
+`shift_frames` are counted at that rate, so what meets there meets at any rate.
+Only 44.1, 48, 88.2 and 96 kHz can be played. A mono take feeds both
 sides; of more than two channels the first two play.
 
 **Sources.** Each lane is a source, and so are a part's clips without a lane.
@@ -366,8 +379,8 @@ let go when the last of them ends. In one sample, keys are let go first, then
 pedals move, then keys are struck, and the hardest of several strikes of one key
 counts.
 
-Controller 64 is the sustain pedal of the electric piano and the synth, down
-from 64 up; each clip has its own, which is up at its end, and the sound is held
+Controller 64 is the sustain pedal of the electric piano, the synth and the
+sampler, down from 64 up; each clip has its own, which is up at its end, and the sound is held
 while any is down. On the organ, 64 and 1 set the speed of the rotary speaker,
 fast from 64 up and slow below; the last one counts, also after its clip. Other
 controllers, and keys that the instrument does not have, are kept and not
@@ -375,8 +388,10 @@ played, and playback says so.
 
 Where everything has been let go and has had time to die away (0.1 s for the
 organ, 0.5 s with drive; 0.8 s for the electric piano; 5/3 of `release_us` for
-the synth, and 10 ms), the instrument starts afresh with the next note, its
-wheels, rotors and LFOs included. So playing from anywhere sounds the same as
+the synth, and 10 ms; as long as its keys can ring for the sampler, at most two
+minutes), the instrument starts afresh with the next note, its wheels, rotors and
+LFOs included. Only the round robins and chance of a sampler go on, by how many
+keys were struck before. So playing from anywhere sounds the same as
 playing through. The one exception is a live locate to more than 10 seconds, or
 an edit made more than 60 seconds, into notes without such a rest: the
 instrument then starts that much before, with the keys that are held struck

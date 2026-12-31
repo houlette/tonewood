@@ -1,5 +1,9 @@
 import XCTest
 
+#if canImport(AVFAudio)
+import AVFAudio
+#endif
+
 @testable import TonewoodShell
 
 /// The app's model driving the real engine on its simulated device, whose
@@ -90,6 +94,20 @@ final class AppModelTests: XCTestCase {
         try await wait(model, "on") { model.speakerState == "Speakers on" }
     }
 
+    /// The click goes to the first output, and so into the first input.
+    func testTheMeterShowsOnlyTheInputsToRecord() async throws {
+        let model = try makeModel()
+        try await openSimulated(model)
+        model.setUse(.output(.headphones), channel: 0)
+        try await wait(model, "headphones") { model.hasHeadphones && model.isReady }
+        model.setRecordInputs([1])
+        try await wait(model, "the second input") { model.recordInputs == [1] && model.isReady }
+        model.playOrStop()
+        try await wait(model, "the click") { model.inputLevels.first.map { $0.lit > 0 } == true }
+        XCTAssertEqual(model.inputLevels.count, Int(model.device?.inputs ?? 0))
+        XCTAssertEqual(model.level.lit, 0, "another input's level")
+    }
+
     func testLabelsThatCannotBeReadAreNotWrittenOver() async throws {
         try FileManager.default.createDirectory(
             at: labelFile.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -125,6 +143,51 @@ final class AppModelTests: XCTestCase {
         try await wait(model, "the click") { model.level.verdict == .good }
         XCTAssertNil(model.message)
     }
+
+    #if canImport(AVFAudio)
+    /// On the Mac's own mic and speakers. Only if asked for, as it uses the mic:
+    /// `TONEWOOD_MAC_AUDIO=1 swift test --filter OwnMic`. The recording is deleted.
+    func testATakeWithTheMacsOwnMicPlaysOnItsSpeakers() async throws {
+        guard ProcessInfo.processInfo.environment["TONEWOOD_MAC_AUDIO"] == "1" else {
+            throw XCTSkip("TONEWOOD_MAC_AUDIO is not 1")
+        }
+        let model = try makeModel(try XCTUnwrap(Engine(simulated: false)))
+        try await wait(model, "listed") { !model.devices.isEmpty }
+        guard let speakers = model.devices.first(where: { $0.uid == "BuiltInSpeakerDevice" }),
+            let mic = model.devices.first(where: { $0.uid == "BuiltInMicrophoneDevice" })
+        else { throw XCTSkip("this Mac has no speakers and mic of its own") }
+        model.use(speakers)
+        try await wait(model, "speakers open") { model.isReady }
+        XCTAssertTrue(model.hasNoInputs)
+        model.use(mic: mic)
+        try await wait(model, "joined") { model.isReady && model.mic == mic }
+        model.setUse(.input(.mic), channel: 0)
+        try await wait(model, "a mic") { model.isReady && model.inputKind(0) == .mic }
+        for channel in 0..<speakers.outputs {
+            model.setUse(.output(.speakers), channel: Int(channel))
+            try await wait(model, "speakers") { model.isReady && model.outputRole(Int(channel)) == .speakers }
+        }
+        try await wait(model, "speakers on") { model.speakerState == "Speakers on" }
+
+        model.newSong(at: try songURL("Own mic"))
+        try await wait(model, "a song") { model.song != nil && model.isReady }
+        model.recordOrStop()
+        try await wait(model, "recording") { model.recording == .on && model.position.beat > 2 }
+        XCTAssertEqual(model.speakerState, "Speakers off", "the mic would hear them")
+        model.recordOrStop()
+        try await wait(model, "recorded") { model.recording == .off }
+        XCTAssertEqual(model.song?.takes.count, 1, model.message ?? "none")
+        try await wait(model, "its outline") { model.outlinesRead >= 1 }
+        XCTAssertGreaterThan(try loudest(inTakeOf: model), 0, "silent: may the terminal use the mic?")
+        try await wait(model, "speakers on again") { model.speakerState == "Speakers on" }
+        model.goToStart()
+        model.playOrStop()
+        try await wait(model, "playing") { model.playing && model.position.beat > 1 }
+        model.playOrStop()
+        try await wait(model, "stopped") { !model.playing }
+        XCTAssertNil(model.notice)
+    }
+    #endif
 
     func testHearingAnInputEndsWhenItIsRelabelled() async throws {
         let model = try makeModel()
@@ -204,6 +267,10 @@ final class AppModelTests: XCTestCase {
                 try await wait(model, "bar 1") { model.position.bar == 1 }
             case .nextSection, .previousSection:
                 XCTAssertEqual(model.message, "This song has no sections.")
+            case .typedKeys:
+                XCTAssertNotNil(model.typedKeys)
+                model.run(command)
+                XCTAssertNil(model.typedKeys)
             case .forgetBars:
                 XCTAssertEqual(model.message, "No bars are chosen.")
             case .repeatBars:
@@ -921,6 +988,19 @@ final class AppModelTests: XCTestCase {
         return model
     }
 
+    #if canImport(AVFAudio)
+    /// The highest sample of the only recording in the song's folder.
+    private func loudest(inTakeOf model: AppModel) throws -> Float {
+        let all = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil)?.allObjects as? [URL]
+        let file = try AVAudioFile(forReading: XCTUnwrap(all?.first { $0.pathExtension == "wav" }))
+        let sound = try XCTUnwrap(
+            AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)))
+        try file.read(into: sound)
+        let samples = UnsafeBufferPointer(start: sound.floatChannelData?[0], count: Int(sound.frameLength))
+        return samples.reduce(0) { max($0, abs($1)) }
+    }
+    #endif
+
     private func files(of model: AppModel) throws -> [String] {
         let pool = try XCTUnwrap(model.songURL).appendingPathComponent("Audio")
         return try FileManager.default.contentsOfDirectory(atPath: pool.path).sorted()
@@ -1103,7 +1183,7 @@ final class AppModelTests: XCTestCase {
         try await openSimulated(model)
         model.keepWhatIPlayed()
         try await wait(model, "silence") { !model.keeping }
-        XCTAssertEqual(model.message, "Nothing to keep: Input 1 was silent for the last two minutes, and no MIDI keyboard was played.")
+        XCTAssertEqual(model.message, "Nothing to keep: Input 1 was silent for the last two minutes, and no notes were played.")
         model.mayRecord = { false }
         model.keepWhatIPlayed()
         XCTAssertFalse(model.keeping)
@@ -1471,6 +1551,67 @@ final class AppModelTests: XCTestCase {
         try await play(62, false, "vocals again")
     }
 
+    func testTheMacsOwnKeyboardPlays() async throws {
+        let model = try makeModel()
+        model.toggleTypedKeys()
+        XCTAssertNil(model.typedKeys, "there is nothing to play")
+        XCTAssertNotNil(model.message)
+        model.newSong(at: try songURL("Typed"))
+        try await wait(model, "a song") { model.song != nil }
+        let a: UInt16 = 0, r: UInt16 = 15, tab: UInt16 = 48
+        XCTAssertFalse(model.pressTypedKey(a, typing: false), "not asked to yet")
+        model.run(.typedKeys)
+        XCTAssertEqual(model.part.name, "Keys / Organ")
+        XCTAssertEqual(model.typedKeysProblem?.text, "Not connected to anything that sounds")
+        try await openSimulated(model)
+        // The input hears it from there.
+        model.setUse(.output(.headphones), channel: 0)
+        try await wait(model, "reopened") { model.hasHeadphones && model.isReady }
+        XCTAssertNil(model.typedKeysProblem)
+
+        XCTAssertFalse(model.pressTypedKey(a, typing: true), "a text field has the letters")
+        XCTAssertFalse(model.pressTypedKey(r, typing: false), "R still records")
+        XCTAssertTrue(model.pressTypedKey(a, typing: false))
+        XCTAssertTrue(model.pressTypedKey(a, typing: false, repeated: true))
+        try await wait(model, "heard") { model.level.lit > 0 }
+        XCTAssertEqual(TypedKeys.keys.filter { model.typedKeys?.isDown($0) == true }.map(\.label), ["A"])
+        model.releaseTypedKey(a)
+        try await wait(model, "let go") { model.level.lit == 0 }
+        // The pedal goes with the keys when the window is left.
+        XCTAssertTrue(model.pressTypedKey(tab, typing: false))
+        XCTAssertTrue(model.pressTypedKey(a, typing: false))
+        model.releaseTypedKey(a)
+        try await wait(model, "sustained") { model.level.lit > 0 }
+        XCTAssertEqual(model.typedKeys?.sustains, true)
+        model.letGoOfTypedKeys()
+        try await wait(model, "all let go") { model.level.lit == 0 }
+
+        model.selectedPart = model.parts[0].id
+        XCTAssertEqual(model.typedKeysProblem?.text, "Vocals has no instrument")
+        model.playInstrument()
+        XCTAssertNil(model.typedKeysProblem)
+        XCTAssertTrue(model.press(.escape, typing: false))
+        XCTAssertNil(model.typedKeys)
+        XCTAssertFalse(model.pressTypedKey(a, typing: false))
+    }
+
+    func testTypedNotesAreKept() async throws {
+        // Its input does not hear them, or their sound would be kept instead.
+        let model = try makeModel(Engine(simulated: true))
+        model.newSong(at: try songURL("Kept"))
+        try await wait(model, "a song") { model.song != nil }
+        try await openSimulated(model)
+        model.toggleTypedKeys()
+        // C, and with it the G above.
+        for code: UInt16 in [0, 5] { XCTAssertTrue(model.pressTypedKey(code, typing: false)) }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        for code: UInt16 in [0, 5] { model.releaseTypedKey(code) }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        model.run(.keepPlayed)
+        try await wait(model, "in the song") { !model.keeping }
+        XCTAssertEqual(model.playedNotes.first?.notes.map(\.key), [60, 67])
+    }
+
     func testASectionHasItsOwnTempoTimeAndEnding() async throws {
         let model = try makeModel()
         model.newSong(at: try songURL("Feel"))
@@ -1774,6 +1915,43 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.takeName, "Vocals 2")
     }
 
+    /// As when an interface has fewer inputs at the song's sample rate.
+    func testAnInputTheInterfaceLacksOnlyStopsRecording() async throws {
+        do {
+            let model = try await studio("Fewer")
+            model.setRecordInputs([2])
+            try await wait(model, "opened again") { model.isReady }
+        }
+        let settings = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let key = "recordInputs"
+        let saved = try XCTUnwrap(settings.dictionary(forKey: key) as? [String: [Int]])
+        settings.set(saved.mapValues { _ in [40] }, forKey: key)
+
+        let model = try makeModel()
+        try await wait(model, "opened all the same") { model.isReady }
+        XCTAssertEqual(model.recordInputs, [40])
+        model.openLastSong()
+        try await wait(model, "song") { model.song != nil }
+        model.keepWhatIPlayed()
+        try await wait(model, "nothing kept") { !model.keeping }
+        XCTAssertEqual(
+            model.message, "Nothing to keep: this interface doesn't have the input you chose. Choose another.")
+        model.recordOrStop()
+        XCTAssertEqual(model.recording, .off)
+        XCTAssertEqual(
+            model.message, "Can't record: this interface doesn't have the input you chose. Choose another.")
+        model.playOrStop()
+        try await wait(model, "playing") { model.playing }
+        model.playOrStop()
+        try await wait(model, "stopped") { !model.playing }
+        model.setRecordInputs([0])
+        try await wait(model, "opened with the other") { model.isReady }
+        model.recordOrStop()
+        try await wait(model, "recording") { model.recording == .on }
+        model.recordOrStop()
+        try await wait(model, "over") { model.recording == .off }
+    }
+
     // MARK: The timeline
 
     func testRecordingsAreOnTheTimeline() async throws {
@@ -2055,14 +2233,49 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.outlinesRead, 2)
     }
 
-    func testRecordingsThatCannotBePlayedAreExplained() async throws {
-        let url = try await recordedSong("Mixed", rates: [44_100, 48_000])
+    func testSamplesThatAreGoneAreExplained() async throws {
+        let url = try await recordedSong("Samples", rates: [48_000])
+        let project = url.appendingPathComponent("project.json")
+        let read = try JSONSerialization.jsonObject(with: Data(contentsOf: project))
+        var document = try XCTUnwrap(read as? [String: Any])
+        var written = try XCTUnwrap(document["song"] as? [String: Any])
+        var parts = try XCTUnwrap(written["parts"] as? [[String: Any]])
+        parts[0]["instrument"] = ["kind": "sampler", "settings": ["library": "/Nowhere/Piano.sfz"]]
+        written["parts"] = parts
+        document["song"] = written
+        try JSONSerialization.data(withJSONObject: document).write(to: project)
         let model = try makeModel()
         try await openSimulated(model)
         model.openSong(at: url)
         try await wait(model, "told") { model.notice != nil }
-        XCTAssertEqual(model.notice?.title, "This song's recordings can't be played.")
-        XCTAssertEqual(model.notice?.detail, "They were made at different sample rates: 44.1 kHz, 48.0 kHz.")
+        XCTAssertEqual(model.notice?.title, "The samples for an instrument can't be played.")
+        XCTAssertEqual(
+            model.notice?.detail, "The samples in /Nowhere/Piano.sfz cannot be played (it is not there).")
+    }
+
+    func testRecordingsAtDifferentRatesPlayTogether() async throws {
+        let url = try await recordedSong("Mixed", rates: [44_100, 48_000])
+        let model = try makeModel()
+        try await openSimulated(model)
+        model.openSong(at: url)
+        try await wait(model, "opened") { model.song != nil && model.isReady }
+        model.playOrStop()
+        try await wait(model, "the recordings") { model.level.verdict == .good }
+        XCTAssertNil(model.notice)
+        XCTAssertNil(model.message)
+    }
+
+    func testRecordingsThatCannotBePlayedAreExplained() async throws {
+        let url = try await recordedSong("Odd", rates: [32_000])
+        let model = try makeModel()
+        try await openSimulated(model)
+        model.openSong(at: url)
+        // Its file, which is no recording to Tonewood either, comes first.
+        try await wait(model, "told") {
+            if model.notice?.title == "A recording is missing." { model.fix(.dismiss) }
+            return model.notice?.title == "This song's recordings can't be played."
+        }
+        XCTAssertTrue(model.notice?.detail.contains("(32000 Hz)") ?? false, model.notice?.detail ?? "none")
         model.fix(.dismiss)
         XCTAssertNil(model.notice)
         // An edit does not bring it back, and the click still plays.

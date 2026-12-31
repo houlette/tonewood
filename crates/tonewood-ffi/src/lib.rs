@@ -114,7 +114,13 @@ pub unsafe extern "C" fn tonewood_bridge_destroy(bridge: *mut TonewoodBridge) ->
 }
 
 /// Opens a device. `capture_inputs` are the 0-based input channels a take
-/// records, in file order; null is allowed if `capture_count` is 0.
+/// records, in file order; null is allowed if `capture_count` is 0. If the
+/// device lacks any of them, it opens all the same, but `tonewood_arm` answers
+/// `TONEWOOD_CODE_CHANNEL_OUT_OF_RANGE` and nothing is kept to be saved later.
+///
+/// `uid` may also be `TONEWOOD_PAIR_PREFIX`, the UID of a device with outputs
+/// only, a line feed and the UID of a mic: the two are then used as one device,
+/// as a headset needs whose mic is a device of its own.
 ///
 /// # Safety
 /// `bridge` must be null or live, `uid` null or a C string, and
@@ -329,7 +335,8 @@ pub unsafe extern "C" fn tonewood_disarm(bridge: *const TonewoodBridge) -> u64 {
     unsafe { command(bridge, || Some(Command::Disarm)) }
 }
 
-/// Writes the last two minutes of the capture inputs to a new file at `path`:
+/// Writes the last two minutes of the capture inputs to a new file at `path`
+/// (without any, there is only what was played on keys, and never a file):
 /// they are kept from when the device was opened, armed or not, playing or not,
 /// and so can be had after something was played without recording. Also works
 /// after a fault, until the device is closed. Nothing is used up by it.
@@ -739,6 +746,25 @@ pub unsafe extern "C" fn tonewood_midi_port_at(
     unsafe { item(bridge, generation, index, out, |l| &l.midi_ports) }
 }
 
+/// Plays `count` bytes of MIDI 1.0 (at most 1024) on the open device, as of now:
+/// what the app's own keys play. They count as a MIDI keyboard of their own,
+/// both for `tonewood_set_live_part` and `tonewood_keep_played`, but cause no
+/// `TONEWOOD_EVENT_CONTROL`. Does not wait for the control thread. Returns
+/// `TONEWOOD_ERR_RANGE` if no device is open. Keys that are down when the device
+/// closes are let go.
+///
+/// # Safety
+/// `bridge` must be null or live, and `bytes` null or readable for `count`.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_play_midi(
+    bridge: *const TonewoodBridge,
+    bytes: *const u8,
+    count: u32,
+) -> i32 {
+    // SAFETY: per the caller.
+    unsafe { send_midi(bridge, bytes, count, TonewoodBridge::play_midi) }
+}
+
 /// As if the open simulated device's keyboard sent `count` bytes of MIDI 1.0
 /// (at most 1024). Returns `TONEWOOD_ERR_RANGE` if no such device is open.
 ///
@@ -749,6 +775,18 @@ pub unsafe extern "C" fn tonewood_simulate_midi(
     bridge: *const TonewoodBridge,
     bytes: *const u8,
     count: u32,
+) -> i32 {
+    // SAFETY: per the caller.
+    unsafe { send_midi(bridge, bytes, count, TonewoodBridge::sim_midi) }
+}
+
+/// # Safety
+/// As for the functions that call it.
+unsafe fn send_midi(
+    bridge: *const TonewoodBridge,
+    bytes: *const u8,
+    count: u32,
+    send: impl FnOnce(&TonewoodBridge, &[u8]) -> bool,
 ) -> i32 {
     guard(TONEWOOD_ERR_INTERNAL, || {
         // SAFETY: per the caller.
@@ -763,7 +801,7 @@ pub unsafe extern "C" fn tonewood_simulate_midi(
         }
         // SAFETY: per the caller.
         let bytes = unsafe { std::slice::from_raw_parts(bytes, count as usize) };
-        if bridge.sim_midi(bytes) {
+        if send(bridge, bytes) {
             TONEWOOD_OK
         } else {
             TONEWOOD_ERR_RANGE

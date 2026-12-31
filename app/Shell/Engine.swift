@@ -81,7 +81,7 @@ public final class Engine {
                 onSong?(
                     SongReport(
                         code: event.code, silent: Int(event.value0), missing: Int(event.value1),
-                        text: string(event.text)))
+                        libraries: Int(event.value2), text: string(event.text)))
             case UInt32(TONEWOOD_EVENT_TAKE_FINISHED):
                 onTake?(TakeReport(start: event.value1))
             case UInt32(TONEWOOD_EVENT_TAKE_ERROR):
@@ -140,6 +140,11 @@ public final class Engine {
             if items.count == Int(total) { return items }
         }
         return []
+    }
+
+    /// Plays MIDI on the open device at once, as one more keyboard does.
+    @discardableResult func playMIDI(_ bytes: [UInt8]) -> Bool {
+        tonewood_play_midi(bridge, bytes, UInt32(bytes.count)) == TONEWOOD_OK
     }
 
     /// As if the simulated device's keyboard sent MIDI.

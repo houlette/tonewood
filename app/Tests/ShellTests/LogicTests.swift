@@ -426,6 +426,24 @@ final class LogicTests: XCTestCase {
         }
     }
 
+    func testAQuietInputIsNotCalledGood() {
+        var level = InputLevel()
+        let room: Float = 0.007 // -43 dBFS
+        level.update(peak: room, seconds: 0.5)
+        XCTAssertEqual(level.verdict, .none, "said too soon")
+        level.update(peak: 0.045, seconds: 0.5) // -27 dBFS
+        XCTAssertEqual(level.verdict, .tooQuiet)
+        XCTAssertGreaterThan(level.lit, 0)
+        level.update(peak: 0.1, seconds: 0.03)
+        XCTAssertEqual(level.verdict, .good)
+        level.update(peak: room, seconds: 5)
+        XCTAssertEqual(level.verdict, .good, "a rest between phrases is not too quiet")
+        level.update(peak: room, seconds: 1.1)
+        XCTAssertEqual(level.verdict, .tooQuiet)
+        level.update(peak: 0, seconds: 2)
+        XCTAssertEqual(level.verdict, .none)
+    }
+
     func testInputLevelsHoldWarningsAndFallSlowly() {
         var level = InputLevel()
         level.update(peak: 0, seconds: 0.03)
@@ -515,5 +533,74 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(Phrase(cells: [Cell(at: 0)]).screens, [])
         let chords = (0..<8).map { Cell(at: Double($0), chord: "Em7") }
         XCTAssertEqual(Phrase(cells: chords).screens, [chords])
+    }
+
+    func testTypedKeysAreMIDI() {
+        var keys = TypedKeys()
+        XCTAssertEqual(TypedKeys.keys.map(\.step), Array(0...17))
+        XCTAssertEqual(TypedKeys.keys.filter(\.isBlack).map(\.label), ["W", "E", "T", "Y", "U", "O", "P"])
+        XCTAssertEqual(keys.press(0), [0x90, 60, 96])
+        XCTAssertEqual(keys.press(0), [], "it is down already")
+        XCTAssertNil(keys.press(49), "Space plays the song")
+        // K is an octave above A: an octave down, it is the same note.
+        XCTAssertEqual(keys.press(6), [])
+        XCTAssertEqual(keys.octave, 3)
+        XCTAssertEqual(keys.press(40), [0x90, 60, 96])
+        XCTAssertEqual(keys.release(0), [], "K still holds it")
+        XCTAssertEqual(keys.release(40), [0x80, 60, 0])
+        XCTAssertEqual(keys.release(40), [])
+        for _ in 0..<20 { _ = keys.press(9) }
+        XCTAssertEqual(keys.velocity, 126)
+        XCTAssertFalse(keys.canBeHarder)
+        for _ in 0..<20 { _ = keys.press(7) }
+        XCTAssertFalse(keys.canGoHigher)
+        XCTAssertEqual(keys.press(39), [0x90, 113, 126])
+        XCTAssertEqual(keys.press(48), [0xB0, 64, 127])
+        XCTAssertEqual(keys.releaseAll(), [0x80, 113, 0, 0xB0, 64, 0])
+        XCTAssertEqual(keys.releaseAll(), [])
+        for _ in 0..<20 {
+            _ = keys.press(6)
+            _ = keys.press(8)
+        }
+        XCTAssertEqual([keys.octave, keys.velocity], [1, 16])
+    }
+
+    func testAMacsOwnSpeakersCanBePlayedThrough() {
+        var raw = TonewoodDevice()
+        raw.output_channels = 2
+        raw.sample_rates = UInt32(TONEWOOD_RATE_48000)
+        XCTAssertTrue(AudioDevice(raw).isUsable)
+        (raw.input_channels, raw.output_channels) = (1, 0)
+        XCTAssertFalse(AudioDevice(raw).isUsable, "its mic alone")
+    }
+
+    /// A Mac shows a headset as two devices.
+    func testAHeadsetIsHeadphonesWithAMic() throws {
+        func device(_ name: String, in inputs: Int, out outputs: Int, rates: Int32...) -> AudioDevice {
+            var device = AudioDevice(TonewoodDevice())
+            (device.uid, device.name, device.inputs, device.outputs) = ("uid of \(name)", name, inputs, outputs)
+            device.rates = UInt32(rates.reduce(0, |))
+            device.buffers = 32...4_096
+            return device
+        }
+        let phones = device("Headphones", in: 0, out: 2, rates: TONEWOOD_RATE_44100, TONEWOOD_RATE_48000)
+        let mic = device("Mic", in: 1, out: 0, rates: TONEWOOD_RATE_48000, TONEWOOD_RATE_96000)
+        let bluetooth = device("AirPods", in: 1, out: 0)
+        let motu = device("MOTU", in: 10, out: 14, rates: TONEWOOD_RATE_48000)
+        let all = [phones, mic, bluetooth, motu]
+
+        let headset = try XCTUnwrap(phones.joined(with: mic))
+        XCTAssertEqual([headset.inputs, headset.outputs], [1, 2])
+        XCTAssertTrue(headset.supports(rate: 48_000))
+        XCTAssertFalse(headset.supports(rate: 44_100))
+        XCTAssertNil(phones.joined(with: bluetooth), "no rate in common")
+        XCTAssertNil(motu.joined(with: mic), "it has inputs of its own")
+        XCTAssertNil(phones.joined(with: motu))
+
+        let found = try XCTUnwrap(AudioDevice.find(headset.uid, in: all))
+        XCTAssertEqual([found.device, found.output, found.mic], [headset, phones, mic])
+        XCTAssertNil(AudioDevice.find(headset.uid, in: [phones]), "the mic is unplugged")
+        XCTAssertNil(AudioDevice.find(phones.uid, in: all)?.mic)
+        XCTAssertNil(AudioDevice.find(nil, in: all))
     }
 }

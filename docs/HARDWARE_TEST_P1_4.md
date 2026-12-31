@@ -125,6 +125,22 @@ Not covered by this checklist: switching to CueMix hardware-direct monitoring
 from Tonewood, and the headphone tilt and reverb (**CUE**), which have no
 hardware command yet and are only tested offline.
 
+## Without the MOTU
+
+A MacBook's own mic and speakers can stand in for steps 6, 8 and 9. This does not
+replace the MOTU results. Add these to each command:
+
+```bash
+MAC=(--device BuiltInSpeakerDevice --mic BuiltInMicrophoneDevice)
+daw latency "${MAC[@]}" --output 1 --input 1    # no cable: the mic hears the clicks
+daw latch-test "${MAC[@]}" --input 1
+daw record "${MAC[@]}" --input 1 --output-file take.wav --secs 15
+```
+
+For `latency`, compare the median with the figure the device reports: a take is
+placed by the reported one. The 5 ms target is for the MOTU, not for a MacBook's
+speakers and mic. For headphones, take their UID from `daw devices`.
+
 ## Results
 
 | Item | Result |

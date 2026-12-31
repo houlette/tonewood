@@ -2,11 +2,11 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tonewood_dsp::{
-    compute_null_report, read_bwf_wav, write_bwf_wav, ClearBand, SampleRate, StudioRoom,
-    WavBitDepth, WavSpec, DEFAULT_NULL_GATE_DBFS,
+    compute_null_report, read_bwf_wav, write_bwf_wav, ClearBand, ExportResampler, SampleRate,
+    StudioRoom, WavBitDepth, WavSpec, DEFAULT_NULL_GATE_DBFS,
 };
 use tonewood_playback::{distance_gains, Loop, Player, PlayerAudio, PlayerConfig, FADE_MS};
 use tonewood_project::model::{Extra, TempoPoint};
@@ -118,6 +118,48 @@ pub(crate) fn noise(seed: u32, frames: usize) -> Vec<f32> {
             (x as f32 / u32::MAX as f32 - 0.5) * 0.5
         })
         .collect()
+}
+
+/// A song made at 48 kHz on a device that runs at 44.1.
+fn check_other_rate(dir: &Path) -> Outcome {
+    let (made, played) = (SampleRate::Hz48000, SampleRate::Hz44100);
+    let (mut p, bundle) = new_song(dir)?;
+    let part = p.song().parts[0].id;
+    let seconds = 20;
+    let frames = seconds * made.as_hz() as usize;
+    let audio = [noise(8, frames), noise(9, frames)];
+    let id = take(&mut p, "Take", &audio)?;
+    let clip = add_clip(part, id, Position::in_song(0), frames as u64);
+    p.apply("Clip", &[clip]).map_err(text)?;
+    let song = saved(p)?;
+    let config = PlayerConfig {
+        sample_rate: Some(played),
+        ..PlayerConfig::default()
+    };
+    let (mut player, mut sound) = Player::open(&bundle, &song, config).map_err(text)?;
+    let start = Instant::now();
+    let got = render(&mut player, &mut sound, 512)?;
+    let taken = start.elapsed().as_secs_f64();
+
+    let mut converter = ExportResampler::new(made, played, 2);
+    let mut want = vec![Vec::new(), Vec::new()];
+    converter.push(&[&audio[0], &audio[1]], &mut want);
+    converter.finish(&mut want);
+    let mut worst = f64::NEG_INFINITY;
+    for (got, want) in got.iter().zip(&want) {
+        ensure(got.len() == want.len(), "wrong length")?;
+        let report = compute_null_report(got, want);
+        worst = worst.max(report.peak_residual_dbfs);
+    }
+    ensure(
+        worst < DEFAULT_NULL_GATE_DBFS,
+        &format!("{worst:.1} dBFS from the take converted first"),
+    )?;
+    Ok(format!(
+        "48 kHz stereo take at 44.1: {worst:.1} dBFS from converting it first, {:.0} times as fast \
+         as it sounds",
+        seconds as f64 / taken
+    ))
 }
 
 fn check_null(dir: &Path) -> Outcome {
@@ -915,6 +957,7 @@ pub fn run_playback_checks() -> Vec<GraphCheck> {
     vec![
         run("playback_one_clip_null", check_null),
         run("playback_placement", check_placement),
+        run("playback_other_rate", check_other_rate),
         run("playback_crossfade_power", check_crossfade),
         run("playback_punch_and_comp", check_punch),
         run("playback_loop", check_loop),

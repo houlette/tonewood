@@ -18,6 +18,9 @@
 //! instrument into the same ring, so to the audio thread they are clips like
 //! any other.
 //!
+//! Sample libraries are loaded once and shared, and a sampler in a song reads its
+//! disk in step with its notes, so nothing it plays is ever late.
+//!
 //! [`LiveKeys`] plays a part's instrument from the MIDI keyboards, on the audio
 //! thread and beside the song.
 //!
@@ -49,6 +52,7 @@ mod carve;
 mod disk;
 mod effects;
 mod envelope;
+mod library;
 mod live;
 mod looped;
 mod mix;

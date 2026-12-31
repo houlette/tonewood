@@ -115,7 +115,10 @@ public final class AppModel {
     public private(set) var pass: Int?
     /// Goes up when more of their outlines has been read.
     public private(set) var outlinesRead = 0
+    /// Of the inputs chosen for recording.
     public private(set) var level = InputLevel()
+    /// Of each input of the device in use.
+    public private(set) var inputLevels: [InputLevel] = []
     public private(set) var speakersMuted = false
     public private(set) var simulated = false
     /// The device is being opened, or closed to open it again.
@@ -153,6 +156,9 @@ public final class AppModel {
     public private(set) var waitingForDisk = false
     /// Opened lately, the latest first.
     public private(set) var recentSongs: [URL] = []
+
+    /// The Mac's own keyboard while it plays the selected part.
+    public internal(set) var typedKeys: TypedKeys?
 
     /// What a MIDI keyboard's buttons and knobs do.
     public private(set) var controls = ControlMap()
@@ -219,7 +225,7 @@ public final class AppModel {
     @ObservationIgnored public var speak: ((String, @escaping @MainActor ([Float], Double) -> Void) -> Void)?
     /// What the voice was asked to say already.
     @ObservationIgnored private var spoken: Set<String> = []
-    @ObservationIgnored private let engine: Engine?
+    @ObservationIgnored let engine: Engine?
     @ObservationIgnored private let settings: UserDefaults
     @ObservationIgnored private let labelFile: URL
     /// Read every frame by the timeline, so not observed.
@@ -340,8 +346,13 @@ public final class AppModel {
         waited = playing && recording == .off && status.transport.waiting ? waited + seconds : 0
         if before < 1, waited >= 1 { say("Reading the song's recordings…") }
         var level = self.level
-        level.update(peak: status.inputPeaks.max() ?? 0, seconds: seconds)
+        let peaks = status.inputPeaks
+        level.update(
+            peak: recordInputs.map { peaks.indices.contains($0) ? peaks[$0] : 0 }.max() ?? 0, seconds: seconds)
         set(\.level, level)
+        var levels = inputLevels.count == peaks.count ? inputLevels : peaks.map { _ in InputLevel() }
+        for (input, peak) in peaks.enumerated() { levels[input].update(peak: peak, seconds: seconds) }
+        set(\.inputLevels, levels)
         // Relabelled channels count from the next open.
         if status.needsReopen, status.state == .open { reopen() }
     }
@@ -665,7 +676,32 @@ public final class AppModel {
     /// Whether there is a device to play through right now.
     public var isReady: Bool { state == .open && !reopening }
 
-    public var device: AudioDevice? { devices.first { $0.uid == deviceUID } }
+    public var device: AudioDevice? { AudioDevice.find(deviceUID, in: devices)?.device }
+
+    /// What is heard through, without the mic beside it.
+    public var output: AudioDevice? { AudioDevice.find(deviceUID, in: devices)?.output }
+
+    /// The mic beside an output that has no inputs of its own.
+    public var mic: AudioDevice? { AudioDevice.find(deviceUID, in: devices)?.mic }
+
+    /// What can be chosen for it, and whether that works with the output.
+    public var mics: [(device: AudioDevice, fits: Bool)] {
+        guard let output, output.inputs == 0 else { return [] }
+        return devices.filter(\.isMic).map { ($0, output.joined(with: $0) != nil) }
+    }
+
+    /// Sings or plays into `mic` from now on, or into nothing.
+    public func use(mic: AudioDevice?) {
+        guard let output, mic != self.mic else { return }
+        guard let mic else { return use(output) }
+        guard let pair = output.joined(with: mic) else {
+            return say("\(mic.name) can't be used with \(output.name): they have no sample rate in common.")
+        }
+        use(pair)
+    }
+
+    /// Such as the Mac's own speakers: it plays, and only notes can be kept.
+    public var hasNoInputs: Bool { device?.inputs == 0 }
 
     public var notice: Notice? {
         // Work that could be lost comes first.
@@ -764,7 +800,7 @@ public final class AppModel {
         reopening = true
         heard = []
         let rate = rate(for: device)
-        engine?.open(device, rate: rate, recording: recordInputs) { [weak self] outcome in
+        engine?.open(device, rate: rate, recording: device.inputs > 0 ? recordInputs : []) { [weak self] outcome in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.reopening = false
@@ -783,8 +819,8 @@ public final class AppModel {
         }
     }
 
-    /// The song's, as recordings can only be played at the rate they were made
-    /// at, or else the interface's own.
+    /// The song's, so that its recordings need not be converted and more can be
+    /// added, or else the interface's own.
     private func rate(for device: AudioDevice) -> UInt32 {
         guard let rates = song?.sampleRates, rates.count == 1, let rate = rates.first,
             device.supports(rate: rate)
@@ -1162,7 +1198,7 @@ public final class AppModel {
     /// Takes in what became of the song's recordings in the engine.
     private func heardOf(_ report: SongReport) {
         // Still about the interface as it was before.
-        guard !reopening, let song else { return }
+        guard !reopening, song != nil else { return }
         var notice: Notice?
         switch report.code {
         case TONEWOOD_CODE_OK where report.silent > (missingRecordings > 0 ? report.missing : 0):
@@ -1170,16 +1206,18 @@ public final class AppModel {
                 title: report.silent == 1
                     ? "A recording can't be played." : "\(report.silent) recordings can't be played.",
                 detail: report.text, fix: .dismiss)
+        case TONEWOOD_CODE_OK where report.libraries > 0:
+            notice = Notice(
+                title: report.libraries == 1
+                    ? "The samples for an instrument can't be played."
+                    : "The samples for \(report.libraries) instruments can't be played.",
+                detail: "\(report.text.prefix(1).uppercased())\(report.text.dropFirst()).", fix: .dismiss)
         case TONEWOOD_CODE_OK:
             break
         case TONEWOOD_CODE_SONG_RATE:
-            let rates = song.sampleRates.sorted().map { "\(Double($0) / 1000) kHz" }
             notice = Notice(
                 title: "This song's recordings can't be played.",
-                detail: rates.count == 1
-                    ? "They were made at \(rates[0]), which your interface can't run at."
-                    : "They were made at different sample rates: \(rates.joined(separator: ", ")).",
-                fix: .dismiss)
+                detail: "\(report.text.prefix(1).uppercased())\(report.text.dropFirst()).", fix: .dismiss)
         default:
             notice = Notice(
                 title: "This song can't be played as it is now.", detail: report.text, fix: .dismiss)
@@ -1425,6 +1463,10 @@ public final class AppModel {
         guard !reopening else { return say("Still connecting to the interface. Try again in a moment.") }
         if state == .faulted(.unplugged) { return say("Can't record: the interface is unplugged.") }
         guard isReady else { return say("Can't record: Tonewood isn't connected to your audio interface.") }
+        if hasNoInputs {
+            return say(
+                "Can't record: \(device?.name ?? "this") has no microphone. Choose one under Set Up Inputs and Outputs.")
+        }
         guard recordInputs.allSatisfy({ $0 < device?.inputs ?? 0 }) else {
             return say("Can't record: this interface doesn't have the input you chose. Choose another.")
         }
@@ -1435,9 +1477,9 @@ public final class AppModel {
         guard !waitingForDisk else { return say(Self.stillWaiting) }
         if case .failed = saveState { return say("Can't record: your latest changes aren't saved yet.") }
         if let openRate, let rate = song.sampleRates.first(where: { $0 != openRate }) {
-            // Neither the take nor the others could be heard together.
+            // Takes are chosen between and cut together only at one rate.
             return say(
-                "Can't record: this song's recordings were made at \(Double(rate) / 1000) kHz, and the interface runs at \(Double(openRate) / 1000) kHz.")
+                "Can't record: this song's recordings were made at \(Double(rate) / 1000) kHz, and \(device?.name ?? "the interface") runs at \(Double(openRate) / 1000) kHz. You can still play it.")
         }
         let name = nextTakeName(for: part)
         let path: String
@@ -1672,7 +1714,7 @@ public final class AppModel {
             return say("Open a song first, so that what you played has somewhere to go.")
         }
         guard !waitingForDisk else { return say(Self.stillWaiting) }
-        guard mayRecord() else {
+        guard hasNoInputs || mayRecord() else {
             return say(
                 "Nothing was kept: macOS doesn't let Tonewood use the microphone. Turn it on in System Settings, under Privacy & Security.")
         }
@@ -1739,11 +1781,15 @@ public final class AppModel {
 
     private func nothingKept(_ outcome: Engine.Outcome) {
         switch outcome.code {
+        case TONEWOOD_CODE_NOTHING_PLAYED where hasNoInputs:
+            say("Nothing to keep: no notes were played in the last two minutes.")
         case TONEWOOD_CODE_NOTHING_PLAYED:
             say(
-                "Nothing to keep: \(describe(inputs: recordInputs)) was silent for the last two minutes, and no MIDI keyboard was played.")
-        case TONEWOOD_CODE_NOT_OPEN, TONEWOOD_CODE_NO_CAPTURE_INPUTS:
+                "Nothing to keep: \(describe(inputs: recordInputs)) was silent for the last two minutes, and no notes were played.")
+        case TONEWOOD_CODE_NOT_OPEN:
             say("Nothing to keep: Tonewood isn't connected to your audio interface.")
+        case TONEWOOD_CODE_NO_CAPTURE_INPUTS:
+            say("Nothing to keep: this interface doesn't have the input you chose. Choose another.")
         case TONEWOOD_CODE_FILE_ERROR:
             say("Not kept: \(Self.whyNotWritten(outcome.text)). You can try again for two minutes.")
         default:
@@ -1889,6 +1935,7 @@ public final class AppModel {
         case .retake: if !repeated { retake() }
         case .escape where shaping != nil: giveUp()
         case .escape where stretch != nil && recording == .off: forgetBars()
+        case .escape where typedKeys != nil: toggleTypedKeys()
         default: return false
         }
         return true
@@ -1910,6 +1957,7 @@ public final class AppModel {
         case .record: recordOrStop()
         case .retake: retake()
         case .keepPlayed: keepWhatIPlayed()
+        case .typedKeys: toggleTypedKeys()
         case .toStart: goToStart()
         case .section(let id): sections.first { $0.id == id }.map { go(to: $0) }
         case .choose(let id):

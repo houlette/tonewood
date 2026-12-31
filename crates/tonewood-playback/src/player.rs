@@ -22,6 +22,7 @@ use crate::carve::SharedCarve;
 use crate::disk::{Disk, DiskShared, Producer};
 use crate::effects::{merge, Chain, Late, Setting, Stage, MAX_AHEAD};
 use crate::envelope::Envelope;
+use crate::library::Library;
 use crate::looped::Loop;
 use crate::mix::{
     blend_gain, distance_gains, gain_from_centi_db, level_gain, pan_gains, strip_gains, FADE_MS,
@@ -136,6 +137,8 @@ pub struct Player {
     ring_end: i64,
     problems: BTreeSet<Problem>,
     notes: Vec<String>,
+    /// Kept in memory for as long as the song has them.
+    libraries: Vec<Library>,
 }
 
 /// What a carve listens to, how late if at all, and the carve.
@@ -398,6 +401,7 @@ impl Player {
             ring_end: 0,
             problems: BTreeSet::new(),
             notes: Vec::new(),
+            libraries: Vec::new(),
         };
         let (plan, _) = player.plan(spec, &mut mix, true)?;
         player.set_mix(&mix);
@@ -560,6 +564,7 @@ impl Player {
         self.end = spec.end;
         self.problems = spec.problems;
         self.notes = spec.notes;
+        self.libraries = spec.libraries;
         Ok((plan, fresh))
     }
 

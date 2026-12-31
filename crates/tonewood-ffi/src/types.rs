@@ -4,7 +4,7 @@
 use std::ffi::c_char;
 
 /// Changes whenever a struct, constant or function here changes incompatibly.
-pub const TONEWOOD_ABI_VERSION: u32 = 6;
+pub const TONEWOOD_ABI_VERSION: u32 = 7;
 
 /// Channels a status reports meters for; also the most a device can use.
 pub const TONEWOOD_MAX_CHANNELS: usize = 64;
@@ -72,7 +72,8 @@ pub const TONEWOOD_EVENT_BRIDGE_FAILED: u32 = 7;
 /// The song given to `tonewood_set_song` was made ready for the open device,
 /// taken in again after an edit, or found to have audio that cannot be played.
 /// `code` is OK if it plays: then `value0` recordings are silent, `value1` of
-/// them because their files are missing, and `text` says which. Else `code` and
+/// them because their files are missing, `value2` sample libraries cannot be
+/// played, and `text` says which. Else `code` and
 /// `text` say why none of it plays, or why an edit is not heard.
 pub const TONEWOOD_EVENT_SONG: u32 = 8;
 
@@ -87,7 +88,7 @@ pub const TONEWOOD_CODE_OK: i32 = 0;
 pub const TONEWOOD_CODE_NOT_OPEN: i32 = 1;
 pub const TONEWOOD_CODE_ALREADY_OPEN: i32 = 2;
 pub const TONEWOOD_CODE_NO_SUCH_DEVICE: i32 = 3;
-pub const TONEWOOD_CODE_NOT_DUPLEX: i32 = 4;
+pub const TONEWOOD_CODE_NO_OUTPUTS: i32 = 4;
 pub const TONEWOOD_CODE_UNSUPPORTED_RATE: i32 = 5;
 pub const TONEWOOD_CODE_UNSUPPORTED_FORMAT: i32 = 6;
 pub const TONEWOOD_CODE_TIMEOUT: i32 = 7;
@@ -120,7 +121,7 @@ pub const TONEWOOD_CODE_INTERNAL: i32 = 26;
 pub const TONEWOOD_CODE_ALIASES_PENDING: i32 = 27;
 /// Saving would replace a file this bridge has not loaded. Load it first.
 pub const TONEWOOD_CODE_ALIAS_NOT_LOADED: i32 = 28;
-/// The song has recordings at another sample rate than the device's.
+/// The song has recordings at a sample rate that is not supported.
 pub const TONEWOOD_CODE_SONG_RATE: i32 = 29;
 /// The song cannot be played for another reason.
 pub const TONEWOOD_CODE_SONG_ERROR: i32 = 30;
@@ -259,7 +260,7 @@ pub struct TonewoodEvent {
     pub request_id: u64,
     pub value0: u64,
     pub value1: u64,
-    /// Only used by `tonewood_keep_played`.
+    /// Only used by `tonewood_keep_played` and `TONEWOOD_EVENT_SONG`.
     pub value2: u64,
     pub kind: u32,
     pub code: i32,

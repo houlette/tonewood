@@ -5,6 +5,7 @@
 mod hal;
 mod io;
 mod midi;
+mod pair;
 mod sys;
 
 pub use hal::devices;

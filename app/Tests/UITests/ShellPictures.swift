@@ -60,6 +60,15 @@ final class ShellPictures: XCTestCase {
             try save(RootView(model: model), "\(lens.rawValue)-\(lens)")
         }
         try save(RecordView(model: model), "11-record-choices", size: nil)
+        model.toggleTypedKeys()
+        for code: UInt16 in [0, 2, 5, 32] { XCTAssertTrue(model.pressTypedKey(code, typing: false)) }
+        for lens in Lens.allCases {
+            model.go(to: lens)
+            try save(RootView(model: model), "28-typed-keys-\(lens)-smallest", size: CGSize(width: 1100, height: 640))
+        }
+        model.toggleTypedKeys()
+        model.selectedPart = model.parts[0].id
+        model.go(to: .stage)
         model.recordOrStop()
         try await wait { model.recording == .countIn(3) }
         try save(RootView(model: model), "12-count-in")
@@ -200,6 +209,10 @@ final class ShellPictures: XCTestCase {
                 try save(RootView(model: model), name, size: size)
             }
         }
+        // With the Mac's keyboard as well, there is the least room.
+        model.toggleTypedKeys()
+        try save(RootView(model: model), "36-typed-keys-synth-smallest", size: CGSize(width: 1100, height: 640))
+        model.toggleTypedKeys()
         for _ in InstrumentKind.allCases { model.undo() }
         XCTAssertNil(model.instrument)
         // The lanes of a part with takes, and bars to record.
