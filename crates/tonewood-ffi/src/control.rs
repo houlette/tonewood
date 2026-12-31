@@ -19,11 +19,12 @@ use tonewood_kernel::session::{
 };
 use tonewood_kernel::{
     midi_input, BlockMidiEvent, InputAlias, IoAliases, LatchReason, MidiMessage, MonitorError,
-    MonitorSettings, OutputAlias, Played, PortAction, PortId, RetrospectiveReader, SourceInfo,
-    MAX_MIDI_PORTS, RETROSPECTIVE_SECONDS,
+    MonitorSettings, OutputAlias, Played, PortAction, PortId, Retrospective, RetrospectiveReader,
+    SourceInfo, MAX_MIDI_PORTS, RETROSPECTIVE_SECONDS,
 };
 use tonewood_macos::{Error, HardwareConfig, HardwareSession, MidiHub};
-use tonewood_project::Timeline;
+use tonewood_project::model::{MODULATION_WHEEL, SUSTAIN_PEDAL};
+use tonewood_project::{PlayedControl, PlayedKey, PlayedKeys, Timeline};
 
 use crate::bridge::{empty_status, BridgeOptions, Command, Shared};
 use crate::player::{Audio, Failure, Key, Loader, News, Opening, SongRef};
@@ -306,24 +307,118 @@ fn count_in(map: &TempoMap, position: u64, beats: u32) -> CountIn {
 
 /// Writes everything `kept` holds to a new file, and says which part of it was
 /// just played.
-fn keep(kept: &RetrospectiveReader, path: &Path) -> Result<Played, Outcome> {
+fn keep(kept: &RetrospectiveReader, path: &Path) -> Result<Kept, Outcome> {
     let all = kept.take(u64::MAX);
     let played = all.played().ok_or_else(|| {
         refused(
             TONEWOOD_CODE_NOTHING_PLAYED,
-            "nothing was heard in the last two minutes",
+            "nothing was played in the last two minutes",
         )
     })?;
-    all.write_wav(path, WavBitDepth::Float32)
-        .map_err(|e| record_error(&RecordError::Wav(e)))?;
-    Ok(played)
+    let written = all.sounds_in(&played);
+    if written {
+        all.write_wav(path, WavBitDepth::Float32)
+            .map_err(|e| record_error(&RecordError::Wav(e)))?;
+    }
+    Ok(Kept {
+        file: written.then(|| path.to_path_buf()),
+        keys: KeptKeys::of(&all, &played),
+        played,
+    })
+}
+
+struct Kept {
+    played: Played,
+    /// Where the audio is, if there is any in it.
+    file: Option<PathBuf>,
+    keys: Option<KeptKeys>,
+}
+
+/// What was played on a keyboard in what was kept last. Frames count from the
+/// start of the capture, as those of its file do.
+pub(crate) struct KeptKeys {
+    rate: SampleRate,
+    keys: Vec<PlayedKey>,
+    /// In order.
+    controls: Vec<PlayedControl>,
+}
+
+impl KeptKeys {
+    fn of(all: &Retrospective, played: &Played) -> Option<Self> {
+        let within = played.start..played.start + played.frames;
+        let keys: Vec<PlayedKey> = (all.keys().iter())
+            .filter(|k| within.contains(&k.frame))
+            .map(|k| PlayedKey {
+                start: k.frame as u64,
+                frames: k.frames as u64,
+                key: k.key,
+                velocity: k.velocity,
+            })
+            .collect();
+        // The knobs of a keyboard are for the app, not for the instrument.
+        let controls = (all.midi.iter())
+            .filter_map(|event| match event.message {
+                MidiMessage::ControlChange {
+                    controller: controller @ (SUSTAIN_PEDAL | MODULATION_WHEEL),
+                    value,
+                    ..
+                } => Some(PlayedControl {
+                    frame: event.frame as u64,
+                    controller,
+                    value,
+                }),
+                _ => None,
+            })
+            .collect();
+        (!keys.is_empty()).then_some(Self {
+            rate: all.sample_rate,
+            keys,
+            controls,
+        })
+    }
+
+    /// `frames` of it from `first` on, to be played by `part` from transport
+    /// frame `at` on.
+    pub(crate) fn placed(&self, part: u64, at: u64, first: u64, frames: u64) -> PlayedKeys {
+        let end = first.saturating_add(frames);
+        let keys = (self.keys.iter())
+            .filter(|k| k.start < end && k.start.saturating_add(k.frames) > first)
+            .map(|k| {
+                let start = k.start.max(first);
+                let stop = k.start.saturating_add(k.frames).min(end);
+                PlayedKey {
+                    start: start - first,
+                    frames: stop - start,
+                    ..*k
+                }
+            })
+            .collect();
+        // A pedal or wheel starts as it was then.
+        let mut controls: Vec<PlayedControl> = Vec::new();
+        for c in self.controls.iter().filter(|c| c.frame < end) {
+            let frame = c.frame.saturating_sub(first);
+            if frame == 0 {
+                controls.retain(|earlier| earlier.controller != c.controller);
+            }
+            controls.push(PlayedControl { frame, ..*c });
+        }
+        controls.retain(|c| c.frame > 0 || c.value > 0);
+        PlayedKeys {
+            part,
+            rate: self.rate,
+            at,
+            frames,
+            keys,
+            controls,
+        }
+    }
 }
 
 /// The request to keep what was played that is being carried out, on a thread
 /// of its own: it copies and writes some 50 MB.
 struct Keeping {
     id: u64,
-    thread: JoinHandle<Result<Played, Outcome>>,
+    thread: JoinHandle<Result<Kept, Outcome>>,
 }
 
 struct Open {
@@ -1254,16 +1349,20 @@ impl Control {
             return;
         };
         match thread.join() {
-            Ok(Ok(played)) => self.shared.events.push(TonewoodEvent {
-                value2: played.position.unwrap_or(TONEWOOD_NO_POSITION),
-                ..event(
-                    TONEWOOD_EVENT_RESULT,
-                    id,
-                    TONEWOOD_CODE_OK,
-                    [played.start as u64, played.frames as u64],
-                    "",
-                )
-            }),
+            Ok(Ok(Kept { played, file, keys })) => {
+                *(self.shared.kept.lock()).unwrap_or_else(PoisonError::into_inner) = keys;
+                let file = file.map_or_else(String::new, |f| f.display().to_string());
+                self.shared.events.push(TonewoodEvent {
+                    value2: played.position.unwrap_or(TONEWOOD_NO_POSITION),
+                    ..event(
+                        TONEWOOD_EVENT_RESULT,
+                        id,
+                        TONEWOOD_CODE_OK,
+                        [played.start as u64, played.frames as u64],
+                        &file,
+                    )
+                });
+            }
             Ok(Err(why)) => self.reply(id, why),
             Err(_) => self.reply(id, refused(TONEWOOD_CODE_INTERNAL, "keeping it failed")),
         }

@@ -315,6 +315,19 @@ pub struct CapturedMidi {
     pub message: MidiMessage,
 }
 
+/// MIDI's channel 10, counted from 0.
+const DRUMS: u8 = 9;
+
+/// A key that was held down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CapturedKey {
+    /// Frame, counted from the start of the capture.
+    pub frame: usize,
+    pub frames: usize,
+    pub key: u8,
+    pub velocity: u8,
+}
+
 /// What was played, copied out.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Retrospective {
@@ -411,23 +424,38 @@ impl Retrospective {
     }
 
     /// What was just played: the last stretch, with the song or without, that
-    /// holds three seconds of sound, or else the one that holds most. Silence
-    /// before and after is left out, but for half a second. `None` if there is
-    /// no sound in the audio at all.
+    /// holds three seconds of sound or of keys held down, or else the one that
+    /// holds most. Silence before and after is left out, but for half a second.
+    /// `None` if there is no sound in the audio at all, nor a key played.
     pub fn played(&self) -> Option<Played> {
         let rate = self.sample_rate.as_hz() as usize;
         let (tenth, margin) = (rate / 10, rate / 2);
+        let keys = self.keys();
         let mut most: Option<(usize, Played)> = None;
         for span in self.spans.iter().rev() {
             let end = span.start + span.frames;
             let audio = self
                 .audio
                 .get(span.start * self.channels..end * self.channels)?;
-            let mut heard = audio
-                .chunks((tenth * self.channels).max(1))
-                .enumerate()
-                .filter(|(_, part)| part.iter().any(|s| s.abs() >= HEARD))
-                .map(|(n, _)| n);
+            let mut busy: Vec<bool> = if self.channels == 0 {
+                Vec::new()
+            } else {
+                audio
+                    .chunks(tenth * self.channels)
+                    .map(|part| part.iter().any(|s| s.abs() >= HEARD))
+                    .collect()
+            };
+            busy.resize(span.frames.div_ceil(tenth), false);
+            // Those struck in it; one held from before has no start here.
+            let struck = |k: &&CapturedKey| (span.start..end).contains(&k.frame);
+            for key in keys.iter().filter(struck) {
+                let last = (key.frame + key.frames.max(1)).min(end) - 1;
+                let held = (key.frame - span.start) / tenth..=(last - span.start) / tenth;
+                if let Some(held) = busy.get_mut(held) {
+                    held.fill(true);
+                }
+            }
+            let mut heard = (0..).zip(busy).filter(|(_, busy)| *busy).map(|(n, _)| n);
             let Some(first) = heard.next() else {
                 continue;
             };
@@ -451,6 +479,64 @@ impl Retrospective {
             }
         }
         most.map(|(_, played)| played)
+    }
+
+    /// Whether the audio sounds anywhere in `played`.
+    pub fn sounds_in(&self, played: &Played) -> bool {
+        let end = played.start + played.frames;
+        self.audio
+            .get(played.start * self.channels..end * self.channels)
+            .is_some_and(|audio| audio.iter().any(|s| s.abs() >= HEARD))
+    }
+
+    /// The keys that were played, in the order in which they were struck. Not
+    /// the pads of a drum kit, which sends on channel 10: they are no pitches.
+    pub fn keys(&self) -> Vec<CapturedKey> {
+        let mut keys: Vec<CapturedKey> = Vec::new();
+        // Which of them is still down, for each port, channel and key.
+        let mut down: Vec<(PortId, u8, u8, usize)> = Vec::new();
+        for event in &self.midi {
+            let released = match event.message {
+                MidiMessage::NoteOn {
+                    channel,
+                    key,
+                    velocity,
+                } if channel != DRUMS => {
+                    down.push((event.port, channel, key, keys.len()));
+                    keys.push(CapturedKey {
+                        frame: event.frame,
+                        frames: 0,
+                        key,
+                        velocity,
+                    });
+                    continue;
+                }
+                MidiMessage::NoteOff { channel, key, .. } => (down.iter())
+                    .position(|d| (d.0, d.1, d.2) == (event.port, channel, key))
+                    .map(|at| down.remove(at))
+                    .into_iter()
+                    .collect(),
+                // All of its keys at once.
+                MidiMessage::ControlChange {
+                    channel,
+                    controller,
+                    ..
+                } if controller == ALL_SOUND_OFF || controller >= ALL_NOTES_OFF => {
+                    let (gone, left): (Vec<_>, Vec<_>) =
+                        (down.iter().copied()).partition(|d| (d.0, d.1) == (event.port, channel));
+                    down = left;
+                    gone
+                }
+                _ => continue,
+            };
+            for (.., at) in released {
+                keys[at].frames = event.frame.saturating_sub(keys[at].frame);
+            }
+        }
+        for (.., at) in down {
+            keys[at].frames = self.frames.saturating_sub(keys[at].frame);
+        }
+        keys
     }
 
     /// Writes the audio to a new Broadcast WAV, stamped with

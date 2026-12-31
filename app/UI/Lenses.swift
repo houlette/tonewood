@@ -370,6 +370,23 @@ private struct RecordingNames: View {
                                 .offset(x: left, y: top + Timeline.blockInset)
                         }
                     }
+                    ForEach(model.playedNotes.filter { $0.part == part.id }) { block in
+                        let left = max(0, timeline.x(ofBar: block.from))
+                        let right = min(timeline.width, timeline.x(ofBar: block.to))
+                        if left < right {
+                            Text("Notes")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Theme.text)
+                                .lineLimit(1)
+                                .padding(.horizontal, 7)
+                                .padding(.bottom, Timeline.blockInset + 1)
+                                .frame(width: right - left, height: lane, alignment: .bottomLeading)
+                                .clipped()
+                                .offset(x: left, y: top)
+                                .allowsHitTesting(false)
+                                .accessibilityLabel("Notes played on \(part.name)")
+                        }
+                    }
                 }
             }
         }

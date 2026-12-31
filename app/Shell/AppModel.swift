@@ -95,6 +95,8 @@ public final class AppModel {
     public private(set) var beatsInBars = AppModel.steadyBars
     /// The recordings in those bars.
     public private(set) var recordings: [RecordingBlock] = []
+    /// What was played on a keyboard, as far as it shows.
+    public private(set) var playedNotes: [NoteBlock] = []
     /// The takes of the selected part, over the same bars.
     public private(set) var takes: [TakeLane] = []
     /// Bars chosen on the ruler, from 1: only they are recorded, or replaced
@@ -492,6 +494,7 @@ public final class AppModel {
 
     func showRecordings() {
         showTakes()
+        set(\.playedNotes, page.map { NoteBlock.all(layout.noteClips, page: $0) } ?? [])
         guard let page else { return set(\.recordings, []) }
         var shown = blocks(on: page)
         // As it would be if it were let go of now.
@@ -592,7 +595,7 @@ public final class AppModel {
     public func background(of timeline: Timeline) -> [Quad] {
         timeline.background(
             beatsInBars: beatsInBars, parts: parts, selected: selectedPart, page: page, blocks: recordings,
-            waveforms: waveforms)
+            notes: playedNotes, waveforms: waveforms)
     }
 
     /// Peaks read at a time: some 20 seconds of sound.
@@ -1102,7 +1105,7 @@ public final class AppModel {
         nextID = contents.nextId
         set(\.sections, layout.sections)
         set(\.prompt, .at(playhead, in: sections))
-        let sound = layout.clips.map(\.end).max().flatMap {
+        let sound = (layout.clips.map(\.end) + layout.noteClips.map { Double($0.end) }).max().flatMap {
             file.place(atFrame: $0, sampleRate: SongFile.layoutRate)?.bars.rounded(.up)
         }
         set(\.songBars, max(sections.map { $0.firstBar - 1 + $0.bars }.max() ?? 0, Int(sound ?? 0)))
@@ -1630,9 +1633,21 @@ public final class AppModel {
 
     // MARK: Keeping what was played without recording
 
+    /// The part for notes played on a keyboard: the selected one if it is for
+    /// that, or else the first that is.
+    var partForNotes: BandPart.ID {
+        let playing = Set((song?.parts ?? []).filter { $0.instrument != nil }.map(\.id))
+        let named = { (part: BandPart) in
+            ["key", "organ", "piano", "synth"].contains { part.name.lowercased().contains($0) }
+        }
+        if playing.contains(part.id) || named(part) { return part.id }
+        return (parts.first { playing.contains($0.id) } ?? parts.first(where: named) ?? part).id
+    }
+
     /// Puts what was just played on the selected part, though nothing was
-    /// recorded: where it was played, if that was along with the song, or else
-    /// at the start of the bar the playhead is in.
+    /// recorded, and notes from a keyboard on the part for them: where it was
+    /// played, if that was along with the song, or else at the start of the bar
+    /// the playhead is in.
     public func keepWhatIPlayed() {
         guard notRecording() else { return }
         guard let engine, let file, let song else {
@@ -1649,7 +1664,7 @@ public final class AppModel {
             return say(
                 "Can't keep it: this song's recordings were made at \(Double(other) / 1000) kHz, and the interface runs at \(Double(rate) / 1000) kHz.")
         }
-        let (name, part) = (nextTakeName(for: part), part.id)
+        let (name, part, notesPart) = (nextTakeName(for: part), part.id, partForNotes)
         let path: String
         switch file.takePath(named: name) {
         case .success(let free): path = free
@@ -1669,20 +1684,34 @@ public final class AppModel {
                     played.frames -= late
                 }
                 let (kept, start) = (played, played.position ?? bar)
+                let sounded = !outcome.text.isEmpty
+                // The sound of a keyboard and its notes on one part would be
+                // heard twice.
+                let notes = sounded && notesPart == part ? nil : (from: engine, part: notesPart)
+                let before = Set(self.layout.noteClips.map(\.id))
                 self.waitForDisk {
-                    file.addPlayed(kept, at: path, to: part, name: name, start: start)
+                    file.addPlayed(kept, at: sounded ? path : nil, to: part, notes: notes, name: name, start: start)
                 } then: { model, problem in
                     model.refreshSong()
                     if let problem {
                         model.songNotice = Notice(
                             title: "What you played is not in the song.",
-                            detail: "\(problem.text.prefix(1).uppercased())\(problem.text.dropFirst()). It is in the song's folder, in \(URL(fileURLWithPath: path).lastPathComponent).",
+                            detail: "\(problem.text.prefix(1).uppercased())\(problem.text.dropFirst())."
+                                + (sounded
+                                    ? " It is in the song's folder, in \(URL(fileURLWithPath: path).lastPathComponent)."
+                                    : " You can try again for two minutes."),
                             fix: .dismiss)
                     } else {
                         let place = file.place(atFrame: Double(start), sampleRate: Double(rate))
                         let bar = place.map { " at bar \($0.position.bar)" } ?? ""
+                        let added = model.layout.noteClips.contains { !before.contains($0.id) }
+                        let onPart = model.parts.first { $0.id == notesPart }?.name ?? ""
+                        let what =
+                            !sounded
+                            ? "the notes you just played on \(onPart)"
+                            : "what you just played as \(name)\(added ? ", and its notes on \(onPart)," : "")"
                         model.say(
-                            "Kept what you just played as \(name)\(bar)\(kept.position == nil ? "" : ", where you played it"). Undo takes it out.")
+                            "Kept \(what)\(bar)\(kept.position == nil ? "" : ", where you played \(sounded ? "it" : "them")"). Undo takes \(sounded ? "it" : "them") out.")
                     }
                     model.keepingIsOver()
                 }
@@ -1693,7 +1722,8 @@ public final class AppModel {
     private func nothingKept(_ outcome: Engine.Outcome) {
         switch outcome.code {
         case TONEWOOD_CODE_NOTHING_PLAYED:
-            say("Nothing to keep: \(describe(inputs: recordInputs)) was silent for the last two minutes.")
+            say(
+                "Nothing to keep: \(describe(inputs: recordInputs)) was silent for the last two minutes, and no MIDI keyboard was played.")
         case TONEWOOD_CODE_NOT_OPEN, TONEWOOD_CODE_NO_CAPTURE_INPUTS:
             say("Nothing to keep: Tonewood isn't connected to your audio interface.")
         case TONEWOOD_CODE_FILE_ERROR:

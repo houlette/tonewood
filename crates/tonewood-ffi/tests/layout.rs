@@ -72,6 +72,7 @@ fn clips_and_sections_lie_where_they_play() {
     assert_eq!(
         layout(&song),
         json!({"sections": [], "clips": [{"id": first, "start": 0, "end": 48_000.0}],
+            "note_clips": [],
             "takes": [{"id": take, "part": part, "start": 0, "end": 48_000.0, "source_offset_frames": 0}]})
     );
 
@@ -82,6 +83,12 @@ fn clips_and_sections_lie_where_they_play() {
         {"set_section_tempo": {"section": verse, "points": [{"tick": 0, "milli_bpm": 60_000}]}},
         {"add_clip": {"part": 2, "take": take, "at": {"section": chorus, "tick": 960},
             "source_offset_frames": 0, "length_frames": 22_050}},
+        // The second note rings past the end, and the third is not heard.
+        {"add_note_clip": {"part": 4, "at": {"section": verse, "tick": 960}, "length_ticks": 1_920,
+            "notes": [
+                {"tick": 0, "length_ticks": 480, "key": 60, "velocity": 90},
+                {"tick": 960, "length_ticks": 9_600, "key": 64, "velocity": 90},
+                {"tick": 1_920, "length_ticks": 480, "key": 67, "velocity": 90}]}},
     ]);
     song.edit("Clips added", &slow.to_string()).expect("clips");
     let laid = layout(&song);
@@ -101,6 +108,18 @@ fn clips_and_sections_lie_where_they_play() {
     let beat = 24_000;
     assert_eq!(laid["clips"][1]["start"], 16 * beat + beat);
     assert_eq!(laid["clips"][1]["end"], (17 * beat + 24_000) as f64);
+
+    // In the slow verse a beat is twice as long.
+    let notes = &laid["note_clips"][0];
+    assert_eq!(notes["part"], 4);
+    assert_eq!(
+        (&notes["start"], &notes["end"]),
+        (&json!(2 * beat), &json!(6 * beat))
+    );
+    assert_eq!(
+        notes["notes"],
+        json!([[2 * beat, 3 * beat, 60], [4 * beat, 6 * beat, 64]])
+    );
 
     // The grid follows the tempo too.
     assert_eq!(

@@ -22,6 +22,7 @@ const PEAKS_MAX: usize = 1 << 20;
 struct Layout<'a> {
     sections: Vec<LaidSection<'a>>,
     clips: Vec<LaidClip>,
+    note_clips: Vec<LaidNotes>,
     takes: Vec<LaidTake>,
 }
 
@@ -52,6 +53,16 @@ struct LaidClip {
     id: u64,
     start: i64,
     end: f64,
+}
+
+#[derive(Serialize)]
+struct LaidNotes {
+    id: u64,
+    part: u64,
+    start: i64,
+    end: i64,
+    /// Start, end and key.
+    notes: Vec<(i64, i64, u8)>,
 }
 
 #[derive(Serialize)]
@@ -123,6 +134,29 @@ fn layout(song: &Song) -> Option<Layout<'_>> {
             })
         })
         .collect();
+    let note_clips = song
+        .note_clips
+        .iter()
+        .filter_map(|clip| {
+            song.part(clip.part)?;
+            let start = timeline.tick_of(&clip.at)?;
+            // Notes follow the tempo; what is past the clip's end is not heard.
+            let frame = |tick: i64| map.sample_of(start + tick.min(clip.length_ticks));
+            let heard = clip.notes.iter().filter(|n| n.tick < clip.length_ticks);
+            Some(LaidNotes {
+                id: clip.id,
+                part: clip.part,
+                start: frame(0),
+                end: frame(clip.length_ticks),
+                notes: heard
+                    .map(|n| {
+                        let end = n.tick.saturating_add(n.length_ticks);
+                        (frame(n.tick), frame(end), n.key)
+                    })
+                    .collect(),
+            })
+        })
+        .collect();
     let takes = song
         .takes
         .iter()
@@ -145,6 +179,7 @@ fn layout(song: &Song) -> Option<Layout<'_>> {
     Some(Layout {
         sections,
         clips,
+        note_clips,
         takes,
     })
 }
@@ -155,7 +190,9 @@ fn layout(song: &Song) -> Option<Layout<'_>> {
 /// `bars`, `words` (as for `tonewood_song_set_words`) and `phrases`, each with
 /// `cells`: some `words`, the `chord` over them, and `at`, how many bars into
 /// the song they come, in parts of a bar; `clips`, those that play, with `id`, `start` and `end` in frames
-/// at `TONEWOOD_LAYOUT_RATE`, whatever rate the song plays at; and `takes`,
+/// at `TONEWOOD_LAYOUT_RATE`, whatever rate the song plays at; `note_clips`
+/// likewise, with their `part` and `notes`, each a list of its start, its end
+/// and its key, 60 being middle C; and `takes`,
 /// where each recording was played as a whole, heard there or not, in several
 /// pieces if its sections were moved apart: `id`, `part`,
 /// `start`, `end` and `source_offset_frames`, its frame at `start`. Does not
