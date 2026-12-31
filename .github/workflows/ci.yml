@@ -41,7 +41,9 @@ jobs:
       - name: Run RTSan real-time verification
         run: RTSAN_ENABLE=1 cargo test --locked --workspace --all-targets
       - name: Run headless daw-cli DSP verification
-        run: cargo run --locked -p daw-cli -- verify
+        # Optimised, as it takes many times longer otherwise. The tests above run it
+        # with debug assertions on.
+        run: cargo run --locked --release -p daw-cli -- verify
       - name: Benchmark 128-track audio graph (informational)
         run: |
           cargo run --locked --release -p daw-cli -- graph-bench --tracks 128 --workers 0 --buffer-size 128
