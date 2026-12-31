@@ -20,16 +20,19 @@ struct HeadphonesView: View {
             HStack {
                 Text("Band")
                 Slider(value: Binding { model.balance } set: { model.setBalance($0) })
+                    .help("Right for more of what you play, left for more of the band. Only in your headphones.")
                     .accessibilityLabel("Balance: more band or more me")
                 Text("Me")
             }
             Toggle("Headphone reverb", isOn: Binding { model.reverb } set: { model.setReverb($0) })
+                .help(model.reverb ? "Take the reverb out of your headphones" : "Add reverb in your headphones while you play")
             Text("Only you hear it. It is never recorded.").foregroundStyle(Theme.faint)
             Picker("Before a section", selection: Binding { model.sectionCues } set: { model.setSectionCues($0) }) {
                 Text("Nothing").tag(SectionCues.none)
                 Text("Chime").tag(SectionCues.chime)
                 Text("Say its name").tag(SectionCues.voice)
             }
+            .help("What tells you in your headphones that a new section is coming")
             Text("In the bar before it starts. The speakers and your recordings stay free of it.")
                 .foregroundStyle(Theme.faint)
                 .fixedSize(horizontal: false, vertical: true)
@@ -38,6 +41,7 @@ struct HeadphonesView: View {
                 model.setUp()
             }
             .buttonStyle(ShellButtonStyle())
+            .help(model.unlessRecording("Choose your interface, and say what is plugged into it"))
         }
         .font(.system(size: 13))
         .padding(16)
@@ -67,6 +71,7 @@ struct RecordView: View {
             Picker("Part", selection: $model.selectedPart) {
                 ForEach(model.parts) { Text($0.name).tag($0.id) }
             }
+            .help("The part of the band that the next take is for")
             if model.device == nil {
                 Text("Connect your interface to choose an input.").foregroundStyle(Theme.faint)
             } else {
@@ -74,6 +79,7 @@ struct RecordView: View {
                     ForEach(model.recordChoices, id: \.self) { Text(model.describe(inputs: $0)).tag($0) }
                 }
                 .disabled(model.reopening)
+                .help(model.unlessConnecting("The input the take is recorded from, or two for stereo"))
             }
             Toggle(
                 "Only some bars",
@@ -88,20 +94,36 @@ struct RecordView: View {
                 }
             )
             .disabled(model.song == nil)
+            .help(
+                model.song == nil
+                    ? "Open a song first"
+                    : model.stretch == nil
+                        ? "Record only the bars you choose, and keep the rest as it is"
+                        : "Forget the chosen bars, and record from the playhead on")
             if let bars = model.stretch {
                 Stepper(
                     "From bar \(bars.lowerBound)",
                     value: Binding { bars.lowerBound } set: { model.choose(bars: $0, to: max($0, bars.upperBound)) },
-                    in: 1...Self.lastBar)
+                    in: 1...Self.lastBar
+                )
+                .help("The first bar to record")
                 Stepper(
                     "To bar \(bars.upperBound)",
                     value: Binding { bars.upperBound } set: { model.choose(bars: min(bars.lowerBound, $0), to: $0) },
-                    in: 1...Self.lastBar)
+                    in: 1...Self.lastBar
+                )
+                .help("The last bar to record")
                 Toggle(
-                    "Repeat until I stop", isOn: Binding { model.repeats } set: { model.setRepeats($0) })
+                    "Repeat until I stop", isOn: Binding { model.repeats } set: { model.setRepeats($0) }
+                )
+                .help(
+                    model.repeats
+                        ? "Record the chosen bars only once"
+                        : "Record the chosen bars again and again, each time as a take of its own")
                 Picker("Play along for", selection: Binding { model.runUp } set: { model.setRunUp($0) }) {
                     ForEach(AppModel.runUps, id: \.self) { Text($0 == 1 ? "1 bar" : "\($0) bars").tag($0) }
                 }
+                .help("How much of the song you hear before the chosen bars, to play yourself in")
             }
             Text(explanation)
                 .foregroundStyle(Theme.faint)
@@ -149,6 +171,7 @@ struct SetupView: View {
                     model.settingUp = false
                 }
                     .keyboardShortcut(.defaultAction)
+                    .help("Go back to the song. What you set here is already saved. (Return)")
             }
         }
         .font(.system(size: 13))
@@ -162,6 +185,7 @@ struct SetupView: View {
                 Text("Which box are you plugged into?").fontWeight(.semibold)
                 Spacer()
                 Button("Look again") { model.setUp() }
+                    .help("Look for interfaces that you have just plugged in or switched on")
             }
             if model.devices.isEmpty {
                 Text("No audio interface was found.").foregroundStyle(Theme.faint)
@@ -175,11 +199,20 @@ struct SetupView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(!device.isUsable || model.reopening)
+                    .help(help(for: device))
                     Spacer()
                     Text(detail(of: device)).foregroundStyle(Theme.faint)
                 }
             }
         }
+    }
+
+    private func help(for device: AudioDevice) -> String {
+        guard device.isUsable else { return "Tonewood needs an interface with both inputs and outputs" }
+        return model.unlessConnecting(
+            device.uid == model.deviceUID
+                ? "Tonewood plays and records through \(device.name)"
+                : "Play and record through \(device.name)")
     }
 
     private func detail(of device: AudioDevice) -> String {
@@ -213,13 +246,24 @@ struct SetupView: View {
                         ForEach(InputKind.allCases, id: \.self) { Text($0.title) }
                     }
                     .labelsHidden()
+                    .help(
+                        model.unlessConnecting(
+                            "What is plugged into \(model.channelName(channel, input: true)). The speakers go silent while a microphone, or an input that is not set, is ready to record."
+                        ))
                     Toggle(
                         "Hear it",
                         isOn: Binding {
                             model.heard.contains(channel)
                         } set: {
                             model.setHeard($0, input: channel)
-                        })
+                        }
+                    )
+                    .help(
+                        model.unlessConnecting(
+                            model.heard.contains(channel)
+                                ? "Stop playing \(model.channelName(channel, input: true)) through Tonewood"
+                                : "Hear \(model.channelName(channel, input: true)) through Tonewood as you play. A microphone is only heard in the headphones."
+                        ))
                 }
             }
         }
@@ -243,6 +287,10 @@ struct SetupView: View {
                         ForEach(OutputRole.allCases, id: \.self) { Text($0.title) }
                     }
                     .labelsHidden()
+                    .help(
+                        model.unlessConnecting(
+                            "What \(model.channelName(channel, input: false)) is connected to, so that Tonewood knows what to send there"
+                        ))
                 }
             }
         }

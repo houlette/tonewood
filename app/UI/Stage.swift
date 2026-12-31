@@ -144,7 +144,7 @@ private struct Floor: View {
                 return .handled
             }
             .gesture(drag(part, on: floor))
-            .help("\(part.name): \(part.placeText), \(part.levelText)")
+            .help(help(for: part))
             .accessibilityElement()
             .accessibilityLabel(part.name)
             .accessibilityValue("\(part.placeText), \(part.levelText)")
@@ -168,8 +168,13 @@ private struct Floor: View {
             RoundedRectangle(cornerRadius: 4)
                 .strokeBorder(part.id == model.part.id ? Theme.selected : Theme.border))
         .contentShape(Rectangle())
+        .help(help(for: part))
         .offset(x: box.x, y: box.y)
         .accessibilityHidden(true)
+    }
+
+    private func help(for part: BandPart) -> String {
+        "\(part.name): \(part.placeText), \(part.levelText). Drag it, or use the arrow keys, to move it."
     }
 
     private func title(of part: BandPart) -> String {
@@ -246,6 +251,7 @@ private struct Fader: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .help(model.part.id == part.id ? "\(part.name) is selected" : "Select \(part.name), here and in Sculpt")
             .accessibilityLabel(part.name)
             .accessibilityAddTraits(model.part.id == part.id ? .isSelected : [])
             // macOS has only level sliders, so this is one on its side.
@@ -255,7 +261,7 @@ private struct Fader: View {
                     .frame(width: space.size.height)
                     .rotationEffect(.degrees(-90))
                     .frame(width: space.size.width, height: space.size.height)
-                    .help("How loud \(part.name) is")
+                    .help(model.levelHelp(part))
                     .accessibilityLabel("\(part.name) level")
                     .accessibilityValue(part.levelText)
             }
@@ -283,12 +289,12 @@ private struct Fader: View {
     @ViewBuilder private var buttons: some View {
         Button("Mute") { model.setMuted(!part.muted, part) }
             .buttonStyle(MixButtonStyle(on: part.muted))
-            .help(part.muted ? "Hear \(part.name) again" : "Silence \(part.name)")
+            .help(model.muteHelp(part))
             .accessibilityLabel("Mute \(part.name)")
             .accessibilityAddTraits(part.muted ? .isSelected : [])
         Button("Solo") { model.setSolo(!part.solo, part) }
             .buttonStyle(MixButtonStyle(on: part.solo))
-            .help(part.solo ? "Stop soloing \(part.name)" : "Hear only \(part.name) and other solo parts")
+            .help(model.soloHelp(part))
             .accessibilityLabel("Solo \(part.name)")
             .accessibilityAddTraits(part.solo ? .isSelected : [])
     }
