@@ -49,7 +49,8 @@ const STILL: u64 = u64::MAX;
 
 const SUSTAIN: u8 = 64;
 const ALL_SOUND_OFF: u8 = 120;
-const RESET_CONTROLLERS: u8 = 121;
+/// Lets go of the pedals and puts the wheels back.
+pub const RESET_CONTROLLERS: u8 = 121;
 /// This and the channel modes above it let go of every key.
 const ALL_NOTES_OFF: u8 = 123;
 /// The velocity that says nothing about how fast a key came up.
@@ -321,6 +322,9 @@ const DRUMS: u8 = 9;
 /// A key that was held down.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CapturedKey {
+    /// The keyboard it is on: a port, and a channel from 0.
+    pub port: PortId,
+    pub channel: u8,
     /// Frame, counted from the start of the capture.
     pub frame: usize,
     pub frames: usize,
@@ -504,6 +508,8 @@ impl Retrospective {
                 } if channel != DRUMS => {
                     down.push((event.port, channel, key, keys.len()));
                     keys.push(CapturedKey {
+                        port: event.port,
+                        channel,
                         frame: event.frame,
                         frames: 0,
                         key,

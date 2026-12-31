@@ -43,19 +43,23 @@ pub struct PlayedKeys {
 }
 
 /// The edits that add it. Nothing is moved onto the beat.
+///
+/// The clip starts with its first note, not with the silence kept before it:
+/// that may reach into the section before, and a clip belongs to the section it
+/// starts in.
 pub(crate) fn add(song: &Song, played: &PlayedKeys) -> Result<Vec<Op>, String> {
     let part = song.part(played.part);
     let part = part.ok_or_else(|| format!("no part {}", played.part))?;
-    if played.keys.is_empty() {
-        return Err("no key was played".into());
-    }
+    let first = played.keys.iter().map(|k| k.start).min();
+    let first = first.ok_or("no key was played")?.min(played.frames);
     let timeline = Timeline::new(song, song.header.active_arrangement, played.rate)?;
     let map = timeline.map();
     let at = i64::try_from(played.at).map_err(|_| "it starts too late")?;
-    let start = map.tick_at(at);
+    let start = map.tick_at(at.saturating_add_unsigned(first));
     let ticks = |frame: u64| {
         let frame = at.saturating_add_unsigned(frame.min(played.frames));
-        map.tick_at(frame).saturating_sub(start)
+        // A pedal that was down before the first note is down as it starts.
+        map.tick_at(frame).saturating_sub(start).max(0)
     };
     let length_ticks = ticks(played.frames).max(1);
     let notes = played

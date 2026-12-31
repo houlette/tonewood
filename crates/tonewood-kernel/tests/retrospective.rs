@@ -529,6 +529,8 @@ fn keys_count_as_played_without_any_sound() {
     }
     let all = reader.take(u64::MAX);
     let key = |offset: usize, until: usize, key| CapturedKey {
+        port: PortId(1),
+        channel: 2,
         frame: 20 * tenth + offset,
         frames: until - 20 * tenth - offset,
         key,

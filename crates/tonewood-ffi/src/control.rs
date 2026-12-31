@@ -20,7 +20,7 @@ use tonewood_kernel::session::{
 use tonewood_kernel::{
     midi_input, BlockMidiEvent, InputAlias, IoAliases, LatchReason, MidiMessage, MonitorError,
     MonitorSettings, OutputAlias, Played, PortAction, PortId, Retrospective, RetrospectiveReader,
-    SourceInfo, MAX_MIDI_PORTS, RETROSPECTIVE_SECONDS,
+    SourceInfo, MAX_MIDI_PORTS, RESET_CONTROLLERS, RETROSPECTIVE_SECONDS,
 };
 use tonewood_macos::{Error, HardwareConfig, HardwareSession, MidiHub};
 use tonewood_project::model::{MODULATION_WHEEL, SUSTAIN_PEDAL};
@@ -346,8 +346,9 @@ pub(crate) struct KeptKeys {
 impl KeptKeys {
     fn of(all: &Retrospective, played: &Played) -> Option<Self> {
         let within = played.start..played.start + played.frames;
-        let keys: Vec<PlayedKey> = (all.keys().iter())
-            .filter(|k| within.contains(&k.frame))
+        let struck = all.keys();
+        let struck = || struck.iter().filter(|k| within.contains(&k.frame));
+        let keys: Vec<PlayedKey> = struck()
             .map(|k| PlayedKey {
                 start: k.frame as u64,
                 frames: k.frames as u64,
@@ -355,21 +356,32 @@ impl KeptKeys {
                 velocity: k.velocity,
             })
             .collect();
-        // The knobs of a keyboard are for the app, not for the instrument.
-        let controls = (all.midi.iter())
-            .filter_map(|event| match event.message {
-                MidiMessage::ControlChange {
-                    controller: controller @ (SUSTAIN_PEDAL | MODULATION_WHEEL),
-                    value,
-                    ..
-                } => Some(PlayedControl {
-                    frame: event.frame as u64,
-                    controller,
-                    value,
-                }),
-                _ => None,
-            })
-            .collect();
+        let mut controls = Vec::new();
+        for event in &all.midi {
+            let MidiMessage::ControlChange {
+                channel,
+                controller,
+                value,
+            } = event.message
+            else {
+                continue;
+            };
+            // Not the pedal of a keyboard that nobody played.
+            if !struck().any(|k| (k.port, k.channel) == (event.port, channel)) {
+                continue;
+            }
+            // The knobs of a keyboard are for the app, not for the instrument.
+            let moved: &[(u8, u8)] = match controller {
+                SUSTAIN_PEDAL | MODULATION_WHEEL => &[(controller, value)],
+                RESET_CONTROLLERS => &[(SUSTAIN_PEDAL, 0), (MODULATION_WHEEL, 0)],
+                _ => &[],
+            };
+            controls.extend(moved.iter().map(|&(controller, value)| PlayedControl {
+                frame: event.frame as u64,
+                controller,
+                value,
+            }));
+        }
         (!keys.is_empty()).then_some(Self {
             rate: all.sample_rate,
             keys,
@@ -1757,7 +1769,62 @@ fn output_word(role: tonewood_kernel::OutputRole) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    use tonewood_kernel::CapturedMidi;
+
     use super::*;
+
+    #[test]
+    fn only_the_pedals_of_what_was_played_are_kept() {
+        let at = |frame, port, message| CapturedMidi {
+            frame,
+            port: PortId(port),
+            message,
+        };
+        let cc = |controller, value| MidiMessage::ControlChange {
+            channel: 0,
+            controller,
+            value,
+        };
+        let note = MidiMessage::NoteOn {
+            channel: 0,
+            key: 60,
+            velocity: 90,
+        };
+        let all = Retrospective {
+            sample_rate: SampleRate::Hz48000,
+            channels: 0,
+            frames: 1_000,
+            audio: Vec::new(),
+            spans: Vec::new(),
+            midi: vec![
+                at(0, 0, cc(SUSTAIN_PEDAL, 127)),
+                // A keyboard that nobody plays, and a knob.
+                at(10, 1, cc(SUSTAIN_PEDAL, 0)),
+                at(20, 0, cc(21, 99)),
+                at(100, 0, note),
+                at(200, 1, cc(MODULATION_WHEEL, 80)),
+                at(500, 0, cc(RESET_CONTROLLERS, 0)),
+            ],
+            midi_cut_short: false,
+        };
+        let played = Played {
+            start: 0,
+            frames: 1_000,
+            position: None,
+        };
+        let kept = KeptKeys::of(&all, &played).expect("a key");
+        let controls: Vec<_> = (kept.controls.iter())
+            .map(|c| (c.frame, c.controller, c.value))
+            .collect();
+        assert_eq!(
+            controls,
+            [
+                (0, SUSTAIN_PEDAL, 127),
+                (500, SUSTAIN_PEDAL, 0),
+                (500, MODULATION_WHEEL, 0)
+            ]
+        );
+    }
 
     #[test]
     fn a_knob_tells_its_latest_value_and_a_button_every_press() {
