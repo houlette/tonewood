@@ -105,11 +105,17 @@ struct TopBar: View {
                     .accessibilityLabel("Choose what to record")
                     .popover(isPresented: $showsRecordChoices, arrowEdge: .bottom) { RecordView(model: model) }
             }
-            Text(model.position.description)
-                .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                .frame(minWidth: 72, minHeight: 28)
-                .background(Theme.deep, in: RoundedRectangle(cornerRadius: 6))
-                .accessibilityLabel("Bar \(model.position.bar), beat \(model.position.beat)")
+            VStack(spacing: 2) {
+                Text(model.position.description)
+                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                    .accessibilityLabel("Bar \(model.position.bar), beat \(model.position.beat)")
+                // Below it, as a narrow window has no room beside it. Track has
+                // bars of its own, to be read from afar.
+                if model.isReady, !model.hasNoInputs, model.lens != .track { RecordingMeter(model: model) }
+            }
+            .padding(.horizontal, 6)
+            .frame(minWidth: 72, minHeight: 28)
+            .background(Theme.deep, in: RoundedRectangle(cornerRadius: 6))
         }
     }
 

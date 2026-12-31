@@ -112,7 +112,10 @@ public final class AppModel {
     public private(set) var pass: Int?
     /// Goes up when more of their outlines has been read.
     public private(set) var outlinesRead = 0
+    /// Of the inputs chosen for recording.
     public private(set) var level = InputLevel()
+    /// Of each input of the device in use.
+    public private(set) var inputLevels: [InputLevel] = []
     public private(set) var speakersMuted = false
     public private(set) var simulated = false
     /// The device is being opened, or closed to open it again.
@@ -340,8 +343,13 @@ public final class AppModel {
         waited = playing && recording == .off && status.transport.waiting ? waited + seconds : 0
         if before < 1, waited >= 1 { say("Reading the song's recordings…") }
         var level = self.level
-        level.update(peak: status.inputPeaks.max() ?? 0, seconds: seconds)
+        let peaks = status.inputPeaks
+        level.update(
+            peak: recordInputs.map { peaks.indices.contains($0) ? peaks[$0] : 0 }.max() ?? 0, seconds: seconds)
         set(\.level, level)
+        var levels = inputLevels.count == peaks.count ? inputLevels : peaks.map { _ in InputLevel() }
+        for (input, peak) in peaks.enumerated() { levels[input].update(peak: peak, seconds: seconds) }
+        set(\.inputLevels, levels)
         // Relabelled channels count from the next open.
         if status.needsReopen, status.state == .open { reopen() }
     }

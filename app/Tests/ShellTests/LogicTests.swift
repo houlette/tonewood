@@ -426,6 +426,24 @@ final class LogicTests: XCTestCase {
         }
     }
 
+    func testAQuietInputIsNotCalledGood() {
+        var level = InputLevel()
+        let room: Float = 0.007 // -43 dBFS
+        level.update(peak: room, seconds: 0.5)
+        XCTAssertEqual(level.verdict, .none, "said too soon")
+        level.update(peak: 0.045, seconds: 0.5) // -27 dBFS
+        XCTAssertEqual(level.verdict, .tooQuiet)
+        XCTAssertGreaterThan(level.lit, 0)
+        level.update(peak: 0.1, seconds: 0.03)
+        XCTAssertEqual(level.verdict, .good)
+        level.update(peak: room, seconds: 5)
+        XCTAssertEqual(level.verdict, .good, "a rest between phrases is not too quiet")
+        level.update(peak: room, seconds: 1.1)
+        XCTAssertEqual(level.verdict, .tooQuiet)
+        level.update(peak: 0, seconds: 2)
+        XCTAssertEqual(level.verdict, .none)
+    }
+
     func testInputLevelsHoldWarningsAndFallSlowly() {
         var level = InputLevel()
         level.update(peak: 0, seconds: 0.03)

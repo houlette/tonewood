@@ -90,6 +90,20 @@ final class AppModelTests: XCTestCase {
         try await wait(model, "on") { model.speakerState == "Speakers on" }
     }
 
+    /// The click goes to the first output, and so into the first input.
+    func testTheMeterShowsOnlyTheInputsToRecord() async throws {
+        let model = try makeModel()
+        try await openSimulated(model)
+        model.setUse(.output(.headphones), channel: 0)
+        try await wait(model, "headphones") { model.hasHeadphones && model.isReady }
+        model.setRecordInputs([1])
+        try await wait(model, "the second input") { model.recordInputs == [1] && model.isReady }
+        model.playOrStop()
+        try await wait(model, "the click") { model.inputLevels.first.map { $0.lit > 0 } == true }
+        XCTAssertEqual(model.inputLevels.count, Int(model.device?.inputs ?? 0))
+        XCTAssertEqual(model.level.lit, 0, "another input's level")
+    }
+
     func testLabelsThatCannotBeReadAreNotWrittenOver() async throws {
         try FileManager.default.createDirectory(
             at: labelFile.deletingLastPathComponent(), withIntermediateDirectories: true)
