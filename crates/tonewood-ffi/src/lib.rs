@@ -114,7 +114,9 @@ pub unsafe extern "C" fn tonewood_bridge_destroy(bridge: *mut TonewoodBridge) ->
 }
 
 /// Opens a device. `capture_inputs` are the 0-based input channels a take
-/// records, in file order; null is allowed if `capture_count` is 0.
+/// records, in file order; null is allowed if `capture_count` is 0. If the
+/// device lacks any of them, it opens all the same, but `tonewood_arm` answers
+/// `TONEWOOD_CODE_CHANNEL_OUT_OF_RANGE` and nothing is kept to be saved later.
 ///
 /// # Safety
 /// `bridge` must be null or live, `uid` null or a C string, and
