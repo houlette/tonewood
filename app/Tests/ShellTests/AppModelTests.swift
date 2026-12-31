@@ -218,6 +218,16 @@ final class AppModelTests: XCTestCase {
                 XCTAssertEqual(model.parts.first { $0.id == id }?.level, 1, command.title)
             case .quieter(let id):
                 XCTAssertEqual(model.parts.first { $0.id == id }?.level, 0, command.title)
+            case .step(let id, let step):
+                let part = try XCTUnwrap(model.parts.first { $0.id == id })
+                // Each is taken back by the next, except forward from the front.
+                let places: [StageStep: [Double]] = [.left: [-5, 0], .right: [0, 0], .closer: [0, 0], .back: [0, 5]]
+                XCTAssertEqual([part.pan, part.distance], places[step], command.title)
+            case .room(let room):
+                XCTAssertEqual(model.room, room)
+                XCTAssertEqual(model.lens, .stage)
+            case .fadeOut:
+                XCTAssertEqual(model.lens, .stage)
             case .nudge(let how):
                 // Changed, or told why not.
                 XCTAssertTrue(model.message != nil || model.recordingHere != nil || how == .takeOut, command.title)
@@ -636,6 +646,100 @@ final class AppModelTests: XCTestCase {
         for _ in 0..<50 { model.tick() }
         XCTAssertNil(model.notice)
         XCTAssertEqual(model.message, "Done again: Vocals presence changed", "nothing went wrong since")
+    }
+
+    func testPartsAreMovedOnTheStage() async throws {
+        let url = try await recordedSong("Staged", rates: [48_000])
+        do {
+            let model = try makeModel()
+            try await openSimulated(model)
+            model.openSong(at: url)
+            try await wait(model, "opened") { model.song != nil }
+            var bass: BandPart { model.parts[4] }
+            XCTAssertEqual(bass.placeText, "Centre, at the front")
+            XCTAssertEqual(model.room, .barn)
+            XCTAssertFalse(model.hearsRoom)
+            model.playOrStop()
+            try await wait(model, "playing") { model.playing }
+
+            // A drag both ways at once is one step, and stays on the stage.
+            model.holdLevel(true)
+            for percent in 0...150 { model.place(bass, pan: -Double(percent), distance: Double(percent) / 3) }
+            model.holdLevel(false)
+            XCTAssertEqual(bass.placeText, "Left 100, 50% back")
+            XCTAssertEqual(model.song?.parts[4].pan, -1000)
+            XCTAssertEqual(model.song?.parts[4].distance, 500)
+            XCTAssertTrue(model.hearsRoom)
+            XCTAssertTrue(model.playing)
+            // The arrow keys, soon after one another.
+            for step in [StageStep.right, .right, .closer] { model.move(bass, step) }
+            XCTAssertEqual(bass.placeText, "Left 90, 45% back")
+            model.undo()
+            XCTAssertEqual(bass.placeText, "Left 100, 50% back")
+            XCTAssertEqual(model.undoLabel, "Bass moved on the stage")
+            model.undo()
+            XCTAssertEqual(bass.placeText, "Centre, at the front")
+            XCTAssertNil(model.undoLabel)
+            // As far as it goes already.
+            model.move(bass, .closer)
+            XCTAssertNil(model.undoLabel)
+            model.redo()
+
+            model.setRoom(.plate)
+            XCTAssertEqual(model.room, .plate)
+            XCTAssertEqual(model.undoLabel, "Room changed to warm vocal plate")
+            model.setRoom(.plate)
+            model.undo()
+            XCTAssertEqual(model.room, .barn)
+            model.redo()
+            for _ in 0..<50 { model.tick() }
+            XCTAssertNil(model.notice)
+            var saved = false
+            model.finish { saved = $0 == nil }
+            try await wait(model, "saved") { saved }
+        }
+        let model = try makeModel()
+        model.openSong(at: url)
+        try await wait(model, "opened again") { model.song != nil }
+        XCTAssertEqual(model.parts[4].placeText, "Left 100, 50% back")
+        XCTAssertEqual(model.room, .plate)
+    }
+
+    func testTheEndOfTheSongFadesOut() async throws {
+        let model = try makeModel()
+        model.setFade(bars: 8)
+        XCTAssertEqual(model.message, "Open a song first.")
+        model.newSong(at: try songURL("Ending"))
+        try await wait(model, "made") { model.song != nil }
+        model.run(.fadeOut)
+        XCTAssertNil(model.fade, "there is no end to fade to")
+        XCTAssertTrue(model.message?.hasPrefix("Add a section") ?? false)
+
+        model.add(.verse)
+        model.add(.outro)
+        model.run(.fadeOut)
+        XCTAssertEqual(model.fade, SongFade(bars: 8, shape: .smooth))
+        XCTAssertEqual(model.arrangement?.fadeOut?.startTicksBeforeEnd, 8 * 4 * 960)
+        model.setFade(shape: .straight)
+        XCTAssertEqual(model.fade, SongFade(bars: 8, shape: .straight))
+        XCTAssertEqual(model.undoLabel, "Fade-out changed")
+        model.setFade(bars: 2)
+        XCTAssertEqual(model.fade, SongFade(bars: 2, shape: .straight), "the shape stays")
+        // An odd last bar counts as a bar.
+        model.setLastBar(Song.TimeSignature(beats: 2, unit: 4), of: try XCTUnwrap(model.sections.last))
+        model.setFade(bars: 4)
+        XCTAssertEqual(model.arrangement?.fadeOut?.startTicksBeforeEnd, (3 * 4 + 2) * 960)
+        XCTAssertEqual(model.fade?.bars, 4)
+        // Each arrangement ends in its own way.
+        model.addArrangement()
+        model.run(.fadeOut)
+        XCTAssertNil(model.fade)
+        XCTAssertEqual(model.message, "The song does not fade out any more.")
+        model.useNextArrangement()
+        XCTAssertEqual(model.fade?.bars, 4)
+        model.undo()
+        model.undo()
+        XCTAssertEqual(model.fade?.bars, 4, "undone")
     }
 
     func testLevelsAreSetFromTheKeyboard() async throws {

@@ -24,6 +24,10 @@ public struct BandPart: Equatable, Identifiable {
     public var solo = false
     /// In dB; 0 leaves the part as it was recorded.
     public var level = 0.0
+    /// In percent, from -100 for left to 100 for right.
+    public var pan = 0.0
+    /// In percent, from 0 for the front to 100 for the back of the room.
+    public var distance = 0.0
     /// Another part is solo and this one is not.
     public var silencedBySolo = false
 
@@ -61,6 +65,7 @@ public struct BandPart: Equatable, Identifiable {
             BandPart(
                 id: part.id, name: part.name, color: colors[index % colors.count], muted: part.mute == true,
                 solo: part.solo == true, level: Double(part.levelCentiDb) / 100,
+                pan: Double(part.pan ?? 0) / 10, distance: Double(part.distance ?? 0) / 10,
                 silencedBySolo: anySolo && part.solo != true)
         }
     }

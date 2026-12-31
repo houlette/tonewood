@@ -19,7 +19,7 @@ public struct RootView: View {
                 case .write: WriteView(model: model)
                 case .track: TrackView(model: model)
                 case .sculpt: SculptView(model: model)
-                case .stage: StageView()
+                case .stage: StageView(model: model)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
