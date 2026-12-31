@@ -9,6 +9,7 @@ use tonewood_dsp::{SampleRate, WavLayout};
 use crate::arrange;
 use crate::audio;
 use crate::comp::{self, Stretch};
+use crate::cursor::{self, Shape};
 use crate::disk::{is_dir, sync_dir, Disk, Hook, Step};
 use crate::error::{Context, ProjectError};
 use crate::history::{History, DEFAULT_HISTORY_LIMIT};
@@ -376,6 +377,22 @@ impl Project {
         self.writable()?;
         let edits = words::set(&self.doc.song, section, text).map_err(ProjectError::Invalid)?;
         self.apply(label, &edits)
+    }
+
+    /// Shapes the recordings `clips`, which are one to the eye, such as two
+    /// mics; see [`Shape`]. With a `gesture`, as [`Self::drag`].
+    pub fn shape(
+        &mut self,
+        gesture: Option<&str>,
+        label: &str,
+        clips: &[Id],
+        shape: Shape,
+        rate: SampleRate,
+    ) -> Result<Applied, ProjectError> {
+        self.writable()?;
+        let edits = cursor::shape(&self.doc.song, clips, shape, rate, self.doc.next_id)
+            .map_err(ProjectError::Invalid)?;
+        self.edit(label, &edits, gesture)
     }
 
     /// As [`Self::apply`], for a control being dragged: consecutive calls

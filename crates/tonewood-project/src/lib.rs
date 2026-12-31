@@ -17,6 +17,7 @@
 mod arrange;
 mod audio;
 mod comp;
+mod cursor;
 mod disk;
 pub mod effects;
 mod error;
@@ -36,6 +37,7 @@ pub mod voices;
 pub mod words;
 
 pub use comp::{homes_of, without, Stretch};
+pub use cursor::Shape;
 pub use disk::{Hook, Step};
 pub use effects::EffectKind;
 pub use error::ProjectError;

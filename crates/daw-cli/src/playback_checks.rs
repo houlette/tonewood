@@ -10,7 +10,7 @@ use tonewood_dsp::{
 };
 use tonewood_playback::{distance_gains, Loop, Player, PlayerAudio, PlayerConfig, FADE_MS};
 use tonewood_project::model::{Extra, TempoPoint};
-use tonewood_project::{Id, Op, Position, Project, Song, Stretch, PPQ};
+use tonewood_project::{Id, Op, Position, Project, Shape, Song, Stretch, PPQ};
 
 use crate::graph_checks::GraphCheck;
 use crate::project_checks::{ensure, run, text, Outcome};
@@ -844,6 +844,54 @@ fn check_moved_sections(dir: &Path) -> Outcome {
     Ok("null in every section, and once moved back".to_string())
 }
 
+/// A recording that is split sounds the same to the last bit; so it does once
+/// a piece that was moved is back. Moved, each piece is what was recorded.
+fn check_shaped_recording(dir: &Path) -> Outcome {
+    const FADE: usize = 520;
+    let (mut p, bundle) = new_song(dir)?;
+    let beat = 24_000;
+    let sound = noise(11, 16 * beat);
+    let part = p.song().parts[1].id;
+    let whole = take(&mut p, "Whole", std::slice::from_ref(&sound))?;
+    let at = Position::in_song(0);
+    let clip = add_clip(part, whole, at, sound.len() as u64);
+    p.apply("Clip", &[clip]).map_err(text)?;
+    let first = p.song().clips[0].id;
+    let play = |song: &Song| -> Result<Vec<f32>, String> {
+        let (mut player, mut audio) = open(&bundle, song, 0)?;
+        let [left, _] = render(&mut player, &mut audio, 256)?;
+        Ok(left)
+    };
+    let shape = |p: &mut Project, clip, shape| {
+        let done = p.shape(None, "Shaped", &[clip], shape, SampleRate::Hz48000);
+        done.map(|_| ()).map_err(text)
+    };
+    let before = play(p.song())?;
+    shape(&mut p, first, Shape::Split(8 * beat as u64))?;
+    ensure(play(p.song())? == before, "a split is heard")?;
+    let second = p.song().clips[1].id;
+    let (from, to) = (8 * beat as u64, 10 * beat as u64);
+    shape(&mut p, second, Shape::Move { from, to })?;
+    let moved = play(p.song())?;
+    ensure(
+        moved[FADE..8 * beat - FADE] == sound[FADE..8 * beat - FADE],
+        "the piece that stayed has changed",
+    )?;
+    ensure(
+        moved[8 * beat + FADE..10 * beat - FADE]
+            .iter()
+            .all(|&x| x == 0.0),
+        "there is sound between the pieces",
+    )?;
+    ensure(
+        moved[10 * beat..18 * beat - FADE] == sound[8 * beat..16 * beat - FADE],
+        "the piece that was moved is not whole from the beat on",
+    )?;
+    shape(&mut p, second, Shape::Move { from: to, to: from })?;
+    ensure(play(p.song())? == before, "moving it back is not the same")?;
+    Ok("null when split, and once moved back".to_string())
+}
+
 pub fn run_playback_checks() -> Vec<GraphCheck> {
     vec![
         run("playback_one_clip_null", check_null),
@@ -852,6 +900,7 @@ pub fn run_playback_checks() -> Vec<GraphCheck> {
         run("playback_punch_and_comp", check_punch),
         run("playback_loop", check_loop),
         run("playback_moved_sections", check_moved_sections),
+        run("playback_shaped_recording", check_shaped_recording),
         run("playback_block_and_workers", check_blocks),
         run("playback_locate", check_locate),
         run("playback_transport_fades", check_transport_fades),

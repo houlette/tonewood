@@ -14,7 +14,7 @@ use crate::ops::{perform, Op};
 use crate::timeline::Timeline;
 
 /// Length of a crossfade.
-const FADE_SECONDS: f64 = 0.01;
+pub(crate) const FADE_SECONDS: f64 = 0.01;
 
 /// From one transport frame up to another, at the takes' own rate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,26 +25,27 @@ pub struct Stretch {
 
 /// Part of a take on the timeline, in frames. Its first frame falls on a tick.
 #[derive(Debug, Clone, Copy)]
-struct Span {
-    start: i64,
-    end: i64,
+pub(crate) struct Span {
+    pub(crate) start: i64,
+    pub(crate) end: i64,
     /// Frame of the take at `start`.
-    offset: i64,
+    pub(crate) offset: i64,
 }
 
 impl Span {
     /// The frame of the take that would be heard at the song's start: the same
     /// for two clips of a take that go on from one another.
-    fn origin(&self) -> i64 {
+    pub(crate) fn origin(&self) -> i64 {
         self.offset - self.start
     }
 }
 
-/// A part's own clips, those in no lane, as they lie in the active arrangement.
-struct Laid<'a> {
-    timeline: Timeline,
-    clips: Vec<(&'a Clip, Span)>,
-    fade: i64,
+/// The clips of a lane of a part, or those in none, as they lie in the active
+/// arrangement.
+pub(crate) struct Laid<'a> {
+    pub(crate) timeline: Timeline,
+    pub(crate) clips: Vec<(&'a Clip, Span)>,
+    pub(crate) fade: i64,
 }
 
 fn frames(n: u64) -> Result<i64, String> {
@@ -57,13 +58,22 @@ fn unsigned(n: i64) -> u64 {
 
 impl<'a> Laid<'a> {
     fn new(song: &'a Song, part: Id, rate: SampleRate) -> Result<Self, String> {
+        Self::in_lane(song, part, None, rate)
+    }
+
+    pub(crate) fn in_lane(
+        song: &'a Song,
+        part: Id,
+        lane: Option<Id>,
+        rate: SampleRate,
+    ) -> Result<Self, String> {
         if song.part(part).is_none() {
             return Err(format!("no part {part}"));
         }
         let timeline = Timeline::new(song, song.header.active_arrangement, rate)?;
         let mut clips = Vec::new();
         for clip in &song.clips {
-            if clip.part != part || clip.lane.is_some() {
+            if clip.part != part || clip.lane != lane {
                 continue;
             }
             let Some(tick) = timeline.tick_of(&clip.at) else {
@@ -89,7 +99,7 @@ impl<'a> Laid<'a> {
     }
 
     /// The last tick by which a crossfade into `frame` can start, and its frame.
-    fn cut(&self, frame: i64) -> (i64, i64) {
+    pub(crate) fn cut(&self, frame: i64) -> (i64, i64) {
         let map = self.timeline.map();
         let tick = map.tick_at((frame - self.fade).max(0)).max(0);
         (tick, map.sample_of(tick))
@@ -98,7 +108,7 @@ impl<'a> Laid<'a> {
     /// Has each clip but those `except`ed give way from frame `from` on, where
     /// something else fades in, until it is back from tick `back.0`, which is
     /// at frame `back.1`.
-    fn make_way(&self, from: i64, back: (i64, i64), except: &[Id]) -> Vec<Op> {
+    pub(crate) fn make_way(&self, from: i64, back: (i64, i64), except: &[Id]) -> Vec<Op> {
         let mut edits = Vec::new();
         for &(clip, span) in &self.clips {
             let gone = back.1 + self.fade;

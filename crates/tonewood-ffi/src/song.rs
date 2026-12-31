@@ -21,6 +21,8 @@ use crate::{command, guard};
 const DISK_WAIT: Duration = Duration::from_secs(20);
 /// Longest JSON accepted, in bytes.
 const JSON_MAX: usize = 1 << 24;
+/// Most recordings shaped as one.
+const CLIPS_MAX: u32 = 1 << 12;
 
 /// An open song file, locked against other writers until it is closed.
 pub struct TonewoodSong {
@@ -447,6 +449,56 @@ pub unsafe extern "C" fn tonewood_song_set_words(
             let label = input(label, TONEWOOD_NAME_MAX).ok_or_else(|| bad("bad label"))?;
             let text = input(text, JSON_MAX).ok_or_else(|| bad("the words are not text"))?;
             song.change(|project| project.set_words(&label, section, &text).map(Some))
+        });
+    }
+}
+
+/// Shapes recordings on the timeline, as one undo step called `label`: `clips`
+/// of them, by their ids, which are one to the eye, such as two mics. `shape`
+/// is JSON, with frames of the song at `TONEWOOD_LAYOUT_RATE`: one of
+/// `{"move":{"from":0,"to":48000}}` (in musical time), `{"start":0}` and
+/// `{"end":0}` (heard from there or up to there), `{"fade_in":0}` and
+/// `{"fade_out":0}` (how long), `{"gain":-300}` (hundredths of a dB, of the
+/// first; the others change as much), `{"split":0}`, or `"remove"`. What a
+/// recording newly covers gives way. With a `gesture`, not null, as
+/// `tonewood_song_drag`. Does not wait for the disk.
+///
+/// # Safety
+/// `song` must be null or an open song, `gesture`, `label` and `shape` null or
+/// C strings, `clips` null or readable for `count` elements, and `result` null
+/// or writable.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_song_shape(
+    song: *const TonewoodSong,
+    gesture: *const c_char,
+    label: *const c_char,
+    clips: *const u64,
+    count: u32,
+    shape: *const c_char,
+    result: *mut TonewoodSongResult,
+) {
+    // SAFETY: per the caller.
+    unsafe {
+        report(result, || {
+            let song = song.as_ref().ok_or_else(|| bad("no song"))?;
+            let gesture = match gesture.is_null() {
+                true => None,
+                false => Some(input(gesture, TONEWOOD_NAME_MAX).ok_or_else(|| bad("bad gesture"))?),
+            };
+            let label = input(label, TONEWOOD_NAME_MAX).ok_or_else(|| bad("bad label"))?;
+            let shape = input(shape, JSON_MAX).ok_or_else(|| bad("the shape is not text"))?;
+            let shape = serde_json::from_str(&shape).map_err(|e| bad(&e.to_string()))?;
+            if clips.is_null() || count > CLIPS_MAX {
+                return Err(bad("no recordings"));
+            }
+            let clips = std::slice::from_raw_parts(clips, count as usize);
+            let rate =
+                SampleRate::try_from_hz(TONEWOOD_LAYOUT_RATE).map_err(|e| bad(&e.to_string()))?;
+            song.change(|project| {
+                project
+                    .shape(gesture.as_deref(), &label, clips, shape, rate)
+                    .map(Some)
+            })
         });
     }
 }

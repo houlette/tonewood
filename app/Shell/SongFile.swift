@@ -80,6 +80,8 @@ public struct Song: Decodable, Equatable {
         /// Where in the recording it starts.
         public var sourceOffsetFrames: Int64
         public var gainCentiDb: Int
+        public var fadeInFrames: Int64
+        public var fadeOutFrames: Int64
     }
 
     /// A recording.
@@ -302,6 +304,14 @@ public final class SongFile: @unchecked Sendable {
             } else {
                 tonewood_song_edit(handle, edit.label, operations, $0)
             }
+        }
+    }
+
+    /// Shapes recordings that are one to the eye. With a `gesture`, edits in a
+    /// row are undone together until `endDrag`.
+    func shape(_ clips: [UInt64], _ shape: Shape, name: String, gesture: String?) -> Problem? {
+        Self.problem {
+            tonewood_song_shape(handle, gesture, shape.label(for: name), clips, UInt32(clips.count), shape.json, $0)
         }
     }
 

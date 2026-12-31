@@ -180,7 +180,7 @@ final class LogicTests: XCTestCase {
     }
 
     private func clip(_ id: UInt64, take: UInt64, part: UInt64 = 1, gain: Int = 0) -> Song.Clip {
-        Song.Clip(id: id, part: part, take: take, sourceOffsetFrames: 0, gainCentiDb: gain)
+        Song.Clip(id: id, part: part, take: take, sourceOffsetFrames: 0, gainCentiDb: gain, fadeInFrames: 0, fadeOutFrames: 0)
     }
 
     func testPlacesOnAPageFollowTheTempo() {

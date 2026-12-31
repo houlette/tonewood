@@ -187,6 +187,9 @@ private struct ShellCommands: Commands {
                     .keyboardShortcut(.upArrow, modifiers: [.command, .option])
                 Button("Turn Down \(part.name)") { model.run(.quieter(part.id)) }
                     .keyboardShortcut(.downArrow, modifiers: [.command, .option])
+                Divider()
+                Button("Split the Recording at the Playhead") { model.run(.nudge(.split)) }
+                    .keyboardShortcut("t")
             }
             .disabled(model.song == nil)
         }

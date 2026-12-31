@@ -7,6 +7,8 @@ public struct Command: Equatable, Identifiable {
         case section(SongSection.ID), choose(SongSection.ID), forgetBars, repeatBars, foldTakes, nextSection, previousSection, showPlayhead
         case addSection(SectionKind), duplicateSection(SongSection.ID), moveSection(SongSection.ID, Int)
         case words(SongSection.ID), newArrangement, nextArrangement
+        /// To the recording at the playhead.
+        case nudge(AppModel.Nudge)
     }
 
     public var title: String
@@ -74,8 +76,22 @@ public struct Command: Equatable, Identifiable {
                     title: "Switch to the next arrangement", words: "compare a b version", action: .nextArrangement,
                     isCommon: false)
             ] : []
-        return fixed + kinds + others + jumps + changes + punches + edits + mixes
+        return fixed + recording + kinds + others + jumps + changes + punches + edits + mixes
     }
+
+    /// Of the part being edited, at the playhead.
+    private static let recording: [Command] = [
+        ("Split the recording here", "cut divide scissors", .split),
+        ("Start the recording here", "trim cut beginning before", .startHere),
+        ("End the recording here", "trim cut after", .endHere),
+        ("Fade the recording in up to here", "fade", .fadeInToHere),
+        ("Fade the recording out from here", "fade", .fadeOutFromHere),
+        ("Move the recording a beat earlier", "left nudge before", .earlier),
+        ("Move the recording a beat later", "right nudge after", .later),
+        ("Turn up the recording", "louder clip gain volume", .louder),
+        ("Turn down the recording", "quieter softer clip gain volume", .softer),
+        ("Take the recording out", "delete remove set aside mute", .takeOut),
+    ].map { Command(title: $0, words: $1 + " take clip", action: .nudge($2), isCommon: false) }
 
     private static let fixed: [Command] = [
         Command(title: "New song…", key: "⌘N", words: "create start blank", action: .newSong),
