@@ -6,7 +6,7 @@ public struct Command: Equatable, Identifiable {
         case mute(BandPart.ID, Bool), solo(BandPart.ID, Bool), louder(BandPart.ID), quieter(BandPart.ID)
         case section(SongSection.ID), choose(SongSection.ID), forgetBars, repeatBars, foldTakes, nextSection, previousSection, showPlayhead
         case addSection(SectionKind), duplicateSection(SongSection.ID), moveSection(SongSection.ID, Int)
-        case words(SongSection.ID), newArrangement, nextArrangement
+        case words(SongSection.ID), slow(SongSection.ID), newArrangement, nextArrangement
         /// To the recording at the playhead.
         case nudge(AppModel.Nudge)
     }
@@ -56,6 +56,7 @@ public struct Command: Equatable, Identifiable {
             var found = [
                 ("Write the words of \(name)", "lyrics chords edit change", Action.words(section.id)),
                 ("Duplicate \(name)", "copy section again", .duplicateSection(section.id)),
+                ("Slow down at the end of \(name), or no longer", "ritardando rit tempo ending", .slow(section.id)),
             ]
             if index > 0 {
                 found.append(("Move \(name) earlier", "section reorder left before", .moveSection(section.id, -1)))

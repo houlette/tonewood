@@ -93,7 +93,15 @@ public struct Song: Decodable, Equatable {
         public var sampleRate: UInt32
     }
 
+    public struct TempoPoint: Decodable, Equatable {
+        public var tick: Int
+        public var milliBpm: Int
+        /// Left out if it holds this tempo until the next.
+        public var bend: Int?
+    }
+
     public struct Signature: Decodable, Equatable {
+        public var tick: Int
         public var beats: Int
         public var unit: Int
     }
@@ -106,6 +114,8 @@ public struct Song: Decodable, Equatable {
         public var timeSignature: TimeSignature?
         /// Changes inside it; left out if there are none.
         public var signatures: [Signature]?
+        /// Its own; left out if it is the song's throughout.
+        public var tempo: [TempoPoint]?
     }
 
     public var title: String
@@ -122,9 +132,11 @@ public struct Song: Decodable, Equatable {
     public var takes: [Take]
 
     /// Quarter notes a minute, without needless decimals.
-    public var tempo: String {
-        let whole = tempoMilliBpm / 1000
-        let rest = String(tempoMilliBpm % 1000 + 1000).dropFirst()
+    public var tempo: String { Self.tempo(tempoMilliBpm) }
+
+    static func tempo(_ milliBpm: Int) -> String {
+        let whole = milliBpm / 1000
+        let rest = String(milliBpm % 1000 + 1000).dropFirst()
         let decimals = String(rest.reversed().drop { $0 == "0" }.reversed())
         return decimals.isEmpty ? "\(whole)" : "\(whole).\(decimals)"
     }
@@ -294,7 +306,12 @@ public final class SongFile: @unchecked Sendable {
     }
 
     func edit(_ edit: SongEdit) -> Problem? {
-        guard let data = try? JSONSerialization.data(withJSONObject: [edit.operation]) else {
+        self.edit(edit, [edit.operation])
+    }
+
+    /// `edit` as other `operations`, which do more than its own.
+    func edit(_ edit: SongEdit, _ operations: [[String: Any]]) -> Problem? {
+        guard let data = try? JSONSerialization.data(withJSONObject: operations) else {
             return Problem(code: TONEWOOD_SONG_BAD_ARGUMENT, text: "")
         }
         let operations = String(decoding: data, as: UTF8.self)

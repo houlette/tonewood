@@ -346,8 +346,8 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(
             Command.matching("bridge", in: all).map(\.action),
             [
-                .addSection(.bridge), .section(2), .words(2), .duplicateSection(2), .moveSection(2, -1),
-                .moveSection(2, 1), .choose(2),
+                .addSection(.bridge), .section(2), .words(2), .duplicateSection(2), .slow(2),
+                .moveSection(2, -1), .moveSection(2, 1), .choose(2),
             ])
         XCTAssertFalse(all.contains { $0.action == .moveSection(0, -1) || $0.action == .moveSection(3, 1) })
     }
