@@ -4,7 +4,7 @@
 use std::ffi::c_char;
 
 /// Changes whenever a struct, constant or function here changes incompatibly.
-pub const TONEWOOD_ABI_VERSION: u32 = 6;
+pub const TONEWOOD_ABI_VERSION: u32 = 7;
 
 /// Channels a status reports meters for; also the most a device can use.
 pub const TONEWOOD_MAX_CHANNELS: usize = 64;
@@ -87,7 +87,7 @@ pub const TONEWOOD_CODE_OK: i32 = 0;
 pub const TONEWOOD_CODE_NOT_OPEN: i32 = 1;
 pub const TONEWOOD_CODE_ALREADY_OPEN: i32 = 2;
 pub const TONEWOOD_CODE_NO_SUCH_DEVICE: i32 = 3;
-pub const TONEWOOD_CODE_NOT_DUPLEX: i32 = 4;
+pub const TONEWOOD_CODE_NO_OUTPUTS: i32 = 4;
 pub const TONEWOOD_CODE_UNSUPPORTED_RATE: i32 = 5;
 pub const TONEWOOD_CODE_UNSUPPORTED_FORMAT: i32 = 6;
 pub const TONEWOOD_CODE_TIMEOUT: i32 = 7;

@@ -15,8 +15,11 @@
 // UID of the simulated device. It records nothing real.
 #define TONEWOOD_SIMULATED_UID "tonewood-simulated"
 
+// See tonewood_open_device.
+#define TONEWOOD_PAIR_PREFIX "tonewood-pair:"
+
 // Changes whenever a struct, constant or function here changes incompatibly.
-#define TONEWOOD_ABI_VERSION 6
+#define TONEWOOD_ABI_VERSION 7
 
 // Channels a status reports meters for; also the most a device can use.
 #define TONEWOOD_MAX_CHANNELS 64
@@ -120,7 +123,7 @@
 
 #define TONEWOOD_CODE_NO_SUCH_DEVICE 3
 
-#define TONEWOOD_CODE_NOT_DUPLEX 4
+#define TONEWOOD_CODE_NO_OUTPUTS 4
 
 #define TONEWOOD_CODE_UNSUPPORTED_RATE 5
 
@@ -522,6 +525,10 @@ int32_t tonewood_bridge_destroy(struct TonewoodBridge *bridge);
 // Opens a device. `capture_inputs` are the 0-based input channels a take
 // records, in file order; null is allowed if `capture_count` is 0.
 //
+// `uid` may also be `TONEWOOD_PAIR_PREFIX`, the UID of a device with outputs
+// only, a line feed and the UID of a mic: the two are then used as one device,
+// as a headset needs whose mic is a device of its own.
+//
 // # Safety
 // `bridge` must be null or live, `uid` null or a C string, and
 // `capture_inputs` readable for `capture_count` elements.
@@ -629,7 +636,8 @@ uint64_t tonewood_punch_out(const struct TonewoodBridge *bridge);
 // `bridge` must be null or live.
 uint64_t tonewood_disarm(const struct TonewoodBridge *bridge);
 
-// Writes the last two minutes of the capture inputs to a new file at `path`:
+// Writes the last two minutes of the capture inputs to a new file at `path`
+// (without any, there is only what was played on keys, and never a file):
 // they are kept from when the device was opened, armed or not, playing or not,
 // and so can be had after something was played without recording. Also works
 // after a fault, until the device is closed. Nothing is used up by it.
@@ -773,6 +781,19 @@ int32_t tonewood_midi_port_at(const struct TonewoodBridge *bridge,
                               uint64_t generation,
                               uint32_t index,
                               struct TonewoodMidiPort *out);
+
+// Plays `count` bytes of MIDI 1.0 (at most 1024) on the open device, as of now:
+// what the app's own keys play. They count as a MIDI keyboard of their own,
+// both for `tonewood_set_live_part` and `tonewood_keep_played`, but cause no
+// `TONEWOOD_EVENT_CONTROL`. Does not wait for the control thread. Returns
+// `TONEWOOD_ERR_RANGE` if no device is open. Keys that are down when the device
+// closes are let go.
+//
+// # Safety
+// `bridge` must be null or live, and `bytes` null or readable for `count`.
+int32_t tonewood_play_midi(const struct TonewoodBridge *bridge,
+                           const uint8_t *bytes,
+                           uint32_t count);
 
 // As if the open simulated device's keyboard sent `count` bytes of MIDI 1.0
 // (at most 1024). Returns `TONEWOOD_ERR_RANGE` if no such device is open.

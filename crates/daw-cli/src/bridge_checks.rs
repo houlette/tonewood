@@ -444,12 +444,16 @@ fn keys_in(dir: &std::path::Path) -> Result<String, String> {
     }
     // Past the recording, so that only the keys are played.
     let from = 288_000;
-    let send = |bytes: &[u8]| match unsafe {
-        tonewood_simulate_midi(b, bytes.as_ptr(), bytes.len() as u32)
-    } {
+    let sent = |code| match code {
         TONEWOOD_OK => Ok(()),
         code => Err(format!("the keyboard answered {code}")),
     };
+    let send = |bytes: &[u8]| {
+        sent(unsafe { tonewood_simulate_midi(b, bytes.as_ptr(), bytes.len() as u32) })
+    };
+    // On the app's own keys.
+    let play =
+        |bytes: &[u8]| sent(unsafe { tonewood_play_midi(b, bytes.as_ptr(), bytes.len() as u32) });
     bridge.done("locate", unsafe { tonewood_locate(b, from) })?;
     bridge.done("click", unsafe {
         tonewood_set_click_routing(b, 0, 0, 0.0, 0.0)
@@ -459,9 +463,11 @@ fn keys_in(dir: &std::path::Path) -> Result<String, String> {
     // A learned knob, the pedal, and a chord held for half a second.
     send(&[0xB0, 21, 99, 0xB0, 64, 127])?;
     let struck = bridge.status()?.transport_frame;
-    send(&[0x90, 60, 100, 0x90, 64, 80])?;
+    send(&[0x90, 60, 100])?;
+    play(&[0x90, 64, 80])?;
     studio.wait("held", &|s| s.transport_frame > struck + 24_000)?;
-    send(&[0x80, 60, 0, 0x80, 64, 0, 0xB0, 64, 0])?;
+    play(&[0x80, 64, 0])?;
+    send(&[0x80, 60, 0, 0xB0, 64, 0])?;
     studio.wait("over", &|s| s.transport_frame > struck + 60_000)?;
     bridge.done("stop", unsafe { tonewood_stop(b) })?;
     let kept = bridge.done("keep", unsafe { tonewood_keep_played(b, path) })?;
@@ -515,7 +521,10 @@ fn keys_in(dir: &std::path::Path) -> Result<String, String> {
     if song.part(4).and_then(|p| p.instrument.as_ref()).is_none() {
         return Err("nothing plays them".into());
     }
-    Ok("a chord and its pedal, in the song where they were played, with a piano".into())
+    Ok(
+        "a chord on two keyboards and its pedal, in the song where they were played, with a piano"
+            .into(),
+    )
 }
 
 /// A verse and a chorus, played through with the click off.

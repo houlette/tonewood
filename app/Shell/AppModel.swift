@@ -151,6 +151,9 @@ public final class AppModel {
     /// Opened lately, the latest first.
     public private(set) var recentSongs: [URL] = []
 
+    /// The Mac's own keyboard while it plays the selected part.
+    public internal(set) var typedKeys: TypedKeys?
+
     /// What a MIDI keyboard's buttons and knobs do.
     public private(set) var controls = ControlMap()
     /// What the next button or knob to be moved is for.
@@ -216,7 +219,7 @@ public final class AppModel {
     @ObservationIgnored public var speak: ((String, @escaping @MainActor ([Float], Double) -> Void) -> Void)?
     /// What the voice was asked to say already.
     @ObservationIgnored private var spoken: Set<String> = []
-    @ObservationIgnored private let engine: Engine?
+    @ObservationIgnored let engine: Engine?
     @ObservationIgnored private let settings: UserDefaults
     @ObservationIgnored private let labelFile: URL
     /// Read every frame by the timeline, so not observed.
@@ -662,7 +665,32 @@ public final class AppModel {
     /// Whether there is a device to play through right now.
     public var isReady: Bool { state == .open && !reopening }
 
-    public var device: AudioDevice? { devices.first { $0.uid == deviceUID } }
+    public var device: AudioDevice? { AudioDevice.find(deviceUID, in: devices)?.device }
+
+    /// What is heard through, without the mic beside it.
+    public var output: AudioDevice? { AudioDevice.find(deviceUID, in: devices)?.output }
+
+    /// The mic beside an output that has no inputs of its own.
+    public var mic: AudioDevice? { AudioDevice.find(deviceUID, in: devices)?.mic }
+
+    /// What can be chosen for it, and whether that works with the output.
+    public var mics: [(device: AudioDevice, fits: Bool)] {
+        guard let output, output.inputs == 0 else { return [] }
+        return devices.filter(\.isMic).map { ($0, output.joined(with: $0) != nil) }
+    }
+
+    /// Sings or plays into `mic` from now on, or into nothing.
+    public func use(mic: AudioDevice?) {
+        guard let output, mic != self.mic else { return }
+        guard let mic else { return use(output) }
+        guard let pair = output.joined(with: mic) else {
+            return say("\(mic.name) can't be used with \(output.name): they have no sample rate in common.")
+        }
+        use(pair)
+    }
+
+    /// Such as the Mac's own speakers: it plays, and only notes can be kept.
+    public var hasNoInputs: Bool { device?.inputs == 0 }
 
     public var notice: Notice? {
         // Work that could be lost comes first.
@@ -761,7 +789,7 @@ public final class AppModel {
         reopening = true
         heard = []
         let rate = rate(for: device)
-        engine?.open(device, rate: rate, recording: recordInputs) { [weak self] outcome in
+        engine?.open(device, rate: rate, recording: device.inputs > 0 ? recordInputs : []) { [weak self] outcome in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.reopening = false
@@ -1422,6 +1450,10 @@ public final class AppModel {
         guard !reopening else { return say("Still connecting to the interface. Try again in a moment.") }
         if state == .faulted(.unplugged) { return say("Can't record: the interface is unplugged.") }
         guard isReady else { return say("Can't record: Tonewood isn't connected to your audio interface.") }
+        if hasNoInputs {
+            return say(
+                "Can't record: \(device?.name ?? "this") has no microphone. Choose one under Set Up Inputs and Outputs.")
+        }
         guard recordInputs.allSatisfy({ $0 < device?.inputs ?? 0 }) else {
             return say("Can't record: this interface doesn't have the input you chose. Choose another.")
         }
@@ -1669,7 +1701,7 @@ public final class AppModel {
             return say("Open a song first, so that what you played has somewhere to go.")
         }
         guard !waitingForDisk else { return say(Self.stillWaiting) }
-        guard mayRecord() else {
+        guard hasNoInputs || mayRecord() else {
             return say(
                 "Nothing was kept: macOS doesn't let Tonewood use the microphone. Turn it on in System Settings, under Privacy & Security.")
         }
@@ -1736,9 +1768,11 @@ public final class AppModel {
 
     private func nothingKept(_ outcome: Engine.Outcome) {
         switch outcome.code {
+        case TONEWOOD_CODE_NOTHING_PLAYED where hasNoInputs:
+            say("Nothing to keep: no notes were played in the last two minutes.")
         case TONEWOOD_CODE_NOTHING_PLAYED:
             say(
-                "Nothing to keep: \(describe(inputs: recordInputs)) was silent for the last two minutes, and no MIDI keyboard was played.")
+                "Nothing to keep: \(describe(inputs: recordInputs)) was silent for the last two minutes, and no notes were played.")
         case TONEWOOD_CODE_NOT_OPEN, TONEWOOD_CODE_NO_CAPTURE_INPUTS:
             say("Nothing to keep: Tonewood isn't connected to your audio interface.")
         case TONEWOOD_CODE_FILE_ERROR:
@@ -1886,6 +1920,7 @@ public final class AppModel {
         case .retake: if !repeated { retake() }
         case .escape where shaping != nil: giveUp()
         case .escape where stretch != nil && recording == .off: forgetBars()
+        case .escape where typedKeys != nil: toggleTypedKeys()
         default: return false
         }
         return true
@@ -1907,6 +1942,7 @@ public final class AppModel {
         case .record: recordOrStop()
         case .retake: retake()
         case .keepPlayed: keepWhatIPlayed()
+        case .typedKeys: toggleTypedKeys()
         case .toStart: goToStart()
         case .section(let id): sections.first { $0.id == id }.map { go(to: $0) }
         case .choose(let id):

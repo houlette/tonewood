@@ -29,6 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let speaker = Speaker()
     private var timer: Timer?
     private var keys: Any?
+    private var leaving: Any?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Started from a terminal, the app would otherwise stay behind it.
@@ -49,8 +50,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.speak = { [speaker] in speaker.say($0, heard: $1) }
         // Unless the app was started by opening another song.
         model.openLastSong()
-        keys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [model] event in
-            MainActor.assumeIsolated { handle(event, model) } ? nil : event
+        keys = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [model] event in
+            MainActor.assumeIsolated {
+                if event.type == .keyDown { return handle(event, model) }
+                model.releaseTypedKey(event.keyCode)
+                return false
+            } ? nil : event
+        }
+        // A key let go in another window or app is never told.
+        leaving = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResignKeyNotification, object: nil, queue: .main
+        ) { [model] _ in
+            MainActor.assumeIsolated { model.letGoOfTypedKeys() }
         }
     }
 
@@ -107,7 +118,7 @@ private func ask(_ question: AppModel.FileQuestion, _ model: AppModel) {
 }
 
 /// Space plays, R records and Shift-R tries again whatever has the focus, and the palette's
-/// keys never reach the text field.
+/// keys never reach the text field. While the Mac's keyboard plays, its letters are notes.
 @MainActor
 private func handle(_ event: NSEvent, _ model: AppModel) -> Bool {
     // A file dialog has the keyboard to itself.
@@ -117,6 +128,9 @@ private func handle(_ event: NSEvent, _ model: AppModel) -> Bool {
     let typing = event.window?.firstResponder is NSText
     // Text still being composed, as in Japanese, needs these keys itself.
     if let client = event.window?.firstResponder as? NSTextInputClient, client.hasMarkedText() { return false }
+    if modifiers.isEmpty, model.pressTypedKey(event.keyCode, typing: typing, repeated: event.isARepeat) {
+        return true
+    }
     let key: AppModel.Key
     // By letter, which is not in the same place on every keyboard.
     let isR = event.charactersIgnoringModifiers?.lowercased() == "r"
@@ -205,6 +219,11 @@ private struct ShellCommands: Commands {
                 .disabled(model.stretch == nil || model.recording != .off)
             Button("Keep What I Just Played") { model.keepWhatIPlayed() }
                 .disabled(model.song == nil || model.keeping || model.recording != .off)
+            Button(model.typedKeys == nil ? "Play Notes with the Mac's Keyboard" : "Stop Playing Notes with the Mac's Keyboard") {
+                model.toggleTypedKeys()
+            }
+            .keyboardShortcut("k", modifiers: [.command, .shift])
+            .disabled(model.song == nil)
             Button("Go to the Start") { model.goToStart() }
             Button("Go to the Next Section") { model.goToNextSection() }
                 .keyboardShortcut(.rightArrow, modifiers: [.command, .option])

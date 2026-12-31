@@ -126,6 +126,21 @@ impl Bridge {
         }
     }
 
+    /// As the app plays its own keys.
+    pub fn play_midi(&self, bytes: &[u8]) {
+        // SAFETY: a live bridge and bytes.
+        let sent = unsafe { tonewood_play_midi(self.ptr, bytes.as_ptr(), bytes.len() as u32) };
+        assert_eq!(sent, TONEWOOD_OK);
+    }
+
+    /// Runs so many silent blocks on the clock that MIDI is stamped with.
+    pub fn live_blocks(&self, count: usize) {
+        for _ in 0..count {
+            let now = tonewood_host_time_ns();
+            assert!(self.rust().sim_step(now, |_, _| 0.0));
+        }
+    }
+
     /// The first unclaimed event that `wanted` accepts, calling `meanwhile`
     /// while there is none.
     pub fn wait_event_with(

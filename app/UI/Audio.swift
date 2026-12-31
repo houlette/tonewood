@@ -69,6 +69,10 @@ struct RecordView: View {
             }
             if model.device == nil {
                 Text("Connect your interface to choose an input.").foregroundStyle(Theme.faint)
+            } else if model.hasNoInputs {
+                Text("Choose a microphone under Set up inputs and outputs. Without one, only notes can be kept.")
+                    .foregroundStyle(Theme.faint)
+                    .fixedSize(horizontal: false, vertical: true)
             } else {
                 Picker("From", selection: Binding { model.recordInputs } set: { model.setRecordInputs($0) }) {
                     ForEach(model.recordChoices, id: \.self) { Text(model.describe(inputs: $0)).tag($0) }
@@ -125,7 +129,7 @@ struct SetupView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
                         HStack(alignment: .top, spacing: 24) {
-                            inputs
+                            if !model.hasNoInputs { inputs }
                             outputs
                         }
                         KeyboardControls(model: model)
@@ -159,19 +163,19 @@ struct SetupView: View {
     @ViewBuilder private var devices: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Which box are you plugged into?").fontWeight(.semibold)
+                Text("What do you play through?").fontWeight(.semibold)
                 Spacer()
                 Button("Look again") { model.setUp() }
             }
             if model.devices.isEmpty {
-                Text("No audio interface was found.").foregroundStyle(Theme.faint)
+                Text("Nothing to play through was found.").foregroundStyle(Theme.faint)
             }
-            ForEach(model.devices) { device in
+            ForEach(model.devices.filter { $0.inputs == 0 || $0.outputs > 0 }) { device in
                 HStack {
                     Button {
                         model.use(device)
                     } label: {
-                        Label(device.name, systemImage: device.uid == model.deviceUID ? "largecircle.fill.circle" : "circle")
+                        Label(device.name, systemImage: device == model.output ? "largecircle.fill.circle" : "circle")
                     }
                     .buttonStyle(.plain)
                     .disabled(!device.isUsable || model.reopening)
@@ -179,13 +183,45 @@ struct SetupView: View {
                     Text(detail(of: device)).foregroundStyle(Theme.faint)
                 }
             }
+            if model.output?.inputs == 0 { mic }
+        }
+    }
+
+    /// For a headset, whose mic is a device of its own.
+    private var mic: some View {
+        HStack {
+            Picker(
+                "Sing into",
+                selection: Binding {
+                    model.mic?.uid
+                } set: { uid in
+                    model.use(mic: model.mics.first { $0.device.uid == uid }?.device)
+                }
+            ) {
+                Text("Nothing").tag(String?.none)
+                ForEach(model.mics, id: \.device.uid) { mic in
+                    Text(mic.fits ? mic.device.name : "\(mic.device.name) (no sample rate in common)")
+                        .tag(String?.some(mic.device.uid))
+                }
+            }
+            .frame(maxWidth: 380)
+            .disabled(model.reopening || model.mics.isEmpty)
+            .help(
+                model.mics.isEmpty
+                    ? "No microphone was found. Plug in a headset that has one, then choose Look again."
+                    : "The mic to record, such as your headset's. Set the outputs to Headphones to hear the song while you sing.")
+            Spacer()
+            if model.mic != nil, model.isReady, !model.hasHeadphones {
+                Text("▲ Set your outputs to Headphones below").foregroundStyle(Theme.amber)
+            }
         }
     }
 
     private func detail(of device: AudioDevice) -> String {
         device.isUsable
-            ? "\(device.inputs) in, \(device.outputs) out"
-            : "Can't be used: it needs both inputs and outputs"
+            ? device.inputs == 0
+                ? "\(device.outputs) out" : "\(device.inputs) in, \(device.outputs) out"
+            : device.outputs == 0 ? "Can't be used: it has no outputs" : "Can't be used at its sample rates"
     }
 
     /// One width for every row, so the menus line up.

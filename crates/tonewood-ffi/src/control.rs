@@ -18,9 +18,9 @@ use tonewood_kernel::session::{
     Fault, RecordError, SessionController, SessionError, SessionSong, TransportClock,
 };
 use tonewood_kernel::{
-    midi_input, BlockMidiEvent, InputAlias, IoAliases, LatchReason, MidiMessage, MonitorError,
-    MonitorSettings, OutputAlias, Played, PortAction, PortId, Retrospective, RetrospectiveReader,
-    SourceInfo, MAX_MIDI_PORTS, RESET_CONTROLLERS, RETROSPECTIVE_SECONDS,
+    midi_input, BlockMidiEvent, InputAlias, IoAliases, LatchReason, MidiMessage, MidiPortInput,
+    MonitorError, MonitorSettings, OutputAlias, Played, PortAction, PortId, Retrospective,
+    RetrospectiveReader, SourceInfo, MAX_MIDI_PORTS, RESET_CONTROLLERS, RETROSPECTIVE_SECONDS,
 };
 use tonewood_macos::{Error, HardwareConfig, HardwareSession, MidiHub};
 use tonewood_playback::{LiveKeys, LivePart};
@@ -192,7 +192,8 @@ fn open_error(error: &Error) -> Outcome {
     let code = match error {
         Error::Unsupported => TONEWOOD_CODE_UNSUPPORTED,
         Error::NoSuchDevice(_) => TONEWOOD_CODE_NO_SUCH_DEVICE,
-        Error::NotDuplex => TONEWOOD_CODE_NOT_DUPLEX,
+        Error::NoOutputs => TONEWOOD_CODE_NO_OUTPUTS,
+        Error::NotAPair => TONEWOOD_CODE_NO_SUCH_DEVICE,
         Error::UnsupportedRate(_) => TONEWOOD_CODE_UNSUPPORTED_RATE,
         Error::UnsupportedFormat => TONEWOOD_CODE_UNSUPPORTED_FORMAT,
         Error::Timeout(_) => TONEWOOD_CODE_TIMEOUT,
@@ -437,6 +438,8 @@ struct Keeping {
 struct Open {
     device: Device,
     midi: Option<MidiHub>,
+    /// The one for what the app itself plays.
+    typed_port: Option<PortId>,
     uid: String,
     rate_hz: u32,
     buffer_frames: u32,
@@ -933,6 +936,7 @@ impl Control {
         let capture_channels = capture_inputs.len();
         let meters = Arc::clone(&self.shared.meters);
         let mut midi = None;
+        let typed;
         let mut midi_note = String::new();
         let (device, buffer_frames, inputs, outputs, latency_frames) =
             if uid == TONEWOOD_SIMULATED_UID {
@@ -946,8 +950,9 @@ impl Control {
                     aliases: &self.aliases,
                     meters,
                 };
-                let (device, buffer) =
+                let (mut device, buffer) =
                     SimDevice::open(config, options).map_err(|e| session_error(&e))?;
+                typed = device.typed.take();
                 *self
                     .shared
                     .sim
@@ -962,26 +967,24 @@ impl Control {
                     buffer,
                 )
             } else {
-                let (ports, merger) = midi_input(MAX_MIDI_PORTS, 1_024, 4_096, rate.as_hz());
-                let mut config = HardwareConfig {
+                let (mut ports, merger) = midi_input(MAX_MIDI_PORTS, 1_024, 4_096, rate.as_hz());
+                typed = ports.pop();
+                let config = HardwareConfig {
                     sample_rate: rate,
                     buffer_frames,
-                    // Without inputs there would only be MIDI, for which the
-                    // app has no use yet.
-                    retrospective_seconds: retrospective_seconds(&capture_inputs),
+                    // Also without inputs: there is what is played on keys.
+                    retrospective_seconds: RETROSPECTIVE_SECONDS,
                     capture_inputs,
                     aliases: self.aliases.clone(),
+                    midi: Some(merger),
                     meters,
                     ..HardwareConfig::new(uid.clone())
                 };
                 // Audio is still worth having if MIDI cannot start.
                 match MidiHub::start(ports) {
-                    Ok(hub) => {
-                        midi = Some(hub);
-                        config.midi = Some(merger);
-                    }
+                    Ok(hub) => midi = Some(hub),
                     Err(Error::Unsupported) => {}
-                    Err(e) => midi_note = format!("opened without MIDI: {e}"),
+                    Err(e) => midi_note = format!("opened without MIDI keyboards: {e}"),
                 }
                 let device = HardwareSession::open(config).map_err(|e| open_error(&e))?;
                 let info = device.info();
@@ -1006,6 +1009,7 @@ impl Control {
         let open = Open {
             device,
             midi,
+            typed_port: typed.as_ref().map(MidiPortInput::port),
             uid,
             rate_hz: rate.as_hz(),
             buffer_frames,
@@ -1026,7 +1030,12 @@ impl Control {
             keys,
             polled: Instant::now(),
         };
+        self.set_typed(typed);
         Ok((open, midi_note))
+    }
+
+    fn set_typed(&self, port: Option<MidiPortInput>) {
+        *(self.shared.typed.lock()).unwrap_or_else(PoisonError::into_inner) = port;
     }
 
     /// Stops audio and finishes any take.
@@ -1048,6 +1057,7 @@ impl Control {
             }
         }
         self.end_audio();
+        self.set_typed(None);
         let had_midi = self.open.take().is_some_and(|o| o.midi.is_some());
         if had_midi {
             for port in &mut self.lists.midi_ports {
@@ -1484,7 +1494,10 @@ impl Control {
         let mut controls = Controls::default();
         while let Some(event) = open.device.controller().next_midi_event() {
             open.midi_events += 1;
-            controls.take(event);
+            // The app knows what it played itself.
+            if Some(event.port) != open.typed_port {
+                controls.take(event);
+            }
         }
         // First, so that a keyboard's name is known.
         let changes: Vec<PortAction> = (open.midi.iter())
@@ -1757,15 +1770,6 @@ impl Control {
                 "applies when the device is next opened; software monitoring is off",
             )
         }
-    }
-}
-
-/// How much to keep without recording.
-pub(crate) fn retrospective_seconds(capture_inputs: &[usize]) -> u32 {
-    if capture_inputs.is_empty() {
-        0
-    } else {
-        RETROSPECTIVE_SECONDS
     }
 }
 

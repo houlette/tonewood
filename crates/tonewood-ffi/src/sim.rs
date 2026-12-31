@@ -11,7 +11,9 @@ use tonewood_kernel::session::{
     build_session, BlockTime, CallbackCell, Fault, FaultCell, HalBuffer, PeakMeters,
     SessionCallback, SessionConfig, SessionController, SessionError,
 };
-use tonewood_kernel::{midi_input, IoAliases, MidiPortInput, MonitorSettings};
+use tonewood_kernel::{
+    midi_input, IoAliases, MidiPortInput, MonitorSettings, RETROSPECTIVE_SECONDS,
+};
 
 pub(crate) const INPUTS: usize = 10;
 pub(crate) const OUTPUTS: usize = 14;
@@ -123,6 +125,8 @@ impl SimAudio {
 pub(crate) struct SimDevice {
     pub(crate) controller: SessionController,
     pub(crate) audio: Arc<SimAudio>,
+    /// For what the app itself plays, until the bridge takes it.
+    pub(crate) typed: Option<MidiPortInput>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -148,9 +152,10 @@ impl SimDevice {
             INPUTS,
             OUTPUTS,
         );
-        let (mut ports, merger) = midi_input(1, 1_024, 4_096, config.rate.as_hz());
+        let (mut ports, merger) = midi_input(2, 1_024, 4_096, config.rate.as_hz());
+        let typed = ports.pop();
         let session = SessionConfig {
-            retrospective_seconds: crate::control::retrospective_seconds(&config.capture_inputs),
+            retrospective_seconds: RETROSPECTIVE_SECONDS,
             capture_inputs: config.capture_inputs,
             chunk_frames: frames,
             meters: config.meters,
@@ -187,6 +192,7 @@ impl SimDevice {
             Self {
                 controller,
                 audio,
+                typed,
                 thread,
             },
             buffer,
