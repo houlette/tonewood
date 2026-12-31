@@ -577,11 +577,30 @@ fn check_make_room_alignment(dir: &Path) -> Outcome {
     Ok("a carved impulse stays on its own frame (0 samples of drift)".into())
 }
 
+/// Lets the process that `command` starts have only `limit` files open. Not by
+/// way of a shell: macOS clears `DYLD_*` for `/bin/sh`, and with
+/// `RTSAN_ENABLE=1` the process needs it to find the sanitizer's library.
+fn limit_open_files(command: &mut Command, limit: u32) -> &mut Command {
+    use std::os::unix::process::CommandExt;
+
+    let limit = libc::rlimit {
+        rlim_cur: limit.into(),
+        rlim_max: limit.into(),
+    };
+    // SAFETY: setrlimit may be called between fork and exec, and the closure
+    // neither allocates nor locks.
+    unsafe {
+        command.pre_exec(move || match libc::setrlimit(libc::RLIMIT_NOFILE, &limit) {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        })
+    }
+}
+
 /// Runs `project render` in a process allowed `limit` open files.
 fn render_limited(bundle: &Path, out: &Path, limit: u32) -> Result<(), String> {
-    let output = Command::new("sh")
-        .args(["-c", &format!("ulimit -n {limit} && exec \"$0\" \"$@\"")])
-        .arg(std::env::current_exe().map_err(text)?)
+    let mut command = Command::new(std::env::current_exe().map_err(text)?);
+    let output = limit_open_files(&mut command, limit)
         .args(["project", "render"])
         .arg(bundle)
         .arg("--out")

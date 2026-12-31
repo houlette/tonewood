@@ -148,7 +148,7 @@ The CoreAudio and CoreMIDI bindings are type-checked for Apple Silicon but **hav
 
 ### The macOS app (P2.1, first version)
 
-On a Mac with Xcode 16 or later and Rust:
+On a Mac with Rust and Xcode 16 or later (Xcode's command line tools are enough to build, but not for `swift test`):
 
 ```bash
 ./scripts/build-app.sh && open target/Tonewood.app
