@@ -100,7 +100,8 @@ pub struct SessionConfig {
     pub num_outputs: usize,
     /// Internal block size; larger callbacks are processed in pieces.
     pub chunk_frames: usize,
-    /// Device input channels recorded by a take, in file channel order.
+    /// Device input channels recorded by a take, in file channel order. If the
+    /// device lacks any of them, the session runs but does not capture.
     pub capture_inputs: Vec<usize>,
     pub capture_ring_frames: usize,
     /// How much of the captured inputs and MIDI to keep without recording; 0
@@ -169,6 +170,8 @@ pub enum RecordError {
     Faulted(Fault),
     /// No input was chosen for capture.
     NoCaptureInputs,
+    /// The device does not have every input chosen for capture.
+    MissingCaptureInput,
     /// Not possible in the current state of the take.
     NotArmed,
     AlreadyArmed,
@@ -191,6 +194,9 @@ impl fmt::Display for RecordError {
         match self {
             RecordError::Faulted(fault) => write!(f, "session stopped: {fault}"),
             RecordError::NoCaptureInputs => f.write_str("no input chosen for recording"),
+            RecordError::MissingCaptureInput => {
+                f.write_str("the device doesn't have an input chosen for recording")
+            }
             RecordError::NotArmed => f.write_str("not armed"),
             RecordError::AlreadyArmed => f.write_str("already armed"),
             RecordError::NotApplied => f.write_str("the engine is not ready to record yet"),
@@ -423,6 +429,7 @@ pub struct SessionController {
     ping: SampleRingConsumer,
     ping_seq: u64,
     capture_inputs: Vec<usize>,
+    missing_capture_input: bool,
     num_inputs: usize,
     num_outputs: usize,
     take: Take,
@@ -446,17 +453,17 @@ fn voice_graph(voices: usize) -> GraphSpec {
 /// `voices` play through the graph, voice `n` on graph input channels `2n` and
 /// `2n + 1`.
 pub fn build_session(
-    config: SessionConfig,
+    mut config: SessionConfig,
     settings: MonitorSettings,
     voices: Vec<StreamVoice>,
     midi: Option<MidiMerger>,
 ) -> Result<(SessionCallback, SessionController), SessionError> {
-    if config
-        .capture_inputs
-        .iter()
-        .any(|&c| c >= config.num_inputs.min(MAX_MONITOR_CHANNELS))
-    {
-        return Err(SessionError::ChannelOutOfRange);
+    // An interface can have fewer inputs at a higher sample rate.
+    let inputs = config.num_inputs.min(MAX_MONITOR_CHANNELS);
+    let missing_capture_input = config.capture_inputs.iter().any(|&c| c >= inputs);
+    if missing_capture_input {
+        config.capture_inputs.clear();
+        config.retrospective_seconds = 0;
     }
     if voices.len() > MAX_SESSION_VOICES {
         return Err(SessionError::TooManyVoices);
@@ -536,6 +543,7 @@ pub fn build_session(
         ping: ping_rx,
         ping_seq: 0,
         capture_inputs: config.capture_inputs.clone(),
+        missing_capture_input,
         num_inputs: config.num_inputs.min(MAX_MONITOR_CHANNELS),
         num_outputs: config.num_outputs.min(MAX_MONITOR_CHANNELS),
         take: Take::Disarmed,
@@ -1391,6 +1399,11 @@ impl SessionController {
         matches!(self.take, Take::Armed { .. })
     }
 
+    /// Whether there is a take file that is not finalized or removed.
+    pub fn has_take_file(&self) -> bool {
+        self.writer.has_file()
+    }
+
     /// Frames lost to a full capture ring since the session started.
     pub fn capture_dropped_frames(&self) -> u64 {
         self.writer.dropped_frames()
@@ -1417,6 +1430,9 @@ impl SessionController {
     pub fn arm(&mut self, path: impl AsRef<Path>, spec: &WavSpec) -> Result<(), RecordError> {
         if let Some(fault) = self.faults.get() {
             return Err(RecordError::Faulted(fault));
+        }
+        if self.missing_capture_input {
+            return Err(RecordError::MissingCaptureInput);
         }
         if self.capture_inputs.is_empty() {
             return Err(RecordError::NoCaptureInputs);
@@ -1526,6 +1542,10 @@ impl SessionController {
         let Take::Armed { revision } = self.take else {
             return Err(RecordError::NotArmed);
         };
+        // A disarm that failed halfway has given up the file.
+        if !self.writer.awaits_punch_in() {
+            return Err(RecordError::NotArmed);
+        }
         if self.monitor.applied_revision() < revision {
             return Err(RecordError::NotApplied);
         }
@@ -1549,7 +1569,7 @@ impl SessionController {
     }
 
     /// Disarms the captured inputs. Refused while recording: punch out and
-    /// wait for the audio thread to take it.
+    /// wait for the audio thread to take it. Can be repeated if it fails.
     pub fn disarm(&mut self) -> Result<(), RecordError> {
         let faulted = self.faults.get().is_some();
         let recording = self.shared.recording.load(Ordering::Acquire);
@@ -1562,7 +1582,11 @@ impl SessionController {
         if pending {
             return Err(RecordError::Recording);
         }
-        if matches!(self.take, Take::Armed { .. }) {
+        // Also a take called off before it began. Not one that is armed no
+        // more, as after a disarm that failed below.
+        if matches!(self.take, Take::Armed { .. } | Take::Out { .. })
+            && self.writer.awaits_punch_in()
+        {
             self.writer.disarm().map_err(RecordError::Wav)?;
         }
         self.set_captured_armed(false)
@@ -1578,9 +1602,13 @@ impl SessionController {
             CaptureStatus::Finished(layout) => Ok(Some(layout)),
             CaptureStatus::Running(_) => {
                 let sent = match self.take {
-                    Take::In { command } => Some(command),
-                    // Called off before it began.
-                    Take::Out { command } if self.writer.awaits_punch_in() => Some(command),
+                    // Refused, or called off before it began. Without a file
+                    // waiting, it is over: writing it failed.
+                    Take::In { command } | Take::Out { command }
+                        if self.writer.awaits_punch_in() =>
+                    {
+                        Some(command)
+                    }
                     _ => None,
                 };
                 if let Some(command) = sent {
@@ -1682,5 +1710,56 @@ impl SessionController {
         let read = self.ping.read(&mut out);
         out.truncate(read);
         Some(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_take_that_could_not_be_written_can_be_punched_out_and_disarmed() {
+        let config = SessionConfig {
+            capture_inputs: vec![0],
+            chunk_frames: 64,
+            ..SessionConfig::new(SampleRate::Hz48000, 1, 2)
+        };
+        let mut settings = MonitorSettings::new(1, 2);
+        settings.inputs[0].kind = crate::monitor::InputKind::Line;
+        let (mut callback, mut ctl) =
+            build_session(config, settings, Vec::new(), None).expect("session");
+        let mut run = || {
+            let mut input = [0.1_f32; 64];
+            let mut output = [0.0_f32; 128];
+            let buffer = |channels: u32, data: &mut [f32]| HalBuffer {
+                channels,
+                byte_size: (data.len() * 4) as u32,
+                data: data.as_mut_ptr().cast(),
+            };
+            let inputs = [buffer(1, &mut input)];
+            let mut outputs = [buffer(2, &mut output)];
+            // SAFETY: the buffers outlive the call.
+            unsafe { callback.render(&inputs, &mut outputs, BlockTime::default()) };
+        };
+        let path =
+            std::env::temp_dir().join(format!("tonewood_unwritten_{}.wav", std::process::id()));
+        let spec = WavSpec::new(SampleRate::Hz48000, 1, tonewood_dsp::WavBitDepth::Float32);
+        ctl.arm(&path, &spec).expect("arm");
+        run();
+        ctl.punch_in().expect("punch in");
+        run();
+        ctl.writer.fail_write_after_frames = Some(0);
+        assert!(matches!(ctl.service_capture(), Err(RecordError::Wav(_))));
+        ctl.writer.fail_write_after_frames = None;
+        run();
+        // It is over, not armed again.
+        assert!(matches!(ctl.service_capture(), Ok(None)));
+        assert!(!ctl.awaiting_punch_in());
+        ctl.punch_out().expect("punch out");
+        run();
+        ctl.disarm().expect("disarm");
+        std::fs::remove_file(&path).expect("the take that failed");
+        ctl.arm(&path, &spec).expect("arm again");
+        ctl.disarm().expect("disarm");
     }
 }

@@ -1646,6 +1646,43 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.takeName, "Vocals 2")
     }
 
+    /// As when an interface has fewer inputs at the song's sample rate.
+    func testAnInputTheInterfaceLacksOnlyStopsRecording() async throws {
+        do {
+            let model = try await studio("Fewer")
+            model.setRecordInputs([2])
+            try await wait(model, "opened again") { model.isReady }
+        }
+        let settings = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let key = "recordInputs"
+        let saved = try XCTUnwrap(settings.dictionary(forKey: key) as? [String: [Int]])
+        settings.set(saved.mapValues { _ in [40] }, forKey: key)
+
+        let model = try makeModel()
+        try await wait(model, "opened all the same") { model.isReady }
+        XCTAssertEqual(model.recordInputs, [40])
+        model.openLastSong()
+        try await wait(model, "song") { model.song != nil }
+        model.keepWhatIPlayed()
+        try await wait(model, "nothing kept") { !model.keeping }
+        XCTAssertEqual(
+            model.message, "Nothing to keep: this interface doesn't have the input you chose. Choose another.")
+        model.recordOrStop()
+        XCTAssertEqual(model.recording, .off)
+        XCTAssertEqual(
+            model.message, "Can't record: this interface doesn't have the input you chose. Choose another.")
+        model.playOrStop()
+        try await wait(model, "playing") { model.playing }
+        model.playOrStop()
+        try await wait(model, "stopped") { !model.playing }
+        model.setRecordInputs([0])
+        try await wait(model, "opened with the other") { model.isReady }
+        model.recordOrStop()
+        try await wait(model, "recording") { model.recording == .on }
+        model.recordOrStop()
+        try await wait(model, "over") { model.recording == .off }
+    }
+
     // MARK: The timeline
 
     func testRecordingsAreOnTheTimeline() async throws {

@@ -4,7 +4,7 @@
 
 use std::fmt;
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, BufWriter, Read, Write};
 use std::path::Path;
 
 use crate::sample_rate::SampleRate;
@@ -156,7 +156,8 @@ pub fn write_bwf_wav(
     let sample_rate_hz = spec.sample_rate.as_hz();
     let byte_rate = sample_rate_hz * block_align as u32;
 
-    let mut file = File::create(path)?;
+    // Without a buffer, every frame would be a system call of its own.
+    let mut file = BufWriter::with_capacity(256 * 1024, File::create(path)?);
 
     // RIFF/WAVE header
     file.write_all(b"RIFF")?;
@@ -216,6 +217,8 @@ pub fn write_bwf_wav(
     if data_pad == 1 {
         file.write_all(&[0_u8])?;
     }
+    // Dropping it would hide an error, such as a full disk.
+    file.flush()?;
 
     Ok(())
 }
