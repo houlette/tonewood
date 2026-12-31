@@ -490,32 +490,50 @@ fn cues_in(dir: &std::path::Path) -> Result<String, String> {
     }
     bridge.done("song", unsafe { tonewood_set_song(b, song.0) })?;
 
+    let mut now = 0;
     for kind in [TONEWOOD_CUES_OFF, TONEWOOD_CUES_CHIME, TONEWOOD_CUES_SPOKEN] {
         bridge.done("cues", unsafe { tonewood_set_section_cues(b, kind) })?;
         bridge.done("back", unsafe { tonewood_locate(b, 0) })?;
         bridge.done("play", unsafe { tonewood_play(b) })?;
-        // The song may still have to be read. From then on the status lags
-        // behind, so the frames are counted here.
+        // The song may still have to be read, and the status lags behind. Each
+        // block here has a time of its own, so only a status that shows it
+        // tells of that block, and not of one before or of the last round.
+        let start = Instant::now();
         let mut frame = 0;
         while frame == 0 {
-            bridge.step();
-            std::thread::sleep(Duration::from_millis(1));
-            frame = bridge.status()?.transport_frame;
+            if start.elapsed() > WAIT {
+                return Err(format!("cues {kind}: the song never played"));
+            }
+            now += 1_000_000_000;
+            // SAFETY: live until drop.
+            unsafe { &*b }.sim_step(now, |_, _| 0.0);
+            // A transport that stands still never shows it.
+            for _ in 0..20 {
+                std::thread::sleep(Duration::from_millis(1));
+                let status = bridge.status()?;
+                if status.transport_host_ns == now && status.transport_frame > 0 {
+                    // It tells where the block began.
+                    frame = status.transport_frame + u64::from(BLOCK_FRAMES);
+                    break;
+                }
+            }
         }
-        std::thread::sleep(Duration::from_millis(50));
-        // It tells where the last block began.
-        frame = bridge.status()?.transport_frame + u64::from(BLOCK_FRAMES);
+        if frame >= BAR {
+            return Err(format!("cues {kind}: only looked from frame {frame} on"));
+        }
         // Loudest in the headphones, in each quarter of a beat from the start.
         let mut loudest = [0.0_f32; 48];
-        while frame < 3 * BAR {
+        while frame + u64::from(BLOCK_FRAMES) <= 3 * BAR {
             bridge.step();
             let status = bridge.status()?;
             if status.output_peak[0] != 0.0 {
                 return Err(format!("the speakers sound at frame {frame}"));
             }
-            let slot = &mut loudest[(frame / (BAR / 16)) as usize];
-            *slot = slot.max(status.output_peak[1]);
             frame += u64::from(BLOCK_FRAMES);
+            // By its last frame: a song may start within a block, and then a
+            // beat does, too.
+            let slot = &mut loudest[((frame - 1) / (BAR / 16)) as usize];
+            *slot = slot.max(status.output_peak[1]);
         }
         bridge.done("stop", unsafe { tonewood_stop(b) })?;
         let heard: Vec<usize> = (0..48).filter(|&i| loudest[i] > 0.02).collect();
