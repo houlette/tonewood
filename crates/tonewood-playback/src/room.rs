@@ -48,6 +48,17 @@ impl SharedRoom {
         StudioRoom::ALL[usize::from(self.selected.load(Ordering::Relaxed))]
     }
 
+    /// Overwrites `out` with what the room makes of `feed`.
+    ///
+    /// # Safety
+    /// One thread at a time, as for [`SharedProcessor::process`].
+    #[nonblocking]
+    pub unsafe fn run(&self, feed: [&[f32]; 2], out: [&mut [f32]; 2]) {
+        // SAFETY: the caller sees to it that nothing else uses it.
+        let rooms = unsafe { &mut *self.rooms.get() };
+        rooms.process(self.selected(), feed, out);
+    }
+
     /// Silences the room at once.
     ///
     /// # Safety
@@ -68,10 +79,8 @@ impl SharedProcessor for SharedRoom {
         output: &mut PlanarAudioBuffer,
         frames: usize,
     ) {
-        // SAFETY: the caller runs this node on one thread at a time.
-        let rooms = unsafe { &mut *self.rooms.get() };
-        let [left, right] = output.stereo_mut(frames);
         let feed = [input.channel(0, frames), input.channel(1, frames)];
-        rooms.process(self.selected(), feed, [left, right]);
+        // SAFETY: the caller runs this node on one thread at a time.
+        unsafe { self.run(feed, output.stereo_mut(frames)) };
     }
 }

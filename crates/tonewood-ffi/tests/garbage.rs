@@ -31,6 +31,7 @@ fn null_pointers() {
             tonewood_set_monitoring_mode(none, 0),
             tonewood_set_click_routing(none, 0, 0, 1.0, 1.0),
             tonewood_set_tilt(none, 0.0),
+            tonewood_set_live_part(none, 1, 1),
             tonewood_set_reverb_level(none, 0.0),
             tonewood_refresh_devices(none),
             tonewood_set_input_alias(none, null(), 0, null(), 0),
@@ -40,7 +41,7 @@ fn null_pointers() {
             tonewood_set_song_without(none, null(), 0, 48_000, 0, 0),
             tonewood_set_song_looped(none, null(), 0, 48_000, 0, 0),
         ];
-        assert_eq!(ids, [0; 24]);
+        assert_eq!(ids, [0; 25]);
 
         assert_eq!(tonewood_status(none, null_mut()), TONEWOOD_ERR_NULL);
         assert_eq!(tonewood_poll_event(none, null_mut()), TONEWOOD_ERR_NULL);

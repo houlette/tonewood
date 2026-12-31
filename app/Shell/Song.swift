@@ -44,6 +44,12 @@ public struct BandPart: Equatable, Identifiable {
         return solo ? "Solo" : nil
     }
 
+    /// Whether it is named after something played on a keyboard.
+    var isForKeys: Bool {
+        let name = name.lowercased()
+        return ["key", "organ", "piano", "synth"].contains { name.contains($0) }
+    }
+
     public var levelText: String { Self.text(ofLevel: level) }
 
     static func text(ofLevel level: Double) -> String {

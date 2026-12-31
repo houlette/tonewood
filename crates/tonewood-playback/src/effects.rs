@@ -859,6 +859,33 @@ impl Chain {
             done += n;
         }
     }
+
+    /// [`Self::run`] of the whole chain while the song stands still at the
+    /// position given to [`Self::start_at`]: echoes keep that place's tempo, and
+    /// waves go on from where they are.
+    ///
+    /// # Safety
+    /// As for [`Self::run`].
+    #[nonblocking]
+    pub unsafe fn run_at_rest(&self, left: &mut [f32], right: &mut [f32]) {
+        // SAFETY: the caller sees to it that nothing else uses it.
+        let clock = unsafe { *self.clock.get() };
+        let moment = self.tempo.as_ref().map(|tempo| {
+            let (frame, _) = place(self.looped, clock);
+            Moment {
+                bpm: tempo.bpm_at(tempo.tick_at(frame - frame.rem_euclid(TEMPO_STEP))),
+                beat: match self.has_waves {
+                    true => beat_at(tempo, frame),
+                    false => 0.0,
+                },
+                on_step: false,
+            }
+        });
+        for effect in &self.effects {
+            // SAFETY: as this function.
+            unsafe { effect.process(moment, left, right) };
+        }
+    }
 }
 
 impl SharedProcessor for Chain {

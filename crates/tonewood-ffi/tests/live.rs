@@ -1,0 +1,148 @@
+//! Playing an instrument from a MIDI keyboard through the C functions.
+
+mod common;
+
+use common::*;
+use tonewood_dsp::SampleRate;
+use tonewood_ffi::*;
+use tonewood_kernel::{assert_zero_allocations, CountingAllocator};
+
+#[global_allocator]
+static GLOBAL: CountingAllocator = CountingAllocator::new();
+
+/// The part that has the keys in a new song.
+const KEYS: u64 = 4;
+
+fn live(bridge: &Bridge, part: u64, or_piano: bool) -> u64 {
+    // SAFETY: a live bridge.
+    unsafe { tonewood_set_live_part(bridge.ptr, part, or_piano.into()) }
+}
+
+struct Rig {
+    dir: std::path::PathBuf,
+    bridge: Bridge,
+    song: Song,
+    host: u64,
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Rig {
+    /// A song of silence, open and stopped.
+    fn new(tag: &str) -> Self {
+        let dir = temp(tag);
+        let file = recorded_song(&dir, "Song", &vec![0.0; 240_000], SampleRate::Hz48000);
+        let song = Song::open(&file).expect("open");
+        let bridge = Bridge::manual();
+        bridge.ok(bridge.output_alias(0, TONEWOOD_OUTPUT_MAINS));
+        bridge.open(&[]);
+        bridge.ok(bridge.give(&song));
+        bridge.wait_event(TONEWOOD_EVENT_SONG);
+        let mut rig = Self {
+            dir,
+            bridge,
+            song,
+            host: 0,
+        };
+        // Past the opening of the speakers.
+        rig.peak(200);
+        rig
+    }
+
+    /// Runs so many blocks without allocating, and returns the speaker's peak.
+    fn peak(&mut self, blocks: usize) -> f32 {
+        self.bridge.status();
+        for _ in 0..blocks {
+            // MIDI is stamped with the time it comes, so all of it is due.
+            self.host = tonewood_host_time_ns();
+            let step = || self.bridge.rust().sim_step(self.host, |_, _| 0.0);
+            assert!(assert_zero_allocations("live", step));
+            std::thread::sleep(std::time::Duration::from_micros(100));
+        }
+        self.bridge.status().output_peak[0]
+    }
+
+    fn midi(&self, bytes: &[u8]) {
+        assert!(self.bridge.rust().sim_midi(bytes));
+    }
+}
+
+#[test]
+fn a_keyboard_sounds_through_everything_the_transport_does() {
+    let mut rig = Rig::new("live");
+    rig.midi(&[0x90, 60, 100]);
+    assert_eq!(rig.peak(50), 0.0, "no part was chosen");
+    rig.midi(&[0x80, 60, 0]);
+    rig.bridge.ok(live(&rig.bridge, KEYS, false));
+    rig.midi(&[0x90, 60, 100]);
+    assert_eq!(rig.peak(50), 0.0, "it has no instrument");
+    rig.midi(&[0x80, 60, 0]);
+    let organ = r#"[{"set_instrument":{"owner":4,"kind":"organ","settings":{}}}]"#;
+    rig.song.edit("Organ", organ).expect("edit");
+    rig.bridge.ok(rig.bridge.give(&rig.song));
+    rig.midi(&[0x90, 60, 100]);
+    assert!(rig.peak(50) > 0.01, "stopped");
+    // One key held from here on.
+    rig.bridge.ok(rig.bridge.play());
+    for _ in 0..20 {
+        assert!(rig.peak(5) > 0.01, "starting");
+    }
+    assert!(rig.bridge.status().transport_frame > 0);
+    rig.bridge.ok(rig.bridge.locate(100_000));
+    for _ in 0..20 {
+        assert!(rig.peak(5) > 0.01, "moving");
+    }
+    // Another song on the audio thread, as when recording over some bars.
+    let looped = rig.bridge.give_looped(&rig.song, 1, 100_000, 110_000);
+    rig.bridge.ok(looped);
+    for _ in 0..20 {
+        assert!(rig.peak(5) > 0.01, "looping");
+    }
+    rig.bridge.ok(rig.bridge.stop());
+    for _ in 0..20 {
+        assert!(rig.peak(5) > 0.01, "stopping");
+    }
+    let mute = r#"[{"set_mute":{"part":4,"mute":true}}]"#;
+    rig.song.edit("Mute", mute).expect("edit");
+    rig.bridge.ok(rig.bridge.give(&rig.song));
+    rig.peak(300);
+    assert!(rig.peak(5) < 1.0e-5, "muted");
+    rig.song.undo(0).expect("undo");
+    rig.bridge.ok(rig.bridge.give(&rig.song));
+    rig.peak(300);
+    assert!(rig.peak(5) > 0.01, "heard again, with the key still down");
+    // Another part, with the key still down.
+    rig.bridge.ok(live(&rig.bridge, 1, false));
+    rig.peak(50);
+    assert_eq!(rig.peak(50), 0.0, "it hangs");
+}
+
+#[test]
+fn the_choice_is_kept_from_device_to_device() {
+    let mut rig = Rig::new("live_devices");
+    rig.bridge.ok(live(&rig.bridge, KEYS, true));
+    rig.midi(&[0x90, 60, 100]);
+    assert!(rig.peak(50) > 0.01);
+    rig.bridge.ok(rig.bridge.close());
+    rig.bridge.open(&[]);
+    // The key was held on the other device.
+    rig.peak(200);
+    assert_eq!(rig.peak(50), 0.0, "it hangs");
+    rig.midi(&[0x90, 60, 100]);
+    assert!(rig.peak(50) > 0.01);
+    rig.bridge.ok(live(&rig.bridge, 0, true));
+    rig.peak(50);
+    rig.midi(&[0x90, 62, 100]);
+    assert_eq!(rig.peak(50), 0.0);
+    // A song without that part, or none.
+    rig.bridge.ok(live(&rig.bridge, 99, true));
+    // SAFETY: a live bridge.
+    rig.bridge
+        .ok(unsafe { tonewood_set_song(rig.bridge.ptr, std::ptr::null()) });
+    rig.midi(&[0x90, 64, 100]);
+    assert_eq!(rig.peak(50), 0.0);
+}

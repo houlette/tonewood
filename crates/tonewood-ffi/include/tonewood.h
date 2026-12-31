@@ -16,7 +16,7 @@
 #define TONEWOOD_SIMULATED_UID "tonewood-simulated"
 
 // Changes whenever a struct, constant or function here changes incompatibly.
-#define TONEWOOD_ABI_VERSION 5
+#define TONEWOOD_ABI_VERSION 6
 
 // Channels a status reports meters for; also the most a device can use.
 #define TONEWOOD_MAX_CHANNELS 64
@@ -1144,6 +1144,23 @@ int32_t tonewood_song_bars(const struct TonewoodSong *song,
 // # Safety
 // `bridge` must be null or live, `song` null or an open song.
 uint64_t tonewood_set_song(const struct TonewoodBridge *bridge, const struct TonewoodSong *song);
+
+// Has every MIDI keyboard play the instrument of `part` as it is played, in the
+// song given with `tonewood_set_song`, on the open device and any opened later.
+// It is heard stopped and along with the song, through the part's effects,
+// level and room, and follows each edit given with `tonewood_set_song`.
+//
+// Keys that are down when the part changes are let go. A part without an
+// instrument is silent, or with a nonzero `or_piano` an electric piano. If only
+// its lanes have instruments, the first of those plays. 0, or a part that the
+// song does not have, plays nothing. Drum pads, on MIDI channel 10, are not
+// heard.
+//
+// # Safety
+// `bridge` must be null or live.
+uint64_t tonewood_set_live_part(const struct TonewoodBridge *bridge,
+                                uint64_t part,
+                                uint32_t or_piano);
 
 // As `tonewood_set_song`, but with nothing of `part`'s own recordings from
 // transport frame `from_frame` up to `to_frame`, at `sample_rate_hz`: what to

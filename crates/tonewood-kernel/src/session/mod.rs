@@ -7,7 +7,8 @@
 //! [`crate::StreamVoice`]s -> [`crate::GraphEngine`] -> playback bus; the
 //! [`SongAudio`] on top of it; the click; the MIDI merger; and last the [`crate::MonitorEngine`], the **only**
 //! writer of device outputs. Live input never enters the playback bus: the
-//! graph's inputs are the streamed voices alone.
+//! graph's inputs are the streamed voices alone. What is played on the MIDI
+//! keyboards ([`LiveAudio`]) is added to the bus once the block's MIDI is known.
 //!
 //! # Songs
 //!
@@ -39,6 +40,7 @@
 mod callback;
 mod fault;
 mod hal;
+mod live;
 mod meters;
 mod probe;
 mod song;
@@ -57,6 +59,7 @@ use tonewood_dsp::{
 pub use callback::CallbackCell;
 pub use fault::{device_change, DeviceState, Fault, FaultCell, Watchdog};
 pub use hal::{HalBuffer, SessionCallback};
+pub use live::{LiveAudio, LivePlace};
 pub use meters::PeakMeters;
 pub use probe::{detect_ping, ping_signal, Detection, PING_LEN};
 pub use song::SongAudio;
@@ -262,6 +265,9 @@ pub struct TransportClock {
 /// A song as it is handed over; `None` plays none.
 pub type SessionSong = Option<Box<dyn SongAudio>>;
 
+/// What plays the MIDI keyboards, as it is handed over.
+pub type SessionLive = Option<Box<dyn LiveAudio>>;
+
 #[derive(Debug, Default)]
 struct Shared {
     clock: SeqCell<4>,
@@ -327,6 +333,8 @@ pub struct SessionAudio {
     /// The song was told to fade out, for the one that waits to replace it.
     song_leaving: bool,
     song_buffer: [Box<[f32]>; 2],
+    live: Box<SessionLive>,
+    new_live: SwapReceiver<SessionLive>,
     click: ClickGenerator,
     map_click: MapClick,
     /// What the click follows, if there is one, instead of its own tempo.
@@ -407,6 +415,7 @@ pub struct SessionController {
     cues: SwapPublisher<Option<SectionCues>>,
     songs: SwapPublisher<SessionSong>,
     has_song: bool,
+    live: SwapPublisher<SessionLive>,
     sent: u64,
     shared: Arc<Shared>,
     faults: Arc<FaultCell>,
@@ -502,6 +511,7 @@ pub fn build_session(
     let (map_tx, map_rx) = swap_channel(DEFAULT_SWAP_CAPACITY);
     let (cue_tx, cue_rx) = swap_channel(DEFAULT_SWAP_CAPACITY);
     let (song_tx, song_rx) = swap_channel(DEFAULT_SWAP_CAPACITY);
+    let (live_tx, live_rx) = swap_channel(DEFAULT_SWAP_CAPACITY);
     let (midi_tx, midi_rx) = spsc_channel(MIDI_QUEUE);
     let (ping_tx, ping_rx) = sample_ring(config.ping_frames.max(PING_LEN));
     let shared = Arc::new(Shared::default());
@@ -518,6 +528,7 @@ pub fn build_session(
         cues: cue_tx,
         songs: song_tx,
         has_song: false,
+        live: live_tx,
         sent: 0,
         shared: Arc::clone(&shared),
         faults: Arc::clone(&faults),
@@ -551,6 +562,8 @@ pub fn build_session(
         songs: song_rx,
         song_leaving: false,
         song_buffer: [buffer(), buffer()],
+        live: Box::new(None),
+        new_live: live_rx,
         click: ClickGenerator::new(click),
         map_click: MapClick::new(click),
         tempo_map: Box::new(None),
@@ -805,6 +818,7 @@ impl SessionAudio {
     fn apply_commands(&mut self) {
         self.tempo_maps.take_latest(&mut self.tempo_map);
         self.new_cues.take_latest(&mut self.cues);
+        self.new_live.take_latest(&mut self.live);
         self.take_song();
         let mut done = 0;
         while let Some(command) = self.commands.try_pop() {
@@ -1089,6 +1103,34 @@ impl SessionAudio {
             kept.push(&chosen, events, n, moved, place);
         }
 
+        // What is played on the keyboards, on top of the song.
+        if let Some(live) = self.live.as_mut() {
+            let [left, right] = &mut self.playback;
+            let mut done = 0;
+            while done < n {
+                let into = done.saturating_sub(n - moved);
+                let moving = done >= n - moved;
+                let (frame, run) = self::place(&self.song, self.position + into as u64);
+                let end = if moving {
+                    let run = usize::try_from(run).map_or(n, |run| run.max(1));
+                    n.min(done.saturating_add(run))
+                } else {
+                    n - moved
+                };
+                if let (Some(left), Some(right)) =
+                    (left.get_mut(done..end), right.get_mut(done..end))
+                {
+                    let place = LivePlace {
+                        offset: done,
+                        frame,
+                        moving,
+                    };
+                    live.process(place, events, left, right);
+                }
+                done = end;
+            }
+        }
+
         // 7. Test signal.
         let probe_outputs = self.generate_probe(&raw, n);
 
@@ -1241,6 +1283,13 @@ impl SessionController {
         self.songs.publish(song)?;
         self.has_song = has_song;
         Ok(())
+    }
+
+    /// Has `live` play the MIDI keyboards from the next block on, or with `None`
+    /// nothing. The one before stops at once, so set one up for good and let it
+    /// see to its own changes.
+    pub fn set_live(&mut self, live: SessionLive) -> Result<(), SessionError> {
+        self.live.publish(live).map_err(|_| SessionError::Busy)
     }
 
     /// Frees songs the audio thread has finished with. Call it now and then.

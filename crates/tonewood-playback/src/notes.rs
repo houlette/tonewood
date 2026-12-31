@@ -9,6 +9,7 @@
 
 use std::collections::BTreeSet;
 
+use rtsan_standalone::nonblocking;
 use tonewood_dsp::{
     ElectricPiano, KeyEvent, Manual, Organ, OrganEvent, RotarySpeaker, RotarySpeed, SampleRate,
     Synth, TempoMap,
@@ -20,7 +21,7 @@ use tonewood_project::Song;
 use crate::mix::gain_from_centi_db;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum What {
+pub(crate) enum What {
     LetGo(u8),
     /// The sustain pedal.
     Pedal(bool),
@@ -73,7 +74,7 @@ struct Unplayed {
 }
 
 /// How long the instrument takes to die away once all is let go.
-fn tail_secs(sound: &Sound) -> f64 {
+pub(crate) fn tail_secs(sound: &Sound) -> f64 {
     match sound {
         // Its preamp takes out the offset that drive makes by 27 dB in a tenth
         // of a second.
@@ -165,11 +166,7 @@ impl NoteTrack {
             (frame, asked.rank(), strike)
         });
 
-        let latency = match &sound {
-            Sound::Organ { settings, .. } => Organ::new(rate, *settings).latency_frames(),
-            Sound::ElectricPiano(s) => ElectricPiano::new(rate, *s).latency_frames(),
-            Sound::Synth(_) => 0,
-        } as i64;
+        let latency = Machine::new(&sound, rate).latency() as i64;
         let mut track = Self {
             sound,
             level_centi_db,
@@ -361,7 +358,7 @@ pub(crate) fn notes(song: &Song) -> Vec<String> {
     notes
 }
 
-enum Machine {
+pub(crate) enum Machine {
     Organ {
         organ: Box<Organ>,
         manual: Manual,
@@ -372,6 +369,7 @@ enum Machine {
     Synth(Box<Synth>),
 }
 
+#[nonblocking]
 fn speed(fast: bool) -> RotarySpeed {
     if fast {
         RotarySpeed::Fast
@@ -381,7 +379,7 @@ fn speed(fast: bool) -> RotarySpeed {
 }
 
 impl Machine {
-    fn new(sound: &Sound, rate: SampleRate) -> Self {
+    pub fn new(sound: &Sound, rate: SampleRate) -> Self {
         match sound {
             Sound::Organ {
                 manual,
@@ -397,8 +395,18 @@ impl Machine {
         }
     }
 
+    /// How many frames after it is told of a note the note sounds.
+    pub fn latency(&self) -> usize {
+        match self {
+            Self::Organ { organ, .. } => organ.latency_frames(),
+            Self::ElectricPiano(piano) => piano.latency_frames(),
+            Self::Synth(_) => 0,
+        }
+    }
+
     /// Silent and as new, with the pedal and the speaker as they should be.
-    fn reset(&mut self, pedal: bool, fast: Option<bool>) {
+    #[nonblocking]
+    pub fn reset(&mut self, pedal: bool, fast: Option<bool>) {
         match self {
             Self::Organ { organ, rotary, .. } => {
                 organ.reset();
@@ -415,7 +423,8 @@ impl Machine {
         }
     }
 
-    fn tell(&mut self, what: What) {
+    #[nonblocking]
+    pub fn tell(&mut self, what: What) {
         let key_event = match what {
             What::LetGo(key) => KeyEvent::NoteOff { key },
             What::Strike { key, velocity } => KeyEvent::NoteOn { key, velocity },
@@ -445,7 +454,8 @@ impl Machine {
         }
     }
 
-    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+    #[nonblocking]
+    pub fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
         match self {
             Self::Organ { organ, rotary, .. } => {
                 organ.process(left, right, &[]);
