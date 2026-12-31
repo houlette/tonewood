@@ -16,7 +16,7 @@
 #define TONEWOOD_SIMULATED_UID "tonewood-simulated"
 
 // Changes whenever a struct, constant or function here changes incompatibly.
-#define TONEWOOD_ABI_VERSION 4
+#define TONEWOOD_ABI_VERSION 5
 
 // Channels a status reports meters for; also the most a device can use.
 #define TONEWOOD_MAX_CHANNELS 64
@@ -635,11 +635,13 @@ uint64_t tonewood_disarm(const struct TonewoodBridge *bridge);
 // after a fault, until the device is closed. Nothing is used up by it.
 //
 // Answered once the file is written, with the part of it that was just played:
-// the last stretch with the song or without that holds a few seconds of sound.
+// the last stretch with the song or without that holds a few seconds of sound,
+// or of keys held down on a MIDI keyboard. `text` is the file's path, or empty
+// if there was no sound: then there is no file, only what was played on keys.
 // It is `value1` frames from frame `value0` of the file on, and was played with
 // the transport at frame `value2`, or `TONEWOOD_NO_POSITION` if that stood
-// still. `tonewood_song_add_played` puts it in a song. Without any sound there
-// is no file (`TONEWOOD_CODE_NOTHING_PLAYED`).
+// still. `tonewood_song_add_played` puts it in a song. If nothing was played
+// at all, it answers `TONEWOOD_CODE_NOTHING_PLAYED`.
 //
 // # Safety
 // `bridge` must be null or live and `path` null or a C string.
@@ -796,7 +798,9 @@ int32_t tonewood_alias_at(const struct TonewoodBridge *bridge,
 // `bars`, `words` (as for `tonewood_song_set_words`) and `phrases`, each with
 // `cells`: some `words`, the `chord` over them, and `at`, how many bars into
 // the song they come, in parts of a bar; `clips`, those that play, with `id`, `start` and `end` in frames
-// at `TONEWOOD_LAYOUT_RATE`, whatever rate the song plays at; and `takes`,
+// at `TONEWOOD_LAYOUT_RATE`, whatever rate the song plays at; `note_clips`
+// likewise, with their `part` and `notes`, each a list of its start, its end
+// and its key, 60 being middle C; and `takes`,
 // where each recording was played as a whole, heard there or not, in several
 // pieces if its sections were moved apart: `id`, `part`,
 // `start`, `end` and `source_offset_frames`, its frame at `start`. Does not
@@ -1018,16 +1022,21 @@ void tonewood_song_add_take(const struct TonewoodSong *song,
                             uint32_t latency_frames,
                             struct TonewoodSongResult *result);
 
-// As `tonewood_song_add_take`, for a file of which only `frames` from
-// `first_frame` on are to be heard, at transport frame `at_frame`: what
-// `tonewood_keep_played` wrote. For something played along with the song, add
+// Adds what `tonewood_keep_played` of `bridge` kept last, in one undo step: as
+// `tonewood_song_add_take` its file, of which only `frames` from `first_frame`
+// on are to be heard, at transport frame `at_frame`; and what was played on a
+// keyboard then, as notes of `keys_part`, which gets an electric piano if it
+// has no instrument. `path` is null if there is no file, and with a null
+// `bridge` no notes are added. For something played along with the song, add
 // `TonewoodStatus.latency_frames` to `first_frame`. The rest stays in the file.
 //
 // # Safety
-// As for `tonewood_song_add_take`.
+// As for `tonewood_song_add_take`, and `bridge` must be null or live.
 void tonewood_song_add_played(const struct TonewoodSong *song,
+                              const struct TonewoodBridge *bridge,
                               const char *path,
                               uint64_t part,
+                              uint64_t keys_part,
                               const char *name,
                               const char *label,
                               uint64_t at_frame,

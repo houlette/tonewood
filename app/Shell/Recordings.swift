@@ -204,3 +204,40 @@ public struct RecordingBlock: Equatable, Identifiable {
         return found.map { SIMD2(max($0.x, -1), min($0.y, 1)) }
     }
 }
+
+/// Notes played on a keyboard, as they lie on the timeline.
+public struct NoteBlock: Equatable, Identifiable {
+    struct Note: Equatable {
+        /// In bars from 0, like the block's.
+        var from: Double
+        var to: Double
+        /// 60 is middle C.
+        var key: Int
+    }
+
+    public var id: UInt64
+    public var part: UInt64
+    public var from: Double
+    public var to: Double
+    /// Those that show.
+    var notes: [Note]
+    /// The lowest and highest key of all of them, so that they stay at their
+    /// height while the timeline moves.
+    var keys: ClosedRange<Int>
+
+    /// Those that are on `page`.
+    static func all(_ clips: [SongFile.Layout.NoteClip], page: TimelinePage) -> [NoteBlock] {
+        let shows = { (from: Int64, to: Int64) in Double(to) > page.start && Double(from) < page.end }
+        return clips.filter { shows($0.start, $0.end) }.map { clip in
+            let notes = clip.notes.filter { $0.count == 3 }
+            let keys = notes.map { Int($0[2]) }
+            return NoteBlock(
+                id: clip.id, part: clip.part, from: page.bar(ofFrame: Double(clip.start)),
+                to: page.bar(ofFrame: Double(clip.end)),
+                notes: notes.filter { shows($0[0], $0[1]) }.map {
+                    Note(from: page.bar(ofFrame: Double($0[0])), to: page.bar(ofFrame: Double($0[1])), key: Int($0[2]))
+                },
+                keys: (keys.min() ?? 60)...(keys.max() ?? 60))
+        }
+    }
+}

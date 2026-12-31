@@ -56,7 +56,7 @@ public struct Timeline: Equatable {
     /// the first bar that shows, and `page` has all that do.
     func background(
         beatsInBars: [Int], parts: [BandPart], selected: BandPart.ID, page: TimelinePage? = nil,
-        blocks: [RecordingBlock] = [], waveforms: [UInt64: Waveform] = [:]
+        blocks: [RecordingBlock] = [], notes: [NoteBlock] = [], waveforms: [UInt64: Waveform] = [:]
     ) -> [Quad] {
         let lane = height / Double(max(1, parts.count))
         var quads: [Quad] = []
@@ -81,7 +81,33 @@ public struct Timeline: Equatable {
             guard let index = parts.firstIndex(where: { $0.id == block.part }) else { continue }
             draw(block, of: parts[index], top: lane * Double(index), lane: lane, page, waveforms, &quads)
         }
+        for block in notes {
+            guard let index = parts.firstIndex(where: { $0.id == block.part }) else { continue }
+            draw(block, of: parts[index], top: lane * Double(index), lane: lane, &quads)
+        }
         return quads
+    }
+
+    /// The higher the key, the higher up; the block's name goes below them.
+    private func draw(_ block: NoteBlock, of part: BandPart, top: Double, lane: Double, _ quads: inout [Quad]) {
+        let (left, right) = (max(0, x(ofBar: block.from)), min(width, x(ofBar: block.to)))
+        let tall = max(0, lane - 2 * Self.blockInset - 1)
+        guard left < right, tall > 0 else { return }
+        let y = top + Self.blockInset
+        quads.append(Quad(x: left, y: y, width: right - left, height: tall, color: rgba(part.color, 0.14), radius: 4))
+        // Never thicker than for an octave, or one note would fill the lane.
+        let keys = max(12, block.keys.count)
+        let room = tall > 2 * Self.nameHeight ? tall - Self.nameHeight : tall
+        let step = room / Double(keys)
+        let lowest = block.keys.lowerBound - (keys - block.keys.count) / 2
+        for note in block.notes {
+            let (from, to) = (max(left, x(ofBar: note.from)), min(right, x(ofBar: note.to)))
+            guard from < right, to > left else { continue }
+            quads.append(
+                Quad(
+                    x: from, y: y + room - step * Double(note.key - lowest + 1), width: max(2, to - from - 1),
+                    height: max(1.5, step - 0.5), color: rgba(part.color, part.isSilent ? 0.27 : 0.9)))
+        }
     }
 
     private func draw(

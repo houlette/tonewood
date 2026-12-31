@@ -9,7 +9,7 @@ use common::{config, settings, temp_path, Rig, Rng};
 use tonewood_dsp::{read_bwf_wav, SampleRate, WavBitDepth, WavError};
 use tonewood_kernel::session::Fault;
 use tonewood_kernel::{
-    assert_zero_allocations, midi_input, retrospective, BlockMidiEvent, CapturedMidi,
+    assert_zero_allocations, midi_input, retrospective, BlockMidiEvent, CapturedKey, CapturedMidi,
     CountingAllocator, MidiMessage, PortId, RetrospectiveConfig, RetrospectiveReader,
     RetrospectiveTap, Span,
 };
@@ -495,4 +495,58 @@ fn what_was_just_played_is_found_without_the_silence_around_it() {
     // Nothing lasts three seconds: the longest, and of equals the last.
     let short = [(10, LOUD, None), (20, LOUD, song(7)), (20, LOUD, None)];
     assert_eq!(just_played(&short), Some((30, 20, None)));
+}
+
+#[test]
+fn keys_count_as_played_without_any_sound() {
+    let tenth = RATE as usize / 10;
+    let (mut tap, reader) = keep(1, 60);
+    let silent = vec![0.0; tenth];
+    let mut push = |n: usize, events: &[BlockMidiEvent]| {
+        tap.push(&[&silent], events, tenth, tenth, (n * tenth) as u64);
+    };
+    for n in 0..60 {
+        match n {
+            // The same key twice at once, and one held a while.
+            20 => push(
+                n,
+                &[event(100, on(64)), event(200, on(64)), event(300, on(67))],
+            ),
+            21 => push(n, &[event(0, off(64))]),
+            22 => push(n, &[event(0, off(64))]),
+            30 => push(n, &[event(100, off(67))]),
+            // A drum kit's pad is no key.
+            50 => {
+                let pad = MidiMessage::NoteOn {
+                    channel: 9,
+                    key: 38,
+                    velocity: 90,
+                };
+                push(n, &[event(0, pad)]);
+            }
+            _ => push(n, &[]),
+        }
+    }
+    let all = reader.take(u64::MAX);
+    let key = |offset: usize, until: usize, key| CapturedKey {
+        port: PortId(1),
+        channel: 2,
+        frame: 20 * tenth + offset,
+        frames: until - 20 * tenth - offset,
+        key,
+        velocity: 90,
+    };
+    assert_eq!(
+        all.keys(),
+        [
+            key(100, 21 * tenth, 64),
+            key(200, 22 * tenth, 64),
+            key(300, 30 * tenth + 100, 67)
+        ]
+    );
+    let played = all.played().expect("keys");
+    // Half a second on each side of tenths 20 to 30.
+    assert_eq!((played.start, played.frames), (15 * tenth, 21 * tenth));
+    assert_eq!(played.position, Some(15 * tenth as u64));
+    assert!(!all.sounds_in(&played));
 }

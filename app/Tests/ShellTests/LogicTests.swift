@@ -263,6 +263,35 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(later.map { [$0.from, $0.to] }, [[0, 12]])
     }
 
+    func testNotesAreDrawnInTheirLaneByHeight() throws {
+        let clip = SongFile.Layout.NoteClip(
+            id: 30, part: 2, start: 96_000, end: 192_000,
+            notes: [[96_000, 144_000, 60], [144_000, 192_000, 72], [500_000_000, 500_000_001, 48]])
+        let away = SongFile.Layout.NoteClip(id: 31, part: 2, start: 500_000_000, end: 500_000_001, notes: [])
+        let blocks = NoteBlock.all([clip, away], page: slowingPage())
+        XCTAssertEqual(blocks.map(\.id), [30])
+        XCTAssertEqual(blocks[0].keys, 48...72)
+        XCTAssertEqual(blocks[0].notes.map(\.key), [60, 72])
+        XCTAssertEqual([blocks[0].from, blocks[0].to], [1, 2])
+        let parts = BandPart.all(in: recordedSong([]).parts)
+        let timeline = Timeline(width: 1200, height: 200)
+        let beats = Array(repeating: 4, count: 12)
+        let empty = timeline.background(beatsInBars: beats, parts: parts, selected: 1)
+        let all = timeline.background(
+            beatsInBars: beats, parts: parts, selected: 1, page: slowingPage(), notes: blocks)
+        let drawn = Array(all[empty.count...])
+        XCTAssertEqual(drawn.count, 3)
+        for quad in drawn {
+            XCTAssertGreaterThanOrEqual(quad.frame.x, 100)
+            XCTAssertLessThanOrEqual(quad.frame.x + quad.frame.z, 200)
+            XCTAssertGreaterThanOrEqual(quad.frame.y, 103, "in the second lane")
+            XCTAssertLessThanOrEqual(quad.frame.y + quad.frame.w, 199)
+        }
+        XCTAssertEqual(drawn[1].frame.x, 100)
+        XCTAssertEqual(drawn[2].frame.x, 150)
+        XCTAssertLessThan(drawn[2].frame.y, drawn[1].frame.y, "the higher key is higher up")
+    }
+
     func testRecordingsAreDrawnInTheirLaneAtTheirLoudness() throws {
         // 6 dB down.
         let song = recordedSong([clip(20, take: 10, part: 2, gain: -602)])

@@ -19,7 +19,7 @@ struct TimelineCanvas: NSViewRepresentable {
             playing: model.playing,
             behind: Behind(
                 selected: model.selectedPart, parts: model.parts, beatsInBars: model.beatsInBars,
-                start: model.viewStart, recordings: model.recordings, outlinesRead: model.outlinesRead))
+                start: model.viewStart, recordings: model.recordings, notes: model.playedNotes, outlinesRead: model.outlinesRead))
     }
 }
 
@@ -30,6 +30,7 @@ struct Behind: Equatable {
     var beatsInBars: [Int]
     var start: Double
     var recordings: [RecordingBlock]
+    var notes: [NoteBlock]
     var outlinesRead: Int
 }
 
