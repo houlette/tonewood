@@ -4,6 +4,7 @@ public struct Command: Equatable, Identifiable {
         case newSong, openSong, songSettings, undo, redo
         case go(Lens), playOrStop, record, retake, keepPlayed, toStart, reverb, setUp, foldTone, edit(BandPart.ID)
         case mute(BandPart.ID, Bool), solo(BandPart.ID, Bool), louder(BandPart.ID), quieter(BandPart.ID)
+        case step(BandPart.ID, StageStep), room(StudioRoom), fadeOut
         case section(SongSection.ID), choose(SongSection.ID), forgetBars, repeatBars, foldTakes, nextSection, previousSection, showPlayhead
         case addSection(SectionKind), duplicateSection(SongSection.ID), moveSection(SongSection.ID, Int)
         case announce(SectionCues)
@@ -37,6 +38,10 @@ public struct Command: Equatable, Identifiable {
                 ("Stop soloing \(part.name)", "unsolo", .solo(part.id, false)),
                 ("Turn up \(part.name)", "louder level volume raise", .louder(part.id)),
                 ("Turn down \(part.name)", "quieter level volume lower", .quieter(part.id)),
+                ("Move \(part.name) to the left", "pan stage", .step(part.id, .left)),
+                ("Move \(part.name) to the right", "pan stage", .step(part.id, .right)),
+                ("Move \(part.name) closer", "front forward dry distance stage", .step(part.id, .closer)),
+                ("Move \(part.name) further back", "room reverb wet distance stage", .step(part.id, .back)),
             ].map { Command(title: $0, words: $1, action: $2, isCommon: false) }
         }
         let jumps = sections.map { section in
@@ -72,13 +77,18 @@ public struct Command: Equatable, Identifiable {
                 title: "Add \("AEIOU".contains($0.rawValue.first ?? " ") ? "an" : "a") \($0.rawValue.lowercased())",
                 words: "new section", action: .addSection($0), isCommon: false)
         }
+        let rooms = StudioRoom.allCases.map {
+            Command(
+                title: "Use the \($0.title.lowercased())", words: "studio room reverb space sound", action: .room($0),
+                isCommon: false)
+        }
         let others = arrangements > 1
             ? [
                 Command(
                     title: "Switch to the next arrangement", words: "compare a b version", action: .nextArrangement,
                     isCommon: false)
             ] : []
-        return fixed + recording + kinds + others + jumps + changes + punches + edits + mixes
+        return fixed + recording + kinds + rooms + others + jumps + changes + punches + edits + mixes
     }
 
     /// Of the part being edited, at the playhead.
@@ -141,6 +151,9 @@ public struct Command: Equatable, Identifiable {
         Command(
             title: "Set up a keyboard's buttons and knobs", words: "midi learn oxygen controller transport",
             action: .setUp, isCommon: false),
+        Command(
+            title: "Add or remove the song fade-out", words: "ending fade out quieter", action: .fadeOut,
+            isCommon: false),
         Command(title: "Fold or unfold Tone", words: "hide show strip", action: .foldTone),
         Command(title: "Fold or unfold takes", words: "hide show lanes collapse", action: .foldTakes),
     ]

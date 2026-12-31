@@ -147,6 +147,23 @@ final class ShellPictures: XCTestCase {
         ] {
             try save(RootView(model: model), name, size: size)
         }
+        // The same on the stage, where all stand on one spot at first.
+        model.go(to: .stage)
+        try save(RootView(model: model), "28-stage-at-first", size: CGSize(width: 1710, height: 1040))
+        for (index, place) in [(0.0, 18.0), (-28, 36), (34, 44), (22, 56), (0, 32), (0, 68)].enumerated() {
+            model.place(model.parts[index], pan: place.0, distance: place.1)
+        }
+        model.setFade(bars: 8)
+        for (name, size) in [
+            ("29-stage", CGSize(width: 1710, height: 1040)), ("30-stage-small", CGSize(width: 1280, height: 720)),
+            ("31-stage-smallest", CGSize(width: 1100, height: 640)),
+        ] {
+            try save(RootView(model: model), name, size: size)
+        }
+        for _ in 0..<7 { model.undo() }
+        XCTAssertNil(model.fade)
+        XCTAssertFalse(model.hearsRoom)
+        model.go(to: .sculpt)
         for _ in 0..<4 { model.undo() }
         model.selectedPart = model.parts[1].id
         model.holdLevel(true)

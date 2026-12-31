@@ -5,7 +5,7 @@
 > **Status (2026-12-30):** The sound engine is well ahead of the app.
 >
 > - **Engine:** recording, monitoring, streaming, tempo, the song file, song playback, the studio effects, three instruments, a sampler, the master chain and export are built, and tested automatically without audio hardware. Not all of it can be used in a song yet; each section below says what is missing.
-> - **macOS app:** opens, saves and edits songs, plays their recordings and shows them on a timeline, and records takes into them. You can record over chosen bars, choose between takes, and mute, solo, and set the level and tone of each part. It can't move or trim recordings yet, or change the rest of a song's mix.
+> - **macOS app:** opens, saves and edits songs, plays their recordings and shows them on a timeline, and records takes into them. You can record over chosen bars, choose between takes, move and trim recordings, and mute, solo, and set the level, tone and place on the stage of each part. It can't change a mix from section to section, measure loudness or export yet.
 > - **Not tested:** nothing has run on an audio interface or MIDI device yet (`#4`), and nobody has judged the sound by ear.
 
 ---
@@ -170,7 +170,9 @@ Every change saves itself. The app opens the last song when it starts, and asks 
 
 **Words and chords:** "Add words" under a section takes a line for each phrase, with each chord in brackets before the word it changes on: `[G]We left the [Em7]porchlight`. Chords are spread evenly over the line's bars; `|` says where bars begin, and a dot stands for a beat without a change. With a capo, chords are typed and shown as they are fingered, and stored as they sound. Track shows the phrase being played as large as fits, the chord of the moment lit up, and the next phrase below; without any words it shows the bar and beat as before. Not built yet: chords found by listening, the ideas drawer and the scratch band. **Nobody has read the Track view from across a room yet.**
 
-**Tone:** the strip at the bottom of Sculpt shapes the selected part with a few sliders named for what they do, such as Body, Pick detail, Strum glue and Tape warmth, and “Make room for” the vocals and the kick. They are heard as they move, and one drag is one undo step. Each shows and sets a value the song has anyway: the gain of a band of the part's EQ, or how much there is of its compressor or its tape. So a slider also shows what was set elsewhere. The picture is what the part's EQ does (`tonewood_song_eq_curve`), not yet the sound itself. What each goal does to which part is in `app/Shell/Tone.swift`; it was chosen by judgment and **nobody has listened to it**. The other effects, their settings and the studio room have no controls yet.
+**Tone:** the strip at the bottom of Sculpt shapes the selected part with a few sliders named for what they do, such as Body, Pick detail, Strum glue and Tape warmth, and “Make room for” the vocals and the kick. They are heard as they move, and one drag is one undo step. Each shows and sets a value the song has anyway: the gain of a band of the part's EQ, or how much there is of its compressor or its tape. So a slider also shows what was set elsewhere. The picture is what the part's EQ does (`tonewood_song_eq_curve`), not yet the sound itself. What each goal does to which part is in `app/Shell/Tone.swift`; it was chosen by judgment and **nobody has listened to it**. The other effects and their settings have no controls yet.
+
+**Stage and levels:** `Cmd+4` shows the parts on a stage. Drag one, or its name, to the left or right to pan it, and up to move it back into the room. The arrow keys move the selected one by 5%, and so does `Cmd+K` (“Move Bass to the left”). All parts share one room: Wood barn, Tight dry booth or Warm vocal plate. A part at the front has none of it, and a new song has every part there. Beside the stage are the same levels, Mute and Solo as in Sculpt. Below it, the song can fade out over its last 2, 4, 8 or 16 bars, evenly to the ear (Smooth) or in a straight line; each arrangement has its own fade, which ends where the last section does. Everything is heard as it changes, and one drag is one undo step. Not built yet: changes for one section only, mixes to switch between, meters and loudness. **Nobody has tried the stage by hand or listened to it yet.**
 
 **Recording:** Record (`R`) counts one bar in and then records on the selected part, from the start of the bar the playhead is in, until Record, Stop or Space. The menu beside it chooses the part and the input, or a pair for stereo. The take is recorded straight into the song's folder and placed where it was played, moved earlier by the latency the interface reports. Undo takes it out of the song and never deletes the file. A take that is cut short by the interface or a full disk is kept up to there. While recording, the song and the interface can't be changed. A second take on the same part plays along with the first until you choose between them.
 
@@ -188,7 +190,7 @@ Every change saves itself. The app opens the last song when it starts, and asks 
 
 **Keeping what you just played:** while the interface is connected, the last two minutes of the input chosen for recording are held in memory, whether you record or not. "Keep what I just played" (in Write, the Transport menu and `Cmd+K`) puts the last stretch that holds a few seconds of sound, or of keys held down on a MIDI keyboard, on the selected part: where it was played, if that was along with the song, or else at the start of the bar the playhead is in. Notes go on the part for them: the selected one if it has an instrument or is named after keys, organ, piano or synth, or else the first such part. It gets an electric piano if it has no instrument, and the notes show on the timeline. If the selected part is that part and the input had sound too, only the sound is kept, or it would be heard twice. With a silent input there are only notes and no file. The file in the song's folder holds all of the two minutes. Choosing another input or connecting again starts afresh. Nothing reaches the disk unless you ask.
 
-**What does not:** moving and trimming recordings, zooming the timeline, and showing a song's words and chords. The layout follows the UI prototype.
+**What does not:** zooming the timeline, changing a mix from section to section, measuring loudness, and exporting. The layout follows the UI prototype.
 
 The app has no logic for audio: `app/Shell` asks the Rust engine through the bridge below and holds what the windows show, `app/UI` draws it, `app/App` starts it. `app/Shell` has no UI in it and is also tested on Linux:
 
@@ -256,7 +258,7 @@ The app keeps audio and notes with it (see "Keeping what you just played" above)
 
 `tonewood-playback` plays a saved song's active arrangement: clips streamed from disk per source (a lane, or a part's clips without one) and mixed into Band Parts and the master, with level, pan, blend, mute and solo, clip gain and equal-power fades. Each part's distance moves it back into the song's one studio room (Wood Barn Studio, Tight 70s Dry Booth or Warm Vocal Plate); at distance 0 it is untouched. A part can make room for another part or lane ("+ Make Room For..."): it is turned down in the vocal presence or kick band only while the other is heard. Play, stop and locate fade for 10 ms instead of clicking. Edits, locates and mix changes work while it plays, and the number of open audio files is bounded however many clips there are. What the values mean is in [`docs/SONGPROJ_FORMAT.md`](docs/SONGPROJ_FORMAT.md#how-a-song-plays).
 
-Level, pan, distance, blend and mute can change over the song (P6.1): by a mix snapshot assigned to a section, a curve, and a section adjustment on top, which arrive on the section's first downbeat, follow the tempo and move with their section. The song fade-out takes the whole mix, room included, to silence. The rules are in the same document. Songs can hold these settings, but neither the app nor `daw-cli` has a way to make them yet. The studio room, the amounts of room made, effects and the master cannot change during a song yet, and every section change takes 50 ms.
+Level, pan, distance, blend and mute can change over the song (P6.1): by a mix snapshot assigned to a section, a curve, and a section adjustment on top, which arrive on the section's first downbeat, follow the tempo and move with their section. The song fade-out takes the whole mix, room included, to silence. The rules are in the same document. Songs can hold these settings, but only the fade-out can be made in the app, and none in `daw-cli` yet. The studio room, the amounts of room made, effects and the master cannot change during a song yet, and every section change takes 50 ms.
 
 To judge "+ Make Room For..." and the studio rooms by ear, build a page that plays a short synthetic band with either, then open `test-renders/studio-rooms.html` in a browser:
 
@@ -309,9 +311,9 @@ A lane can be turned over and moved by up to 200 ms at 48 kHz, in whole frames. 
 
 ### Effects in songs (P4.3, headless)
 
-A Band Part and each of its lanes can have up to 16 effects in a row, saved in the song and heard when it plays or is rendered: EQ, compressor, de-esser, saturation, delay and reverb. A lane's come before its blend, and a part's before room is made in it and before its fader. Each has a blend with the direct sound and can be bypassed. Delays follow the song's tempo map.
+A Band Part and each of its lanes can have up to 16 effects in a row, saved in the song and heard when it plays or is rendered: EQ, compressor, de-esser, drum gate, transient shaper, saturation, guitar and bass amp, chorus, phaser, tremolo, delay, reverb and gain. A lane's come before its blend, and a part's before room is made in it and before its fader. Each has a blend with the direct sound and can be bypassed. Delays follow the song's tempo map, and so do chorus, phaser and tremolo when they are set to a note: the top of the wave is on the beat, wherever playback starts.
 
-- **Timing:** saturation works 31 samples late, so what goes into it is read that much ahead from disk. Everything still comes out on its frame, whatever the chains around it, and it adds no latency to playing a song.
+- **Timing:** saturation and the amp each work 31 samples late, so what goes into them is read that much ahead from disk. Everything still comes out on its frame, whatever the chains around it, and it adds no latency to playing a song.
 - **Editing while it plays:** what is added, moved, bypassed or removed fades, and other parts are not touched.
 - **Endings:** a render goes on until echoes and reverbs have died away. A stop or a locate empties them.
 - **Without effects**, or with all of them bypassed, a song sounds bit for bit as before.
@@ -324,7 +326,7 @@ cargo run -p daw-cli -- project effects "River.songproj" # what there is, with i
 cargo run -p daw-cli -- project effects "River.songproj" set --id 41 --blend 700
 ```
 
-The units, and what each setting means, are in [`docs/SONGPROJ_FORMAT.md`](docs/SONGPROJ_FORMAT.md#effects). There is no UI for it, and nobody has listened to it. The amps, cabinets, convolution reverb, drum gate, transient shaper and modulation cannot be used in songs yet, effects cannot change over a song, and there are none on the master.
+The units, and what each setting means, are in [`docs/SONGPROJ_FORMAT.md`](docs/SONGPROJ_FORMAT.md#effects). There is no UI for it, and nobody has listened to it. The cabinet and the convolution reverb cannot be used in songs yet, as a song has no place for their impulse responses; so an amp in a song is heard without a speaker, bright and buzzy. A wave set in Hz starts at its top wherever playback starts, effects cannot change over a song, and there are none on the master.
 
 ### Notes and instruments in songs (P3.4, headless)
 
@@ -451,7 +453,7 @@ cargo run -p daw-cli -- amp --input guitar-di.wav --output test-renders/guitar-c
   --kind crunch --gain 5 --treble -2 --match
 ```
 
-These are simple stages voiced for a purpose, not models of particular amps: there is no sagging power supply, hum or noise, and no reverb or tremolo. High gain also brings up the noise of the recording. At full gain, wrong notes from tones up to 4.7 kHz at -12 dBFS stay at least 88 dB below them. An amp takes 2 to 3% of one core at 48 kHz on a Linux VM. It has no blend of its own yet. The voicing was set by judgment, **nobody has listened to it**, and it has not been tried with a real guitar or bass. **No song can use it yet.**
+These are simple stages voiced for a purpose, not models of particular amps: there is no sagging power supply, hum or noise, and no reverb or tremolo. High gain also brings up the noise of the recording. At full gain, wrong notes from tones up to 4.7 kHz at -12 dBFS stay at least 88 dB below them. An amp takes 2 to 3% of one core at 48 kHz on a Linux VM. It has no blend of its own; in a song it gets one. The voicing was set by judgment, **nobody has listened to it**, and it has not been tried with a real guitar or bass. It can be used in [songs](#effects-in-songs-p43-headless).
 
 ### The de-esser (P4.3, headless)
 
@@ -477,7 +479,7 @@ cargo run -p daw-cli -- drum-gate --input snare.wav --output test-renders/snare-
   --threshold -24 --most 30 --key-low-cut 120 --key-high-cut 2000
 ```
 
-It has only met synthetic drums so far, and nobody has judged it by ear. It listens to its own microphone only: another drum cannot open or close it. **No song can use it yet.**
+It has only met synthetic drums so far, and nobody has judged it by ear. It listens to its own microphone only: another drum cannot open or close it. It can be used in [songs](#effects-in-songs-p43-headless).
 
 ### The transient shaper (P4.3, headless)
 
@@ -491,7 +493,7 @@ cargo run -p daw-cli -- transient --input snare.wav --output test-renders/snare-
   --attack 9 --sustain -8 --output-gain -6
 ```
 
-Turned up, the front of a hit gets a higher peak: there is no limiter in it. Turned up, the tail also brings up whatever bleed is under it. Following every rise at once gives a swelling tone faint overtones: with a 300 Hz tone swelling by 18 dB five times a second, what they add above 8 kHz peaks 53 to 63 dB below it, the most at the highest settings. It has only met synthetic drums so far, and nobody has judged it by ear. **No song can use it yet.**
+Turned up, the front of a hit gets a higher peak: there is no limiter in it. Turned up, the tail also brings up whatever bleed is under it. Following every rise at once gives a swelling tone faint overtones: with a 300 Hz tone swelling by 18 dB five times a second, what they add above 8 kHz peaks 53 to 63 dB below it, the most at the highest settings. It has only met synthetic drums so far, and nobody has judged it by ear. It can be used in [songs](#effects-in-songs-p43-headless).
 
 ### The channel reverb (P4.3, headless)
 
@@ -560,7 +562,7 @@ cargo run -p daw-cli -- modulate --kind tremolo --input guitar.wav \
   --output test-renders/guitar-tremolo.wav --note 1/8 --bpm 96 --depth 0.6
 ```
 
-The command takes the start of the file as a beat, has one tempo for the whole file and does not read a song's tempo map. The slowest note is a dotted half; anything slower has to be set in Hz. The chorus's second voice loses some of the highest treble. Nobody has judged the defaults by ear. **No song can use it yet.**
+The command takes the start of the file as a beat, has one tempo for the whole file and does not read a song's tempo map. The slowest note is a dotted half; anything slower has to be set in Hz. The chorus's second voice loses some of the highest treble. Nobody has judged the defaults by ear. In [songs](#effects-in-songs-p43-headless), all three follow the tempo map.
 
 ### The strobe tuner (P4.3, headless)
 
@@ -587,7 +589,7 @@ cargo run -p daw-cli -- gain --input snare-bottom.wav \
   --output test-renders/snare-bottom-flipped.wav --gain -3 --invert both
 ```
 
-It flips polarity only: it does not shift a microphone in time or turn its phase by part of a cycle. There is no limiter in it. **No song can use it yet.**
+It flips polarity only: it does not shift a microphone in time or turn its phase by part of a cycle. There is no limiter in it. It can be used in [songs](#effects-in-songs-p43-headless).
 
 ### The streaming multi-sampler (P3.5, headless)
 

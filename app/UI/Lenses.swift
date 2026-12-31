@@ -1,22 +1,6 @@
 import SwiftUI
 import TonewoodShell
 
-struct StageView: View {
-    var body: some View {
-        HStack(spacing: 12) {
-            Panel(title: "Stage") {
-            } content: {
-                NotBuiltYet(text: "You will place each part left to right and front to back here.")
-            }
-            Panel(title: "Levels") {
-            } content: {
-                NotBuiltYet(text: "Each part's level will be here.")
-            }
-        }
-        .padding(12)
-    }
-}
-
 /// Read from eight feet away: nothing here is smaller than 56 points.
 struct TrackView: View {
     var model: AppModel
@@ -508,7 +492,7 @@ private struct PartHeader: View {
 }
 
 /// Mute and Solo: light when on, as orange means selected and amber a warning.
-private struct MixButtonStyle: ButtonStyle {
+struct MixButtonStyle: ButtonStyle {
     var on: Bool
 
     func makeBody(configuration: Configuration) -> some View {

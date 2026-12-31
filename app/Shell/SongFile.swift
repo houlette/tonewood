@@ -32,6 +32,9 @@ public struct Song: Decodable, Equatable {
         public var mute: Bool?
         public var solo: Bool?
         public var levelCentiDb = 0
+        /// In thousandths, from left to right and from the front to the back.
+        public var pan: Int? = 0
+        public var distance: Int? = 0
         /// Left out while empty, as is `makeRoom`.
         public var effects: [Effect]?
         public var makeRoom: [MakeRoom]?
@@ -124,16 +127,39 @@ public struct Song: Decodable, Equatable {
         public var tempo: [TempoPoint]?
     }
 
+    /// How an arrangement ends, counted back from the end of its last section.
+    public struct FadeOut: Decodable, Equatable {
+        public var startTicksBeforeEnd: Int
+        public var endTicksBeforeEnd: Int
+        public var shape: String
+
+        var fields: Any {
+            [
+                "start_ticks_before_end": startTicksBeforeEnd, "end_ticks_before_end": endTicksBeforeEnd,
+                "shape": shape,
+            ] as [String: Any]
+        }
+    }
+
+    public struct Arrangement: Decodable, Equatable {
+        public var id: UInt64
+        public var name: String
+        /// Left out without one.
+        public var fadeOut: FadeOut?
+    }
+
     public var title: String
     public var key: Key
     public var tempoMilliBpm: Int
     public var timeSignature: TimeSignature
     public var parts: [Part]
     public var sections: [Section]
-    public var arrangements: [Named]
+    public var arrangements: [Arrangement]
     public var activeArrangement: UInt64
     /// Left out without one.
     public var capo: Int?
+    /// Left out until one is chosen.
+    public var studioRoom: String?
     public var clips: [Clip]
     public var takes: [Take]
 
@@ -169,10 +195,18 @@ public enum SongEdit: Equatable {
     case level(BandPart, centiDb: Int)
     case renameSection(UInt64, String)
     case capo(Int)
+    /// In thousandths.
+    case place(BandPart, pan: Int, distance: Int)
+    case room(StudioRoom)
+    case fadeOut(UInt64, Song.FadeOut?)
 
     /// Edits in a row that move the same control are undone together.
     var gesture: String? {
-        if case .level(let part, _) = self { "level \(part.id)" } else { nil }
+        switch self {
+        case .level(let part, _): "level \(part.id)"
+        case .place(let part, _, _): "place \(part.id)"
+        default: nil
+        }
     }
     /// Takes a recording off the timeline. It stays in the song.
     case setAside(clip: UInt64, take: String)
@@ -190,21 +224,32 @@ public enum SongEdit: Equatable {
         case .setAside(_, let take): "Set aside \(take)"
         case .renameSection: "Section renamed"
         case .capo: "Capo changed"
+        case .place(let part, _, _): "\(part.shortName) moved on the stage"
+        case .room(let room): "Room changed to \(room.title.lowercased())"
+        case .fadeOut(_, let fade): fade == nil ? "Fade-out removed" : "Fade-out changed"
         }
     }
 
-    var operation: [String: Any] {
+    var operations: [[String: Any]] {
         switch self {
-        case .title(let title): ["set_title": title]
-        case .key(let tonic, let mode): ["set_key": ["tonic": tonic, "mode": mode]]
-        case .tempo(let milliBpm): ["set_tempo": ["milli_bpm": milliBpm]]
-        case .timeSignature(let to): ["set_time_signature": ["beats": to.beats, "unit": to.unit]]
-        case .mute(let part, let on): ["set_mute": ["part": part.id, "mute": on]]
-        case .solo(let part, let on): ["set_solo": ["part": part.id, "solo": on]]
-        case .level(let part, let centiDb): ["set_level": ["part": part.id, "centi_db": centiDb]]
-        case .setAside(let clip, _): ["remove_clip": ["clip": clip]]
-        case .renameSection(let id, let name): ["rename_section": ["section": id, "name": name] as [String: Any]]
-        case .capo(let fret): ["set_capo": fret]
+        case .title(let title): [["set_title": title]]
+        case .key(let tonic, let mode): [["set_key": ["tonic": tonic, "mode": mode]]]
+        case .tempo(let milliBpm): [["set_tempo": ["milli_bpm": milliBpm]]]
+        case .timeSignature(let to): [["set_time_signature": ["beats": to.beats, "unit": to.unit]]]
+        case .mute(let part, let on): [["set_mute": ["part": part.id, "mute": on]]]
+        case .solo(let part, let on): [["set_solo": ["part": part.id, "solo": on]]]
+        case .level(let part, let centiDb): [["set_level": ["part": part.id, "centi_db": centiDb]]]
+        case .setAside(let clip, _): [["remove_clip": ["clip": clip]]]
+        case .renameSection(let id, let name): [["rename_section": ["section": id, "name": name] as [String: Any]]]
+        case .capo(let fret): [["set_capo": fret]]
+        case .place(let part, let pan, let distance):
+            [
+                ["set_pan": ["part": part.id, "pan": pan]],
+                ["set_distance": ["part": part.id, "distance": distance]],
+            ]
+        case .room(let room): [["set_studio_room": room.rawValue]]
+        case .fadeOut(let arrangement, let fade):
+            [["set_fade_out": ["arrangement": arrangement, "fade_out": fade?.fields ?? NSNull()] as [String: Any]]]
         }
     }
 }
@@ -323,7 +368,7 @@ public final class SongFile: @unchecked Sendable {
     }
 
     func edit(_ edit: SongEdit) -> Problem? {
-        self.edit(edit, [edit.operation])
+        self.edit(edit, edit.operations)
     }
 
     /// `edit` as other `operations`, which do more than its own.

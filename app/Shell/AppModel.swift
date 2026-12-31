@@ -941,9 +941,12 @@ public final class AppModel {
 
     private func setLevel(of part: BandPart, to level: Double) {
         guard level != part.level else { return }
-        levelRests = Self.levelRest
+        rest()
         edit(.level(part, centiDb: Int((level * 100).rounded())))
     }
+
+    /// A control was moved. Left alone for a while, it counts as set.
+    func rest() { levelRests = Self.levelRest }
 
     private func endLevelChange() {
         levelRests = nil
@@ -971,7 +974,7 @@ public final class AppModel {
         else { return }
         let new = moved(control.value, to: value, in: control.range, by: control.step)
         guard new != control.value else { return }
-        levelRests = Self.levelRest
+        rest()
         change { $0.edit(ToneEdit(part: part, parts: parts, control: control, value: new)) }
     }
 
@@ -1945,6 +1948,13 @@ public final class AppModel {
             mix(id, { setSolo(on, $0) }) { on ? "Hearing \($0.name) on its own" : "\($0.name) is not solo any more" }
         case .louder(let id): mix(id, { turn($0, up: true) }) { "\($0.name) at \($0.levelText)" }
         case .quieter(let id): mix(id, { turn($0, up: false) }) { "\($0.name) at \($0.levelText)" }
+        case .step(let id, let step): mix(id, { move($0, step) }) { "\($0.name): \($0.placeText)" }
+        case .room(let room):
+            lens = .stage
+            setRoom(room)
+        case .fadeOut:
+            lens = .stage
+            toggleFade()
         }
     }
 
