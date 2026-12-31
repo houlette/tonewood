@@ -47,6 +47,7 @@ gh issue view <NUMBER> -R houlette/tonewood
 - `needs:ears-or-hardware` marks work that includes a person listening, or testing on real audio hardware. Never tick those boxes from automated tests.
 - Create a dedicated branch `feat/issue-<NUMBER>-<slug>`, implement with tests passing every applicable gate (`gate:rtsan`, `gate:daw-cli`, `gate:ui-blueprint`), and open a PR.
 - Write `Part of #<NUMBER>` in the PR while anything in the issue is open, its app side and its checks by ear or on hardware included. Write `Closes #<NUMBER>` only when the PR finishes the last of it.
+- CI checks pull requests on Linux only. Before a merge, `./scripts/check-mac.sh --report` has to pass on a Mac with Xcode. If you are not on one, say in the PR that it has not run. Never run it on code from outside the project.
 - When the PR is merged, tick what it finished in the issue, and update the issue's status.
 
 ---
