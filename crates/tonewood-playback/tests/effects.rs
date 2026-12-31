@@ -9,13 +9,13 @@ use tonewood_dsp::*;
 use tonewood_project::{EffectKind, Id};
 
 const RATE: SampleRate = SampleRate::Hz48000;
-/// How late the saturation works.
+/// How late the saturation and the amp work.
 const LATE: usize = 31;
 
 type Set = &'static [(&'static str, i32)];
 
 /// Every kind, set so that it does something to the test sounds.
-const WORKING: [(EffectKind, Set); 6] = [
+const WORKING: [(EffectKind, Set); 13] = [
     (
         EffectKind::Eq,
         &[("gain_centi_db", 900), ("range_centi_db", -600)],
@@ -28,6 +28,22 @@ const WORKING: [(EffectKind, Set); 6] = [
     (EffectKind::Saturation, &[("drive_centi_db", 1200)]),
     (EffectKind::Delay, &[("duck_centi_db", 0)]),
     (EffectKind::Reverb, &[("decay_ms", 300)]),
+    (
+        EffectKind::DrumGate,
+        &[("threshold_centi_db", -300), ("most_centi_db", 600)],
+    ),
+    (
+        EffectKind::TransientShaper,
+        &[("attack_centi_db", 900), ("sustain_centi_db", 600)],
+    ),
+    (EffectKind::Amp, &[("gain", 2000)]),
+    (EffectKind::Chorus, &[("depth", 900)]),
+    (EffectKind::Phaser, &[("depth", 900)]),
+    (EffectKind::Tremolo, &[("depth", 900)]),
+    (
+        EffectKind::Gain,
+        &[("gain_centi_db", 900), ("trim_right_centi_db", 300)],
+    ),
 ];
 
 fn add(rig: &mut Rig, owner: Id, (kind, set): (EffectKind, Set)) -> Id {
@@ -109,6 +125,53 @@ fn alone(kind: EffectKind, x: &[Vec<f32>; 2]) -> [Vec<f32>; 2] {
                 ..Default::default()
             };
             ChannelReverb::new(RATE, set).process(&mut l, &mut r);
+        }
+        EffectKind::DrumGate => {
+            let set = Gating {
+                threshold_db: -3.0,
+                most_db: 6.0,
+                ..Default::default()
+            };
+            DrumGate::new(RATE, set).process(&mut l, &mut r);
+        }
+        EffectKind::TransientShaper => {
+            let set = Shaping {
+                attack_db: 9.0,
+                sustain_db: 6.0,
+                ..Default::default()
+            };
+            TransientShaper::new(RATE, set).process(&mut l, &mut r);
+        }
+        EffectKind::Amp => {
+            let set = AmpSettings {
+                gain: 2.0,
+                ..Default::default()
+            };
+            for x in [&mut l, &mut r] {
+                x.extend([0.0; LATE]);
+            }
+            Amp::new(RATE, set).process(&mut l, &mut r);
+            l.drain(..LATE);
+            r.drain(..LATE);
+        }
+        EffectKind::Chorus | EffectKind::Phaser | EffectKind::Tremolo => {
+            let set = ModulationSettings {
+                depth: 0.9,
+                ..ModulationSettings::of(match kind {
+                    EffectKind::Chorus => ModKind::Chorus,
+                    EffectKind::Phaser => ModKind::Phaser,
+                    _ => ModKind::Tremolo,
+                })
+            };
+            Modulation::new(RATE, set, 120.0).process(&mut l, &mut r);
+        }
+        EffectKind::Gain => {
+            let set = GainSettings {
+                gain_db: 9.0,
+                trim_db: [0.0, 3.0],
+                ..Default::default()
+            };
+            Gain::new(RATE, set).process(&mut l, &mut r);
         }
     }
     [l, r]
@@ -424,6 +487,120 @@ fn echoes_follow_the_tempo_map() {
     assert!(rounding < 4);
     assert_eq!(loudest(1000), 24_000 + rounding);
     assert_eq!(loudest(100_100), 148_000 + rounding);
+}
+
+/// The amp works late and leaves the mixing to its place in the song, so the
+/// direct sound has to wait for it.
+#[test]
+fn an_amp_is_blended_with_the_same_frames_of_the_direct_sound() {
+    let x = [busy(1, 30_000), busy(2, 30_000)];
+    let mut rig = Rig::new("fx_amp_blend");
+    let take = rig.take(&x);
+    rig.clip(0, None, take, 0);
+    let part = rig.part(0);
+    let dry = rig.render(config(), 512);
+    let id = add(&mut rig, part, WORKING[8]);
+    let wet = rig.render(config(), 512);
+    rig.effect_mut(id).blend = 400;
+    let got = rig.render(config(), 100);
+    for side in 0..2 {
+        let mixed = dry[side].iter().zip(&wet[side]);
+        let mixed: Vec<f32> = mixed.map(|(d, w)| 0.6 * d + 0.4 * w).collect();
+        let away = difference(&got[side], &mixed);
+        assert!(away < 1.0e-6, "{away}");
+    }
+}
+
+/// Tremolo set to a note, `behind` an amp that is blended out, on a steady
+/// level: what comes out is the wave itself.
+fn wave(tag: &str, behind: bool) -> Rig {
+    let mut rig = Rig::new(tag);
+    let take = rig.take(&[vec![0.5; 400_000]]);
+    rig.clip(0, None, take, 0);
+    let part = rig.part(0);
+    if behind {
+        let id = add(&mut rig, part, WORKING[8]);
+        rig.effect_mut(id).blend = 0;
+    }
+    let set = [("note", json!("quarter")), ("depth", json!(1000))];
+    rig.effect(part, EffectKind::Tremolo, &set);
+    rig
+}
+
+/// How loud a wave of a quarter note is, `beat` quarter notes into the song.
+fn at_beat(beat: f64) -> f32 {
+    (0.25 + 0.25 * (std::f64::consts::TAU * beat).cos()) as f32
+}
+
+#[test]
+fn a_wave_set_to_a_note_is_on_the_beat_from_any_place() {
+    for behind in [false, true] {
+        let rig = wave("fx_wave", behind);
+        for from in [0, 1, 6000, 100_001] {
+            let (mut player, mut audio) = rig.open(config());
+            let [left, _] = render(&mut player, &mut audio, from, from + 60_000, 333);
+            for (i, &x) in left.iter().enumerate() {
+                let away = (x - at_beat((from as f64 + i as f64) / 24_000.0)).abs();
+                assert!(away < 5.0e-4, "{behind}, frame {i} from {from}: {away}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_wave_follows_the_tempo_map_and_edits_of_it() {
+    let mut rig = wave("fx_wave_tempo", true);
+    rig.section(960 * 40);
+    let point = tonewood_project::model::TempoPoint::new;
+    // 90 000 frames at 120, then 60.
+    rig.song.sections[0].tempo = vec![point(0, 120_000, None), point(3600, 60_000, None)];
+    let (mut player, mut audio) = rig.open(config());
+    let [left, _] = render(&mut player, &mut audio, 0, 250_000, 512);
+    let beat = |frame: usize| 3.75 + (frame as f64 - 90_000.0) / 48_000.0;
+    // It glides over to the new tempo within a moment.
+    for (frame, x) in left.iter().enumerate().skip(95_000) {
+        let away = (x - at_beat(beat(frame))).abs();
+        assert!(away < 2.0e-3, "frame {frame}: {away}");
+    }
+    assert!(sharpest(&left) < 1.0e-4);
+
+    // The same song, 120 throughout until an edit while it plays.
+    let mut rig = wave("fx_wave_edit", false);
+    let out = play_with(&mut rig, 1500, |rig, block| {
+        if block == 700 {
+            rig.song.header.tempo_milli_bpm = 90_000;
+        }
+        block == 700
+    });
+    let first = out[0].iter().position(|&x| x != 0.0).expect("sound");
+    for frame in 90_000..140_000 {
+        let away = (out[0][first + frame] - at_beat(frame as f64 / 32_000.0)).abs();
+        assert!(away < 2.0e-3, "frame {frame}: {away}");
+    }
+    assert!(sharpest(&out[0][2000..]) < 1.0e-4);
+}
+
+/// Two and a quarter beats over and over: the wave starts on the beat again
+/// each time, without a click.
+#[test]
+fn a_wave_finds_the_beat_again_in_a_loop() {
+    for behind in [false, true] {
+        let rig = wave("fx_wave_loop", behind);
+        let (mut player, mut audio) = rig.open(tonewood_playback::PlayerConfig {
+            looped: tonewood_playback::Loop::new(24_000, 78_000),
+            ..config()
+        });
+        let [left, _] = render(&mut player, &mut audio, 0, 200_000, 300);
+        for pass in 0..2 {
+            let start = 24_000 + pass * 54_000;
+            assert!(sharpest(&left[start + 100..start + 53_900]) < 1.0e-4);
+            // The player fades what a loop cuts into over its last 2 ms.
+            for i in 6000..53_900 {
+                let away = (left[start + i] - at_beat(1.0 + i as f64 / 24_000.0)).abs();
+                assert!(away < 2.0e-3, "pass {pass}, frame {i}: {away}");
+            }
+        }
+    }
 }
 
 /// Plays `rig` in blocks, with `edit` made before block `at`.

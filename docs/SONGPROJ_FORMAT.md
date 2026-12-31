@@ -170,11 +170,42 @@ effects are written with all of them):
 | | `predelay_us` | 0 to 200000 | 10000 |
 | | `damping_centi_hz` | 100000 to 1600000 | 600000 |
 | | `low_cut_centi_hz` | 2000 to 100000 | 15000 |
+| `drum_gate` | `threshold_centi_db` | -8000 to 0 | -3000 |
+| | `hysteresis_centi_db` | 0 to 2400 | 600 |
+| | `ratio` | 1000 to 100000 | 100000 |
+| | `most_centi_db` | 0 to 9000 | 4000 |
+| | `attack_us` | 20 to 100000 | 100 |
+| | `hold_us` | 0 to 2000000 | 50000 |
+| | `release_us` | 5000 to 3000000 | 100000 |
+| | `key_low_cut_centi_hz` | 1000 to 1000000 | 1000 |
+| | `key_high_cut_centi_hz` | 10000 to 2000000 | 2000000 |
+| `transient_shaper` | `attack_centi_db` | -2400 to 2400 | 0 |
+| | `sustain_centi_db` | -2400 to 2400 | 0 |
+| | `attack_us` | 1000 to 200000 | 20000 |
+| | `sustain_us` | 20000 to 3000000 | 300000 |
+| | `output_centi_db` | -2400 to 2400 | 0 |
+| `amp` | `character` | `clean`, `crunch`, `lead`, `bass` | `clean` |
+| | `gain` | 0 to 10000 | 4000 |
+| | `bass_centi_db`, `mid_centi_db`, `treble_centi_db` | -1200 to 1200 | 0 |
+| | `output_centi_db` | -2400 to 2400 | 0 |
+| `chorus`, `phaser`, `tremolo` | `note` | `free`, `half`, `quarter`, `eighth`, `sixteenth` | `free` |
+| | `feel` | `straight`, `dotted`, `triplet` | `straight` |
+| | `rate_milli_hz` (`free` only) | 50 to 12000 | 600, 400, 5000 |
+| | `depth` | 0 to 1000 | 500, 600, 500 |
+| | `width` | 0 to 1000 | 500, 0, 0 |
+| `phaser` also | `feedback` | 0 to 900 | 300 |
+| `tremolo` also | `shape` | 0 to 1000 | 0 |
+| `gain` | `gain_centi_db` | -6000 to 2400 | 0 |
+| | `trim_left_centi_db`, `trim_right_centi_db` | -1200 to 1200 | 0 |
+| | `invert_left`, `invert_right` | `true`, `false` | `false` |
 
 Numbers without a unit in their name are in thousandths, so a `ratio` of 4000
 is 4 to 1. A number outside its range is not valid. An unknown kind, setting or
 name of a choice is kept, and playback says so: the effect is left out, or the
 setting played as if it were not there.
+
+The kinds from `drum_gate` on were added later; a version from before them leaves
+them out as unknown kinds.
 
 A version from before `effects` keeps the field like any other it does not
 know, and plays without it. It cannot use an id twice either, as `next_id` is
@@ -390,10 +421,14 @@ to before it, that much is not heard.
 part's on the sum of its lanes and what is in none. Those that work late are fed
 early by as much, so nothing is moved. Each is defined by its processor in
 [`tonewood-dsp`](../crates/tonewood-dsp/src) and may be retuned. A delay set to
-a note takes the tempo from the song's tempo map, looked up every 64 frames.
+a note takes the tempo from the song's tempo map, looked up every 64 frames. The
+wave of a chorus, phaser or tremolo set to a note is at its top at every multiple
+of that note from the start of the song, also after a locate, in a loop and
+through changes of tempo, where it glides over; a `free` one is at its top where
+playback starts. The blend of an amp is with the direct sound of the same frames.
 Effects go on sounding through edits, but are empty after a stop or a locate.
-A render goes on after the last clip of a part or lane with a delay or reverb
-until they have died away, muted or not; an echo with much feedback takes its
+A render goes on after the last clip of a part or lane with a delay, reverb,
+chorus or phaser until they have died away, muted or not; an echo with much feedback takes its
 time. A song in which every effect is bypassed, or has a blend of 0, plays bit
 for bit as without them.
 

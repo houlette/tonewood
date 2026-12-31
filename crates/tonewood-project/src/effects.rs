@@ -28,6 +28,13 @@ pub enum EffectKind {
     Saturation,
     Delay,
     Reverb,
+    DrumGate,
+    TransientShaper,
+    Amp,
+    Chorus,
+    Phaser,
+    Tremolo,
+    Gain,
 }
 
 const EQ_BAND: &[Param] = &[
@@ -106,14 +113,97 @@ const REVERB: &[Param] = &[
     number("low_cut_centi_hz", 2_000, 100_000, 15_000),
 ];
 
+const DRUM_GATE: &[Param] = &[
+    number("threshold_centi_db", -8_000, 0, -3_000),
+    number("hysteresis_centi_db", 0, 2_400, 600),
+    number("ratio", 1_000, 100_000, 100_000),
+    number("most_centi_db", 0, 9_000, 4_000),
+    number("attack_us", 20, 100_000, 100),
+    number("hold_us", 0, 2_000_000, 50_000),
+    number("release_us", 5_000, 3_000_000, 100_000),
+    number("key_low_cut_centi_hz", 1_000, 1_000_000, 1_000),
+    number("key_high_cut_centi_hz", 10_000, 2_000_000, 2_000_000),
+];
+
+const TRANSIENT_SHAPER: &[Param] = &[
+    number("attack_centi_db", -2_400, 2_400, 0),
+    number("sustain_centi_db", -2_400, 2_400, 0),
+    number("attack_us", 1_000, 200_000, 20_000),
+    number("sustain_us", 20_000, 3_000_000, 300_000),
+    number("output_centi_db", -2_400, 2_400, 0),
+];
+
+const AMP: &[Param] = &[
+    choice("character", &["clean", "crunch", "lead", "bass"], 0),
+    number("gain", 0, 10_000, 4_000),
+    number("bass_centi_db", -1_200, 1_200, 0),
+    number("mid_centi_db", -1_200, 1_200, 0),
+    number("treble_centi_db", -1_200, 1_200, 0),
+    number("output_centi_db", -2_400, 2_400, 0),
+];
+
+// How often a wave comes round: once in a note, or so often in a second.
+const WAVE_NOTE: Param = choice(
+    "note",
+    &["free", "half", "quarter", "eighth", "sixteenth"],
+    0,
+);
+const WAVE_FEEL: Param = choice("feel", &["straight", "dotted", "triplet"], 0);
+/// Used by `free` only.
+const fn wave_rate(default: i32) -> Param {
+    number("rate_milli_hz", 50, 12_000, default)
+}
+
+// The first five are the same for all three, in the same places.
+const CHORUS: &[Param] = &[
+    WAVE_NOTE,
+    WAVE_FEEL,
+    wave_rate(600),
+    number("depth", 0, 1_000, 500),
+    number("width", 0, 1_000, 500),
+];
+
+const PHASER: &[Param] = &[
+    WAVE_NOTE,
+    WAVE_FEEL,
+    wave_rate(400),
+    number("depth", 0, 1_000, 600),
+    number("width", 0, 1_000, 0),
+    number("feedback", 0, 900, 300),
+];
+
+const TREMOLO: &[Param] = &[
+    WAVE_NOTE,
+    WAVE_FEEL,
+    wave_rate(5_000),
+    number("depth", 0, 1_000, 500),
+    number("width", 0, 1_000, 0),
+    number("shape", 0, 1_000, 0),
+];
+
+const GAIN: &[Param] = &[
+    number("gain_centi_db", -6_000, 2_400, 0),
+    number("trim_left_centi_db", -1_200, 1_200, 0),
+    number("trim_right_centi_db", -1_200, 1_200, 0),
+    switch("invert_left", false),
+    switch("invert_right", false),
+];
+
 impl EffectKind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 13] = [
         Self::Eq,
         Self::Compressor,
         Self::DeEsser,
         Self::Saturation,
         Self::Delay,
         Self::Reverb,
+        Self::DrumGate,
+        Self::TransientShaper,
+        Self::Amp,
+        Self::Chorus,
+        Self::Phaser,
+        Self::Tremolo,
+        Self::Gain,
     ];
 
     /// As in song files.
@@ -125,6 +215,13 @@ impl EffectKind {
             Self::Saturation => "saturation",
             Self::Delay => "delay",
             Self::Reverb => "reverb",
+            Self::DrumGate => "drum_gate",
+            Self::TransientShaper => "transient_shaper",
+            Self::Amp => "amp",
+            Self::Chorus => "chorus",
+            Self::Phaser => "phaser",
+            Self::Tremolo => "tremolo",
+            Self::Gain => "gain",
         }
     }
 
@@ -141,6 +238,13 @@ impl EffectKind {
             Self::Saturation => SATURATION,
             Self::Delay => DELAY,
             Self::Reverb => REVERB,
+            Self::DrumGate => DRUM_GATE,
+            Self::TransientShaper => TRANSIENT_SHAPER,
+            Self::Amp => AMP,
+            Self::Chorus => CHORUS,
+            Self::Phaser => PHASER,
+            Self::Tremolo => TREMOLO,
+            Self::Gain => GAIN,
         }
     }
 
@@ -156,6 +260,7 @@ impl EffectKind {
     pub fn starting_blend(self) -> i32 {
         match self {
             Self::Delay | Self::Reverb => 250,
+            Self::Chorus => 400,
             _ => 1000,
         }
     }
@@ -335,6 +440,49 @@ mod tests {
             (Reverb, "predelay_us", 1e3, REVERB_PREDELAY_MS),
             (Reverb, "damping_centi_hz", centi, REVERB_DAMPING_HZ),
             (Reverb, "low_cut_centi_hz", centi, REVERB_LOW_CUT_HZ),
+            (DrumGate, "threshold_centi_db", centi, GATE_THRESHOLD_DB),
+            (DrumGate, "hysteresis_centi_db", centi, GATE_HYSTERESIS_DB),
+            (DrumGate, "ratio", 1e3, GATE_RATIO),
+            (DrumGate, "most_centi_db", centi, GATE_MOST_DB),
+            (DrumGate, "attack_us", 1e3, GATE_ATTACK_MS),
+            (DrumGate, "hold_us", 1e3, GATE_HOLD_MS),
+            (DrumGate, "release_us", 1e3, GATE_RELEASE_MS),
+            (DrumGate, "key_low_cut_centi_hz", centi, GATE_KEY_LOW_CUT_HZ),
+            (
+                DrumGate,
+                "key_high_cut_centi_hz",
+                centi,
+                GATE_KEY_HIGH_CUT_HZ,
+            ),
+            (TransientShaper, "attack_centi_db", centi, SHAPER_ATTACK_DB),
+            (
+                TransientShaper,
+                "sustain_centi_db",
+                centi,
+                SHAPER_SUSTAIN_DB,
+            ),
+            (TransientShaper, "attack_us", 1e3, SHAPER_ATTACK_MS),
+            (TransientShaper, "sustain_us", 1e3, SHAPER_SUSTAIN_MS),
+            (TransientShaper, "output_centi_db", centi, SHAPER_OUTPUT_DB),
+            (Amp, "gain", 1e3, AMP_GAIN),
+            (Amp, "bass_centi_db", centi, AMP_TONE_DB),
+            (Amp, "mid_centi_db", centi, AMP_TONE_DB),
+            (Amp, "treble_centi_db", centi, AMP_TONE_DB),
+            (Amp, "output_centi_db", centi, AMP_OUTPUT_DB),
+            (Chorus, "rate_milli_hz", 1e3, MOD_HZ),
+            (Chorus, "depth", 1e3, MOD_DEPTH),
+            (Chorus, "width", 1e3, MOD_WIDTH),
+            (Phaser, "rate_milli_hz", 1e3, MOD_HZ),
+            (Phaser, "depth", 1e3, MOD_DEPTH),
+            (Phaser, "width", 1e3, MOD_WIDTH),
+            (Phaser, "feedback", 1e3, MOD_FEEDBACK),
+            (Tremolo, "rate_milli_hz", 1e3, MOD_HZ),
+            (Tremolo, "depth", 1e3, MOD_DEPTH),
+            (Tremolo, "width", 1e3, MOD_WIDTH),
+            (Tremolo, "shape", 1e3, MOD_SHAPE),
+            (Gain, "gain_centi_db", centi, GAIN_DB),
+            (Gain, "trim_left_centi_db", centi, GAIN_TRIM_DB),
+            (Gain, "trim_right_centi_db", centi, GAIN_TRIM_DB),
         ] {
             let Some(Range::Number(low, high, _)) = kind
                 .params()

@@ -293,9 +293,9 @@ A lane can be turned over and moved by up to 200 ms at 48 kHz, in whole frames. 
 
 ### Effects in songs (P4.3, headless)
 
-A Band Part and each of its lanes can have up to 16 effects in a row, saved in the song and heard when it plays or is rendered: EQ, compressor, de-esser, saturation, delay and reverb. A lane's come before its blend, and a part's before room is made in it and before its fader. Each has a blend with the direct sound and can be bypassed. Delays follow the song's tempo map.
+A Band Part and each of its lanes can have up to 16 effects in a row, saved in the song and heard when it plays or is rendered: EQ, compressor, de-esser, drum gate, transient shaper, saturation, guitar and bass amp, chorus, phaser, tremolo, delay, reverb and gain. A lane's come before its blend, and a part's before room is made in it and before its fader. Each has a blend with the direct sound and can be bypassed. Delays follow the song's tempo map, and so do chorus, phaser and tremolo when they are set to a note: the top of the wave is on the beat, wherever playback starts.
 
-- **Timing:** saturation works 31 samples late, so what goes into it is read that much ahead from disk. Everything still comes out on its frame, whatever the chains around it, and it adds no latency to playing a song.
+- **Timing:** saturation and the amp each work 31 samples late, so what goes into them is read that much ahead from disk. Everything still comes out on its frame, whatever the chains around it, and it adds no latency to playing a song.
 - **Editing while it plays:** what is added, moved, bypassed or removed fades, and other parts are not touched.
 - **Endings:** a render goes on until echoes and reverbs have died away. A stop or a locate empties them.
 - **Without effects**, or with all of them bypassed, a song sounds bit for bit as before.
@@ -308,7 +308,7 @@ cargo run -p daw-cli -- project effects "River.songproj" # what there is, with i
 cargo run -p daw-cli -- project effects "River.songproj" set --id 41 --blend 700
 ```
 
-The units, and what each setting means, are in [`docs/SONGPROJ_FORMAT.md`](docs/SONGPROJ_FORMAT.md#effects). There is no UI for it, and nobody has listened to it. The amps, cabinets, convolution reverb, drum gate, transient shaper and modulation cannot be used in songs yet, effects cannot change over a song, and there are none on the master.
+The units, and what each setting means, are in [`docs/SONGPROJ_FORMAT.md`](docs/SONGPROJ_FORMAT.md#effects). There is no UI for it, and nobody has listened to it. The cabinet and the convolution reverb cannot be used in songs yet, as a song has no place for their impulse responses; so an amp in a song is heard without a speaker, bright and buzzy. A wave set in Hz starts at its top wherever playback starts, effects cannot change over a song, and there are none on the master.
 
 ### Notes and instruments in songs (P3.4, headless)
 
@@ -435,7 +435,7 @@ cargo run -p daw-cli -- amp --input guitar-di.wav --output test-renders/guitar-c
   --kind crunch --gain 5 --treble -2 --match
 ```
 
-These are simple stages voiced for a purpose, not models of particular amps: there is no sagging power supply, hum or noise, and no reverb or tremolo. High gain also brings up the noise of the recording. At full gain, wrong notes from tones up to 4.7 kHz at -12 dBFS stay at least 88 dB below them. An amp takes 2 to 3% of one core at 48 kHz on a Linux VM. It has no blend of its own yet. The voicing was set by judgment, **nobody has listened to it**, and it has not been tried with a real guitar or bass. **No song can use it yet.**
+These are simple stages voiced for a purpose, not models of particular amps: there is no sagging power supply, hum or noise, and no reverb or tremolo. High gain also brings up the noise of the recording. At full gain, wrong notes from tones up to 4.7 kHz at -12 dBFS stay at least 88 dB below them. An amp takes 2 to 3% of one core at 48 kHz on a Linux VM. It has no blend of its own; in a song it gets one. The voicing was set by judgment, **nobody has listened to it**, and it has not been tried with a real guitar or bass. It can be used in [songs](#effects-in-songs-p43-headless).
 
 ### The de-esser (P4.3, headless)
 
@@ -461,7 +461,7 @@ cargo run -p daw-cli -- drum-gate --input snare.wav --output test-renders/snare-
   --threshold -24 --most 30 --key-low-cut 120 --key-high-cut 2000
 ```
 
-It has only met synthetic drums so far, and nobody has judged it by ear. It listens to its own microphone only: another drum cannot open or close it. **No song can use it yet.**
+It has only met synthetic drums so far, and nobody has judged it by ear. It listens to its own microphone only: another drum cannot open or close it. It can be used in [songs](#effects-in-songs-p43-headless).
 
 ### The transient shaper (P4.3, headless)
 
@@ -475,7 +475,7 @@ cargo run -p daw-cli -- transient --input snare.wav --output test-renders/snare-
   --attack 9 --sustain -8 --output-gain -6
 ```
 
-Turned up, the front of a hit gets a higher peak: there is no limiter in it. Turned up, the tail also brings up whatever bleed is under it. Following every rise at once gives a swelling tone faint overtones: with a 300 Hz tone swelling by 18 dB five times a second, what they add above 8 kHz peaks 53 to 63 dB below it, the most at the highest settings. It has only met synthetic drums so far, and nobody has judged it by ear. **No song can use it yet.**
+Turned up, the front of a hit gets a higher peak: there is no limiter in it. Turned up, the tail also brings up whatever bleed is under it. Following every rise at once gives a swelling tone faint overtones: with a 300 Hz tone swelling by 18 dB five times a second, what they add above 8 kHz peaks 53 to 63 dB below it, the most at the highest settings. It has only met synthetic drums so far, and nobody has judged it by ear. It can be used in [songs](#effects-in-songs-p43-headless).
 
 ### The channel reverb (P4.3, headless)
 
@@ -544,7 +544,7 @@ cargo run -p daw-cli -- modulate --kind tremolo --input guitar.wav \
   --output test-renders/guitar-tremolo.wav --note 1/8 --bpm 96 --depth 0.6
 ```
 
-The command takes the start of the file as a beat, has one tempo for the whole file and does not read a song's tempo map. The slowest note is a dotted half; anything slower has to be set in Hz. The chorus's second voice loses some of the highest treble. Nobody has judged the defaults by ear. **No song can use it yet.**
+The command takes the start of the file as a beat, has one tempo for the whole file and does not read a song's tempo map. The slowest note is a dotted half; anything slower has to be set in Hz. The chorus's second voice loses some of the highest treble. Nobody has judged the defaults by ear. In [songs](#effects-in-songs-p43-headless), all three follow the tempo map.
 
 ### The strobe tuner (P4.3, headless)
 
@@ -571,7 +571,7 @@ cargo run -p daw-cli -- gain --input snare-bottom.wav \
   --output test-renders/snare-bottom-flipped.wav --gain -3 --invert both
 ```
 
-It flips polarity only: it does not shift a microphone in time or turn its phase by part of a cycle. There is no limiter in it. **No song can use it yet.**
+It flips polarity only: it does not shift a microphone in time or turn its phase by part of a cycle. There is no limiter in it. It can be used in [songs](#effects-in-songs-p43-headless).
 
 ### The streaming multi-sampler (P3.5, headless)
 

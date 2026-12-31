@@ -192,11 +192,11 @@ fn effects_never_allocate() {
         let mut left = vec![0.0_f32; 3000];
         let mut right = vec![0.0_f32; 3000];
         let mut heard = 0.0_f32;
-        for turn in 0..80_usize {
+        for turn in 0..160_usize {
             let owner = owners[turn % 3];
             match turn % 8 {
                 1 => {
-                    let kind = EffectKind::ALL[turn / 8 % 6];
+                    let kind = EffectKind::ALL[turn / 8 % EffectKind::ALL.len()];
                     rig.effect(owner, kind, &[]);
                 }
                 2 => rig.chain(owner).rotate_left(1),
