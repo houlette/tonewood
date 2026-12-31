@@ -16,8 +16,12 @@ impl Drop for Temp {
 }
 
 fn phase(song: &str) -> (bool, String) {
+    project(&["phase", song])
+}
+
+fn project(args: &[&str]) -> (bool, String) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_daw-cli"));
-    let output = command.args(["project", "phase", song]).output().unwrap();
+    let output = command.arg("project").args(args).output().unwrap();
     let said = [output.stdout, output.stderr].concat();
     let said = String::from_utf8_lossy(&said).into_owned();
     (output.status.success(), said)
@@ -85,6 +89,25 @@ fn it_says_which_microphone_is_late_and_what_it_costs() {
     ] {
         assert!(said.contains(line), "{line}: {said}");
     }
+
+    // What it says to do, done, is all it takes.
+    let (_, remedy) = said.split_once("To put it right: lanes ... ").unwrap();
+    let remedy: Vec<&str> = remedy.lines().next().unwrap().split(' ').collect();
+    assert_eq!(remedy[3..], ["--shift", "-48"]);
+    let (ok, said) = project(&[&["lanes", song][..], &remedy].concat());
+    assert!(ok && said.contains("48 frames earlier"), "{said}");
+    let (_, said) = phase(song);
+    assert!(said.contains("in step; 0.0 dB is lost"), "{said}");
+    let turn = ["lanes", song, "set", "--id", remedy[2], "--turned-over"];
+    let (ok, said) = project(&[&turn[..], &["yes"]].concat());
+    assert!(
+        ok && said.contains("turned over, 48 frames earlier"),
+        "{said}"
+    );
+    assert!(phase(song).1.contains("upside down"));
+    assert!(!project(&[&turn[..], &["maybe"]].concat()).0);
+    let far = ["lanes", song, "set", "--id", remedy[2], "--shift", "9601"];
+    assert!(!project(&far).0);
 
     std::fs::remove_file(bundle.join("Audio/Body.wav")).unwrap();
     let (ok, said) = phase(song);

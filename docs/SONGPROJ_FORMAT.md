@@ -44,6 +44,9 @@ when empty, `note_clips`.
   `high`, `mid` or `low`. An unknown one is kept. It may have a `pan` within its
   part, in the part's units; left out, its voice decides (see
   [How a song plays](#how-a-song-plays)).
+- A lane may be `turned_over`, `true` or left out, and have `shift_frames`,
+  -9600 to 9600 or left out for 0. Both line up two microphones of one
+  performance.
 - A part or lane may have `effects`, left out when empty; see
   [Effects](#effects).
 - A part or lane may have an `instrument`; see
@@ -376,6 +379,12 @@ While a double or a harmony is recorded, playback can turn the other doubles and
 harmonies of its part down by 9 dB for whoever is singing. The lead and the lane
 itself stay as they are. That is never stored in the song, and not in a render
 unless asked for.
+
+**Lined-up lanes.** The clips of a lane with `shift_frames` play that many frames
+later than their positions say, or earlier if negative, and those of a lane that
+is `turned_over` with every sample negated. Both come before the lane's effects
+and leave its notes alone. Neither moves the start of the song: of a clip pulled
+to before it, that much is not heard.
 
 **Effects.** A lane's effects work on the sum of its clips and notes, before its blend and pan; a
 part's on the sum of its lanes and what is in none. Those that work late are fed

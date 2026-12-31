@@ -3,9 +3,9 @@
 
 use std::path::Path;
 
-use tonewood_dsp::{PhaseReport, PhaseVerdict};
+use tonewood_dsp::{compute_null_report, PhaseReport, PhaseVerdict, DEFAULT_NULL_GATE_DBFS};
 use tonewood_playback::phase_check;
-use tonewood_project::{Op, Position, Song};
+use tonewood_project::{Op, Position, Project, Song};
 
 use crate::graph_checks::GraphCheck;
 use crate::playback_checks::{add_clip, new_song, noise, open, render, saved, take};
@@ -71,6 +71,28 @@ fn check_against(dir: &Path) -> Outcome {
     ))
 }
 
+/// The same, put right as the check says and saved.
+fn check_remedy(dir: &Path) -> Outcome {
+    let neck = noise(1, FRAMES);
+    let heard = |i: usize| i.checked_sub(44).map_or(0.0, |i| -neck[i]);
+    let body: Vec<f32> = (0..FRAMES).map(heard).collect();
+    let bundle = dir.join("Play.songproj");
+    let song = two_lanes(dir, [neck.clone(), body])?;
+    let check = phase_check(&bundle, &song).map_err(text)?;
+    let pair = check.pairs.first().ok_or("nothing compared")?;
+    let mut p = Project::open(&bundle).map_err(text)?;
+    p.apply("Lined up", &pair.remedy(&song)).map_err(text)?;
+    let song = saved(p)?;
+    let (mut player, mut audio) = open(&bundle, &song, 0)?;
+    let [mix, _] = render(&mut player, &mut audio, 512)?;
+    // The last frames of the neck have no counterpart.
+    let both = FRAMES - 44;
+    let twice: Vec<f32> = neck[..both].iter().map(|x| 2.0 * x).collect();
+    let null = compute_null_report(&twice, &mix[..both]);
+    ensure(null.passes_gate(DEFAULT_NULL_GATE_DBFS), "no null")?;
+    Ok("turned over and 44 frames earlier: exactly twice one microphone".into())
+}
+
 fn check_apart(dir: &Path) -> Outcome {
     let song = two_lanes(dir, [noise(1, FRAMES), noise(2, FRAMES)])?;
     let found = report(dir, &song)?;
@@ -84,6 +106,7 @@ fn check_apart(dir: &Path) -> Outcome {
 pub fn run_phase_checks() -> Vec<GraphCheck> {
     vec![
         run("phase_two_microphones", check_against),
+        run("phase_put_right", check_remedy),
         run("phase_two_performances", check_apart),
     ]
 }

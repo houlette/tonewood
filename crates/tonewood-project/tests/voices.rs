@@ -150,6 +150,34 @@ fn voices_are_stored_by_name_and_unknown_ones_are_kept() {
 }
 
 #[test]
+fn how_a_lane_is_lined_up_is_stored_only_if_it_is() {
+    let t = Temp::new("lanes-lined-up");
+    let (mut p, lanes) = stack(&t, &[None, None]);
+    let lane = lanes[1];
+    let shift = |frames| Op::SetLaneShift { lane, frames };
+    p.apply("Shift", &[shift(9601)]).expect_err("too far");
+    p.apply("Shift", &[shift(-9601)]).expect_err("too far");
+    let turned_over = true;
+    let ops = [Op::SetLaneTurnedOver { lane, turned_over }, shift(-44)];
+    p.apply("Line up", &ops).expect("line up");
+    p.close(WAIT).expect("close");
+    let file = fs::read(t.song().join("project.json")).expect("read");
+    let json: Value = serde_json::from_slice(&file).expect("json");
+    let stored = &json["song"]["parts"][0]["lanes"];
+    assert!(stored[0].get("turned_over").is_none() && stored[0].get("shift_frames").is_none());
+    assert_eq!(stored[1]["turned_over"], json!(true));
+    assert_eq!(stored[1]["shift_frames"], json!(-44));
+    let mut p = Project::open(t.song()).expect("open");
+    let lined_up = |p: &Project| {
+        let lane = &p.song().parts[0].lanes[1];
+        (lane.turned_over, lane.shift_frames)
+    };
+    assert_eq!(lined_up(&p), (true, -44));
+    p.undo().expect("undo");
+    assert_eq!(lined_up(&p), (false, 0));
+}
+
+#[test]
 fn the_app_sends_them_as_json() {
     let op = |json: Value| serde_json::from_value::<Op>(json);
     let set = |voice| Op::SetLaneVoice { lane: 9, voice };
@@ -160,6 +188,21 @@ fn the_app_sends_them_as_json() {
     op(json!({"set_lane_voice": {"lane": 9, "voice": "whistle"}})).expect_err("unknown");
     // Left out it is a mistake, not "none".
     op(json!({"set_lane_voice": {"lane": 9}})).expect_err("missing");
+    let json = json!({"set_lane_turned_over": {"lane": 9, "turned_over": true}});
+    let turned_over = true;
+    assert_eq!(
+        op(json).expect("over"),
+        Op::SetLaneTurnedOver {
+            lane: 9,
+            turned_over
+        }
+    );
+    let json = json!({"set_lane_shift": {"lane": 9, "frames": -44}});
+    let frames = -44;
+    assert_eq!(
+        op(json).expect("shift"),
+        Op::SetLaneShift { lane: 9, frames }
+    );
     let json = json!({"set_lane_pan": {"lane": 9, "pan": null}});
     assert_eq!(
         op(json).expect("pan"),

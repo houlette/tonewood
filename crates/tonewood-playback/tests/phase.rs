@@ -5,7 +5,7 @@ mod common;
 use common::{noise, Random, Rig, TICK};
 use tonewood_dsp::PhaseVerdict;
 use tonewood_playback::{phase_check, PhaseCheck, PhasePair, ProblemKind};
-use tonewood_project::Id;
+use tonewood_project::{Id, Op};
 
 const FRAMES: usize = 200_000;
 
@@ -62,6 +62,62 @@ fn it_goes_by_where_the_clips_lie() {
     rig.song.clips[1].length_frames -= 100;
     let report = only(&check(&rig)).report.expect("enough");
     assert_eq!(report.verdict(), PhaseVerdict::TurnOver);
+}
+
+#[test]
+fn its_remedy_puts_the_song_right() {
+    let (mut rig, lanes, takes) = two_mics("remedy", 60, -1.0);
+    rig.clip(1, Some(lanes[0]), takes[0], 40);
+    rig.clip(1, Some(lanes[1]), takes[1], 40);
+    // Whatever was set before counts too.
+    rig.song.parts[1].lanes[1].shift_frames = 25;
+    let power = |rig: &Rig| {
+        let [left, _] = rig.render(common::config(), 512);
+        left.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>()
+    };
+    let before = power(&rig);
+    let remedy = only(&check(&rig)).remedy(&rig.song);
+    let lane = lanes[1];
+    let turn = Op::SetLaneTurnedOver {
+        lane,
+        turned_over: true,
+    };
+    let line_up = Op::SetLaneShift { lane, frames: -60 };
+    assert_eq!(remedy, [turn, line_up]);
+    let second = &mut rig.song.parts[1].lanes[1];
+    (second.turned_over, second.shift_frames) = (true, -60);
+    let found = check(&rig);
+    let report = only(&found).report.expect("enough");
+    assert_eq!(report.verdict(), PhaseVerdict::InStep);
+    assert!(report.lost_db < 0.01, "{report:?}");
+    assert_eq!(only(&found).remedy(&rig.song), []);
+    // Noise of the two used to add up at random; now it doubles.
+    let gained = 10.0 * (power(&rig) / before).log10();
+    assert!((gained - 3.0).abs() < 0.3, "{gained}");
+
+    // Too far to move as a whole.
+    rig.song.parts[1].lanes[1].shift_frames = -9_600;
+    rig.song.clips[1].at.tick += 9_600 / TICK;
+    let pair = only(&check(&rig)).clone();
+    assert_eq!(pair.remedy(&rig.song), []);
+}
+
+#[test]
+fn a_shifted_lane_plays_all_of_itself_and_the_song_starts_where_it_did() {
+    let (mut rig, lanes, takes) = two_mics("start", 0, 1.0);
+    rig.clip(1, Some(lanes[1]), takes[1], 4);
+    let plain = rig.render(common::config(), 512)[0].clone();
+    let lane = &mut rig.song.parts[1].lanes[1];
+    (lane.shift_frames, lane.turned_over) = (30, true);
+    let moved = rig.render(common::config(), 512)[0].clone();
+    let at = 4 * TICK as usize;
+    for (i, x) in plain[at..at + FRAMES].iter().enumerate() {
+        assert_eq!(moved[at + 30 + i], -x, "{i}");
+    }
+    // Pulled over the start of the song, what is before it is not heard.
+    rig.song.parts[1].lanes[1].shift_frames = -120;
+    let early = rig.render(common::config(), 512)[0].clone();
+    assert_eq!(early[0], -plain[120]);
 }
 
 #[test]

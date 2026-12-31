@@ -725,6 +725,7 @@ fn print_usage() {
                                   [add --part <NAME> --name <NAME>] [set --id <ID>]\n\
                                   [--voice lead|double|high|mid|low|none]\n\
                                   [--pan -1000..1000|auto] [--blend 0-1000]\n\
+                                  [--turned-over yes|no] [--shift <FRAMES LATER>]\n\
            daw-cli project phase <NAME.songproj>\n\
            daw-cli project instrument --kinds\n\
            daw-cli project instrument <NAME.songproj>\n\

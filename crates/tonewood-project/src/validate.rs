@@ -170,6 +170,8 @@ pub(crate) fn validate(song: &Song) -> Check {
             name("a lane", &lane.name)?;
             range("blend", lane.blend.into(), 0, 1000)?;
             range("pan", lane.pan.unwrap_or(0).into(), -1000, 1000)?;
+            let most = i64::from(MAX_LANE_SHIFT);
+            range("a lane's shift", lane.shift_frames.into(), -most, most)?;
             if let Some(voice) = &lane.voice {
                 name("a voice", voice)?;
             }

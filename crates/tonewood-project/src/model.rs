@@ -52,8 +52,15 @@ pub const MAX_PARTS: usize = 8;
 /// The most a part steps back to make room, in thousandths.
 pub const MAX_MAKE_ROOM: i32 = 600;
 
+/// The furthest a lane is moved against the others, in frames: 200 ms at 48 kHz.
+pub const MAX_LANE_SHIFT: i32 = 9600;
+
 fn is_false(b: &bool) -> bool {
     !b
+}
+
+fn is_zero(n: &i32) -> bool {
+    *n == 0
 }
 
 /// Root of `project.json`.
@@ -239,6 +246,13 @@ pub struct Lane {
     /// voice decides; see [`Part::lane_pans`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pan: Option<i32>,
+    /// Whether its recordings are heard upside down, pulling where they push.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub turned_over: bool,
+    /// How much later its recordings are heard than their clips say, or
+    /// earlier if negative, in frames. For a microphone further away.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub shift_frames: i32,
     /// What plays its notes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instrument: Option<Instrument>,

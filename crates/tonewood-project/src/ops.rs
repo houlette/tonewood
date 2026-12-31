@@ -175,6 +175,17 @@ pub enum Op {
         lane: Id,
         pan: Option<i32>,
     },
+    /// Turns the recordings of a lane upside down, or back.
+    SetLaneTurnedOver {
+        lane: Id,
+        turned_over: bool,
+    },
+    /// Has the recordings of a lane heard this many frames later than their
+    /// clips say, or earlier if negative.
+    SetLaneShift {
+        lane: Id,
+        frames: i32,
+    },
     RemoveLane {
         lane: Id,
     },
@@ -905,6 +916,8 @@ pub(crate) fn perform(
                 blend: 500,
                 voice: None,
                 pan: None,
+                turned_over: false,
+                shift_frames: 0,
                 instrument: None,
                 effects: Vec::new(),
                 extra: Extra::new(),
@@ -916,6 +929,11 @@ pub(crate) fn perform(
             lane(song, l)?.voice = voice.map(|v| v.name().to_string());
         }
         Op::SetLanePan { lane: l, pan } => lane(song, l)?.pan = pan,
+        Op::SetLaneTurnedOver {
+            lane: l,
+            turned_over,
+        } => lane(song, l)?.turned_over = turned_over,
+        Op::SetLaneShift { lane: l, frames } => lane(song, l)?.shift_frames = frames,
         Op::RemoveLane { lane: l } => {
             let notes = song.note_clips.iter().any(|c| c.lane == Some(l));
             if notes || song.clips.iter().any(|c| c.lane == Some(l)) {
