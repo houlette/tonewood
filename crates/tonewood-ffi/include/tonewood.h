@@ -182,7 +182,7 @@
 // Saving would replace a file this bridge has not loaded. Load it first.
 #define TONEWOOD_CODE_ALIAS_NOT_LOADED 28
 
-// The song has recordings at another sample rate than the device's.
+// The song has recordings at a sample rate that is not supported.
 #define TONEWOOD_CODE_SONG_RATE 29
 
 // The song cannot be played for another reason.

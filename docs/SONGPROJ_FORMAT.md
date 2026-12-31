@@ -357,8 +357,11 @@ together are its words. How they are typed as text is described in
 in the arrangement; a clip counted from the song start always does. It starts
 on the timeline's sample for its position and plays `length_frames` of its
 take from `source_offset_frames`, unstretched, even past its section's end. A
-pickup before the song starts at a negative frame. There is no resampling:
-every take that plays must be at the playback rate. A mono take feeds both
+pickup before the song starts at a negative frame. A take at
+another rate than the song is played at is converted. Its clips lie where they
+would at the take's own rate, and all their frames, fades and a lane's
+`shift_frames` are counted at that rate, so what meets there meets at any rate.
+Only 44.1, 48, 88.2 and 96 kHz can be played. A mono take feeds both
 sides; of more than two channels the first two play.
 
 **Sources.** Each lane is a source, and so are a part's clips without a lane.

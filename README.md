@@ -69,7 +69,7 @@ RTSAN_ENABLE=1 cargo test --workspace --all-targets
 # mode, MIDI timing,
 # .songproj round trip, undo across restarts, torn journal, newer format,
 # tempo map round trip, curves, odd bars, block size, cues off the mains,
-# song playback null, clip placement, crossfade power, locate,
+# song playback null, takes at another sample rate, clip placement, crossfade power, locate,
 # click-free play/stop/locate, voices of a vocal stack in place and stepping back,
 # two microphones against each other and lined up again, a song and a take through the app bridge, 1000 clips, studio room, making room,
 # EQ curves, null, dynamics and automation, spectrum levels and masking,
@@ -278,7 +278,7 @@ To judge "+ Make Room For..." and the studio rooms by ear, build a page that pla
 cargo run --release -p tonewood-playback --example room_listening_test
 ```
 
-The app plays songs through it, from frame 0 on, but has no controls for the mix yet, and **none of it has been heard on an audio interface**. There is no resampling, and the Space control and looping are not applied; `project render` says which of the stored settings it left out. On macOS only its automated tests run. `./scripts/verify-p4-1.sh` runs its gates.
+The app plays songs through it, from frame 0 on, but has no controls for the mix yet, and **none of it has been heard on an audio interface**. A recording at another rate than the interface runs at is converted while it is read from disk, with the filter that export uses; new takes still have to be at the rate of the song's others. The Space control and looping are not applied; `project render` says which of the stored settings it left out. On macOS only its automated tests run. `./scripts/verify-p4-1.sh` runs its gates.
 
 ```bash
 cargo run -p daw-cli -- project render "River.songproj" --out test-renders/river.wav --bit-depth 24

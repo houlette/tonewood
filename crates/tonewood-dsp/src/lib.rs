@@ -38,6 +38,7 @@ pub mod organ;
 mod oversample;
 pub mod pcm_file;
 pub mod phase;
+pub mod rate_converter;
 mod resample;
 pub mod reverb;
 pub mod rotary;
@@ -123,6 +124,7 @@ pub use organ::{
 };
 pub use pcm_file::{PcmContainer, PcmWriter};
 pub use phase::{PhaseMeter, PhaseReport, PhaseVerdict};
+pub use rate_converter::RateConverter;
 pub use reverb::ComfortReverb;
 pub use rotary::{
     RotarySpeaker, RotarySpeed, DRUM_HZ, DRUM_SECS, HORN_HZ, HORN_SECS, ROTARY_CROSSOVER_HZ,

@@ -260,43 +260,38 @@ fn a_song_given_again_at_once_still_plays() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// As headphones that run at 44.1 kHz only do with a song made at 48.
+#[test]
+fn a_song_plays_on_a_device_at_another_rate() {
+    let dir = temp("play_rate");
+    let audio = recording(48_000);
+    let song = Song::open(&recorded_song(&dir, "Other", &audio, SampleRate::Hz48000));
+    let song = song.expect("open");
+    let bridge = speakers();
+    bridge.ok(bridge.close());
+    bridge.ok(bridge.open_request(TONEWOOD_SIMULATED_UID, 44_100, 128, &[]));
+    bridge.ok(give(&bridge, song.0));
+    let told = bridge.wait_event(TONEWOOD_EVENT_SONG);
+    assert_eq!((told.code, told.value0), (TONEWOOD_CODE_OK, 0));
+    bridge.ok(bridge.play());
+    bridge.wait_status("the recording", |s| {
+        s.waiting == 0 && s.transport_frame > SETTLED && s.output_peak[0] > 0.01
+    });
+    drop(bridge);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn what_cannot_be_played_is_told() {
     let dir = temp("play_refused");
     let audio = recording(48_000);
     let bridge = speakers();
-
-    // Recorded at another rate: the click plays on its own.
-    let slow = Song::open(&recorded_song(&dir, "Slow", &audio, SampleRate::Hz44100));
-    let slow = slow.expect("open");
-    bridge.ok(give(&bridge, slow.0));
-    let refused = bridge.wait_event(TONEWOOD_EVENT_SONG);
-    assert_eq!(refused.code, TONEWOOD_CODE_SONG_RATE);
-    assert!(
-        text(&refused.text).contains("48000"),
-        "{}",
-        text(&refused.text)
-    );
-    bridge.ok(bridge.play());
-    bridge.wait_status("playing", |s| s.waiting == 0 && s.transport_frame > 1_000);
-    bridge.ok(bridge.stop());
-    // At its own rate it plays, without being given again.
-    bridge.ok(bridge.close());
-    bridge.ok(bridge.open_request(TONEWOOD_SIMULATED_UID, 44_100, 128, &[]));
-    assert_eq!(
-        bridge.wait_event(TONEWOOD_EVENT_SONG).code,
-        TONEWOOD_CODE_OK
-    );
-    bridge.ok(bridge.close());
-
     let file = recorded_song(&dir, "Lost", &audio, SampleRate::Hz48000);
     let pool = file.join("Audio");
     for entry in std::fs::read_dir(&pool).expect("pool") {
         std::fs::remove_file(entry.expect("entry").path()).expect("remove");
     }
     let lost = Song::open(&file).expect("open");
-    bridge.open(&[]);
-    bridge.wait_event(TONEWOOD_EVENT_SONG);
     bridge.ok(give(&bridge, lost.0));
     let told = bridge.wait_event_with(|e| e.kind == TONEWOOD_EVENT_SONG && e.value0 > 0, || {});
     assert_eq!(

@@ -1,6 +1,7 @@
 //! What a song plays: each source's clips placed in frames, checked against
 //! the audio pool. Built off the audio thread, and again after an edit.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, Metadata};
@@ -9,7 +10,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use tonewood_dsp::{read_bwf_layout, SampleRate, StudioRoom, WavBitDepth};
+use tonewood_dsp::{read_bwf_layout, RateConverter, SampleRate, StudioRoom, WavBitDepth};
 use tonewood_kernel::GraphError;
 use tonewood_project::instruments::Sound;
 use tonewood_project::model::{Clip, Instrument, Lane, NoteClip, Take};
@@ -25,7 +26,8 @@ use crate::notes::{self, NoteTrack};
 pub enum PlaybackError {
     /// The arrangement's timeline could not be built.
     Timeline(String),
-    /// Takes not at the playback rate, described for the musician.
+    /// Takes at a rate that cannot be played, or not together, described for the
+    /// musician.
     Rate(String),
     Graph(GraphError),
 }
@@ -120,17 +122,26 @@ pub(crate) struct AudioFile {
     pub name: String,
     pub identity: Identity,
     pub data_offset: u64,
+    pub frames: u64,
     pub channels: usize,
     pub bit_depth: WavBitDepth,
 }
 
-/// A clip in frames.
+/// A clip in frames. What is said to be in the take's own are at its rate, from
+/// the start of the song at that rate, so that what lies end to end there does
+/// so at any other rate too.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ScheduledClip {
     pub id: Id,
     pub file: String,
+    /// The first frame of the song that has it, and how many do.
     pub start: i64,
     pub length: i64,
+    /// `None` if the take is at the rate of the song.
+    pub converter: Option<&'static RateConverter>,
+    /// In the take's own frames, like all that follow.
+    pub take_start: i64,
+    pub take_length: i64,
     /// Where in the take the clip starts.
     pub offset: u64,
     pub fade_in: i64,
@@ -146,15 +157,28 @@ impl ScheduledClip {
         self.start + self.length
     }
 
-    /// Clip gain and fades at `at` frames into the clip.
-    pub fn gain_at(&self, at: i64) -> f64 {
+    /// Which frame of the take plays at `frame` of the song, or the last one
+    /// before that, and how many places of the converter it is past it.
+    pub fn place(&self, frame: i64) -> (i64, usize) {
+        let (at, place) = self.converter.map_or((frame, 0), |c| c.place(frame));
+        (at - self.take_start + self.offset as i64, place)
+    }
+
+    /// Clip gain and fades at `frame` of the song.
+    pub fn gain_at(&self, frame: i64) -> f64 {
+        let (at, place) = self.place(frame);
+        let part = self
+            .converter
+            .map_or(0.0, |c| place as f64 / c.places() as f64);
+        let at = (at - self.offset as i64) as f64 + part;
+        let (fade_in, fade_out) = (self.fade_in as f64, self.fade_out as f64);
         let mut gain = f64::from(self.gain);
-        if at < self.fade_in {
-            gain *= fade_gain(at as f64 / self.fade_in as f64);
+        if at < fade_in {
+            gain *= fade_gain(at / fade_in);
         }
-        let left = self.length - at;
-        if left < self.fade_out {
-            gain *= fade_gain(left as f64 / self.fade_out as f64);
+        let left = self.take_length as f64 - at;
+        if left < fade_out {
+            gain *= fade_gain(left / fade_out);
         }
         gain
     }
@@ -261,36 +285,31 @@ pub(crate) fn check_file(bundle: &Path, take: &Take) -> Result<AudioFile, Proble
         name: take.file.clone(),
         identity: Identity::of(&found),
         data_offset: layout.data_offset,
+        frames: layout.frames,
         channels: usize::from(layout.spec.channels),
         bit_depth: layout.spec.bit_depth,
     })
 }
 
-/// The rate to play at: the one asked for, else the takes' own, else 48 kHz.
-/// There is no resampling, so every take must be at it.
+/// The rate to play at: the one asked for, else that of the first take, else 48
+/// kHz. Takes at another one are converted, but it has to be one of those that
+/// Tonewood records at.
 fn playback_rate(takes: &[&Take], asked: Option<SampleRate>) -> Result<SampleRate, PlaybackError> {
-    let hz = asked
-        .map(SampleRate::as_hz)
-        .or_else(|| takes.first().map(|t| t.sample_rate))
-        .unwrap_or(48_000);
-    let rate = SampleRate::try_from_hz(hz).ok();
     let others: Vec<String> = takes
         .iter()
-        .filter(|t| rate.is_none() || t.sample_rate != hz)
+        .filter(|t| SampleRate::try_from_hz(t.sample_rate).is_err())
         .map(|t| format!("{:?} ({} Hz)", t.name, t.sample_rate))
         .collect();
-    match rate {
-        Some(rate) if others.is_empty() => Ok(rate),
-        Some(_) => Err(PlaybackError::Rate(format!(
-            "cannot play at {hz} Hz: Tonewood does not resample yet, and these takes are at \
-             another rate: {}",
+    if !others.is_empty() {
+        return Err(PlaybackError::Rate(format!(
+            "these takes are at a sample rate that Tonewood does not support: {}",
             others.join(", ")
-        ))),
-        None => Err(PlaybackError::Rate(format!(
-            "cannot play at {hz} Hz, which is not a supported rate: {}",
-            others.join(", ")
-        ))),
+        )));
     }
+    let own = takes.first().map(|t| t.sample_rate);
+    Ok(asked
+        .or_else(|| SampleRate::try_from_hz(own?).ok())
+        .unwrap_or_default())
 }
 
 /// Stored settings that change the sound and are not evaluated yet.
@@ -344,6 +363,16 @@ pub(crate) fn schedule(
     let rate = playback_rate(&takes, asked)?;
     let timeline = Timeline::new(song, arrangement, rate).map_err(PlaybackError::Timeline)?;
     let map = timeline.map();
+    // A clip lies where it does at the rate of its take.
+    let mut timelines: BTreeMap<u32, Timeline> = BTreeMap::new();
+    for take in &takes {
+        if let (Entry::Vacant(new), Ok(own)) = (
+            timelines.entry(take.sample_rate),
+            SampleRate::try_from_hz(take.sample_rate),
+        ) {
+            new.insert(Timeline::new(song, arrangement, own).map_err(PlaybackError::Timeline)?);
+        }
+    }
 
     let files: BTreeMap<Id, (&Take, Result<Arc<AudioFile>, ProblemKind>)> = takes
         .iter()
@@ -372,13 +401,27 @@ pub(crate) fn schedule(
         };
         let lane = clip.lane.and_then(|id| lanes.get(&id));
         let turned_over = lane.is_some_and(|l| l.turned_over);
-        let clip_start = map.sample_of(tick);
+        let (Some(own), Ok(own_rate)) = (
+            timelines.get(&take.sample_rate),
+            SampleRate::try_from_hz(take.sample_rate),
+        ) else {
+            continue;
+        };
+        let converter = RateConverter::between(own_rate, rate);
+        let in_song = |frame: i64| converter.map_or(frame, |c| c.first_from(frame));
+        let placed = own.map().sample_of(tick);
+        let take_start = placed + lane.map_or(0, |l| i64::from(l.shift_frames));
+        let take_length = clip.length_frames as i64;
+        let clip_start = in_song(take_start);
         let gain = gain_from_centi_db(clip.gain_centi_db);
         let scheduled = ScheduledClip {
             id: clip.id,
             file: take.file.clone(),
-            start: clip_start + lane.map_or(0, |l| i64::from(l.shift_frames)),
-            length: clip.length_frames as i64,
+            start: clip_start,
+            length: in_song(take_start + take_length) - clip_start,
+            converter,
+            take_start,
+            take_length,
             offset: clip.source_offset_frames,
             fade_in: clip.fade_in_frames as i64,
             fade_out: clip.fade_out_frames as i64,
@@ -387,7 +430,7 @@ pub(crate) fn schedule(
         };
         // Lining lanes up does not move the start of the song, or of a file
         // made from it.
-        start = start.min(clip_start);
+        start = start.min(in_song(placed));
         let key = SourceKey {
             part: clip.part,
             lane: clip.lane,
