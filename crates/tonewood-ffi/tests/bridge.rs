@@ -337,11 +337,15 @@ fn refusals_report_their_reason() {
         bridge.open_request(sim, 22_050, 64, &[]),
         TONEWOOD_CODE_UNSUPPORTED_RATE,
     );
-    bridge.code(
-        bridge.open_request(sim, 48_000, 64, &[10]),
-        TONEWOOD_CODE_CHANNEL_OUT_OF_RANGE,
-    );
     assert_eq!(bridge.status().state, TONEWOOD_STATE_CLOSED);
+
+    // An input the device lacks keeps it from recording, not from opening.
+    bridge.open(&[0, 10]);
+    let missing = dir.join("missing.wav");
+    bridge.code(bridge.arm(&missing), TONEWOOD_CODE_CHANNEL_OUT_OF_RANGE);
+    assert!(!missing.exists());
+    bridge.ok(bridge.play());
+    bridge.ok(bridge.close());
 
     bridge.open(&[]);
     bridge.code(

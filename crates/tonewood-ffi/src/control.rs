@@ -172,6 +172,7 @@ fn record_error(error: &RecordError) -> Outcome {
     let code = match error {
         RecordError::Faulted(_) => TONEWOOD_CODE_FAULTED,
         RecordError::NoCaptureInputs => TONEWOOD_CODE_NO_CAPTURE_INPUTS,
+        RecordError::MissingCaptureInput => TONEWOOD_CODE_CHANNEL_OUT_OF_RANGE,
         RecordError::NotArmed => TONEWOOD_CODE_NOT_ARMED,
         RecordError::AlreadyArmed => TONEWOOD_CODE_ALREADY_ARMED,
         RecordError::NotApplied => TONEWOOD_CODE_NOT_APPLIED,
@@ -1198,6 +1199,10 @@ impl Control {
         let Some(open) = self.open.as_mut() else {
             return Some(not_open());
         };
+        // It takes no song any more, so there is none to wait for.
+        if let Some(fault) = open.fault {
+            return Some(refused(TONEWOOD_CODE_FAULTED, fault));
+        }
         if open.punch.is_some() {
             return Some(refused(TONEWOOD_CODE_BUSY, "a punch-in is already waiting"));
         }
@@ -1351,11 +1356,10 @@ impl Control {
         let start = Instant::now();
         loop {
             let controller = open.device.controller();
-            let unused = controller.awaiting_punch_in();
             match controller.disarm() {
                 Ok(()) => {
                     // The session removes an unused take's file.
-                    if unused {
+                    if !controller.has_take_file() {
                         open.take_path = None;
                     }
                     return ok();

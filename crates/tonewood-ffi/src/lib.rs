@@ -114,7 +114,9 @@ pub unsafe extern "C" fn tonewood_bridge_destroy(bridge: *mut TonewoodBridge) ->
 }
 
 /// Opens a device. `capture_inputs` are the 0-based input channels a take
-/// records, in file order; null is allowed if `capture_count` is 0.
+/// records, in file order; null is allowed if `capture_count` is 0. If the
+/// device lacks any of them, it opens all the same, but `tonewood_arm` answers
+/// `TONEWOOD_CODE_CHANNEL_OUT_OF_RANGE` and nothing is kept to be saved later.
 ///
 /// `uid` may also be `TONEWOOD_PAIR_PREFIX`, the UID of a device with outputs
 /// only, a line feed and the UID of a mic: the two are then used as one device,
