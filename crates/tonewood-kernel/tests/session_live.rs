@@ -21,6 +21,10 @@ type Given = (LivePlace, usize, Option<u32>);
 struct Told(SpscProducer<Given>);
 
 impl LiveAudio for Told {
+    fn late(&self) -> Option<usize> {
+        Some(7)
+    }
+
     fn process(
         &mut self,
         place: LivePlace,

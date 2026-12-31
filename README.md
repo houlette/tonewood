@@ -252,7 +252,7 @@ cargo run -p daw-cli -- project click "River.songproj" --out test-renders/headph
 - **MIDI** is cut so that it plays by itself: pedals, controllers, program and bend start as they were, a key already down at the start is left out, and what is still down at the end is let go.
 - **Memory:** 24 MB for each recording input at 48 kHz (125 seconds, five of them spare for copying), and 2 MB for 131,072 MIDI events. If more were played, the oldest are gone and the capture says so.
 
-The app keeps audio and notes with it (see "Keeping what you just played" above), corrected for the latency the interface reports. That covers the way in and out, so notes, which do not come in through the converters, land early by the way in: a few milliseconds.
+The app keeps audio and notes with it (see "Keeping what you just played" above), corrected for the latency the interface reports. Notes that the song's instrument played live land where they were heard, so they sound the same when played back, to within one of the song's ticks (0.5 ms at 120 bpm). Notes of a keyboard with a sound of its own land where the keys were struck.
 
 **Not there yet:** of the MIDI, only notes (but not a drum kit's, on channel 10), the sustain pedal and the mod wheel are used. The app cannot move, edit or choose an instrument for the notes yet. It has not run on an audio interface or with a MIDI keyboard.
 
@@ -354,7 +354,7 @@ cargo run -p daw-cli -- project render "River.songproj" --out test-renders/river
 
 The rules and units are in [`docs/SONGPROJ_FORMAT.md`](docs/SONGPROJ_FORMAT.md#notes-and-instruments).
 
-**Not done:** playing or recording from a keyboard, reading MIDI files, the piano roll and any other UI, and the sampler in songs. Settings cannot change over a song, and there is no pitch bend. After a live edit more than 60 seconds into a passage without a rest, or after a live locate more than 10 seconds into one, the sound may not continue exactly, which could click. Nobody has listened to it.
+**Not done:** recording notes with the Record button, reading MIDI files, the piano roll and any other UI, and the sampler in songs. Settings cannot change over a song, and there is no pitch bend. After a live edit more than 60 seconds into a passage without a rest, or after a live locate more than 10 seconds into one, the sound may not continue exactly, which could click. Nobody has listened to it.
 
 ### The channel EQ (P4.3, first headless part)
 
@@ -669,7 +669,7 @@ cargo run --release -p daw-cli -- organ --output test-renders/organ.wav --notes 
 cargo run --release -p daw-cli -- rotary --input guitar.wav --output test-renders/guitar-rotary.wav --speed fast
 ```
 
-Songs [can use it](#notes-and-instruments-in-songs-p34-headless), with the pedal or mod wheel for the rotor speed. **Not done:** reading MIDI files, playing from a keyboard, controller knobs, and any UI.
+Songs [can use it](#notes-and-instruments-in-songs-p34-headless), with the pedal or mod wheel for the rotor speed. **Not done:** reading MIDI files, controller knobs, and any UI.
 
 **Simpler than the instrument:** pure, equally loud wheels with no leakage or crosstalk; one wheel for each pedal drawbar; vibrato for the whole organ rather than per manual; percussion leaves the drawbars' volume alone; no cabinet or amplifier in the speaker. Speeds, inertia, decay times, vibrato depths and levels are chosen, not measured from an organ or a speaker, and nobody has listened to any of it.
 
@@ -705,7 +705,7 @@ cargo run --release -p daw-cli -- synth --output test-renders/pad.wav --preset p
 
 **Cost:** `verify` measures it. On a shared Linux VM, all 73 tines ringing took about 5% of one core, and so did 16 synth voices with five copies each.
 
-Songs [can use both](#notes-and-instruments-in-songs-p34-headless). **Not done:** playing from a keyboard or a MIDI file, and any UI. There is no pitch bend, mod wheel or glide between notes in the synth, and no volume control in either, so many hard notes can go over 0 dBFS.
+Songs [can use both](#notes-and-instruments-in-songs-p34-headless). **Not done:** playing from a MIDI file, and any UI. There is no pitch bend, mod wheel or glide between notes in the synth, and no volume control in either, so many hard notes can go over 0 dBFS.
 
 **Simpler than the instruments:** one pickup curve for tines and reeds, no tone bar beating against the tine, no hammer or damper noise, no amplifier or speaker (put `amp` after it for that). Decay times, hammer times, levels and presets are chosen, not measured, and nobody has listened to any of it.
 

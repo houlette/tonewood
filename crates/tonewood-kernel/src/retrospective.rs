@@ -37,7 +37,7 @@ const SPARE_SECONDS: u32 = 5;
 const MARKS: usize = 4096;
 /// Frame, song position (each in two halves).
 const MARK_WORDS: usize = 4;
-/// Frame (in two halves), message, port.
+/// Frame (in two halves), message, port with [`late_bits`].
 const EVENT_WORDS: usize = 4;
 /// What counts as playing: -50 dBFS, above a quiet room and below soft picking.
 const HEARD: f32 = 0.003_162;
@@ -186,6 +186,8 @@ pub struct RetrospectiveTap {
     /// Song position the next frame has if the transport goes on as it is;
     /// `None` before the first mark.
     expected: Option<u64>,
+    /// As in [`Self::heard_live`].
+    late: Option<usize>,
 }
 
 /// Copies out what was played. Cheap to clone, and usable after the tap has
@@ -216,11 +218,25 @@ pub fn retrospective(config: RetrospectiveConfig) -> (RetrospectiveTap, Retrospe
         shared: Arc::clone(&shared),
         frame: 0,
         expected: None,
+        late: None,
     };
     (tap, RetrospectiveReader { shared })
 }
 
+/// How late a key was heard, above the eight bits of its port.
+#[nonblocking]
+fn late_bits(late: Option<usize>) -> u32 {
+    late.map_or(0, |late| (late.min(0xFF_FFFE) as u32 + 1) << 8)
+}
+
 impl RetrospectiveTap {
+    /// Says how many frames after its event a key pushed from now on was heard
+    /// from an instrument played live, or that none played it.
+    #[nonblocking]
+    pub fn heard_live(&mut self, late: Option<usize>) {
+        self.late = late;
+    }
+
     /// Keeps `frames` of planar `inputs` (missing channels are silent) and the
     /// `events` within them. The last `moved` frames were played along with the
     /// song from `position` on; before them it stood still.
@@ -249,7 +265,8 @@ impl RetrospectiveTap {
             };
             let offset = (event.offset as usize).min(frames.saturating_sub(1));
             let [low, high] = halves(self.frame + offset as u64);
-            let words = [low, high, message, u32::from(event.port.0)];
+            let port = u32::from(event.port.0) | late_bits(self.late);
+            let words = [low, high, message, port];
             self.shared
                 .midi
                 .write(1, |_, w| words.get(w).copied().unwrap_or(0));
@@ -314,7 +331,13 @@ pub struct CapturedMidi {
     pub frame: usize,
     pub port: PortId,
     pub message: MidiMessage,
+    /// How many frames later an instrument played live let it be heard; `None`
+    /// if none did.
+    pub late: Option<usize>,
 }
+
+/// An event with its frame since the tap began.
+type Kept = (u64, PortId, MidiMessage, Option<usize>);
 
 /// MIDI's channel 10, counted from 0.
 const DRUMS: u8 = 9;
@@ -330,6 +353,8 @@ pub struct CapturedKey {
     pub frames: usize,
     pub key: u8,
     pub velocity: u8,
+    /// As in [`CapturedMidi`].
+    pub late: Option<usize>,
 }
 
 /// What was played, copied out.
@@ -373,9 +398,12 @@ impl RetrospectiveReader {
         let wanted = end - frames.min(self.longest()).min(end);
         let (start, words) = shared.audio.read(wanted, end);
         let (first_event, events) = shared.midi.read(0, shared.midi.done());
-        let events: Vec<(u64, PortId, MidiMessage)> = events
+        let events: Vec<Kept> = events
             .chunks_exact(EVENT_WORDS)
-            .filter_map(|w| Some((whole(w[0], w[1]), PortId(w[3] as u8), unpack(w[2])?)))
+            .filter_map(|w| {
+                let late = (w[3] >> 8).checked_sub(1).map(|late| late as usize);
+                Some((whole(w[0], w[1]), PortId(w[3] as u8), unpack(w[2])?, late))
+            })
             .collect();
         let midi_cut_short =
             first_event > 0 && events.first().map_or(true, |&(frame, ..)| frame >= start);
@@ -514,6 +542,7 @@ impl Retrospective {
                         frames: 0,
                         key,
                         velocity,
+                        late: event.late,
                     });
                     continue;
                 }
@@ -699,34 +728,35 @@ fn channel_of(message: MidiMessage) -> Option<u8> {
 }
 
 /// The events of `start..end` as something that can be played by itself.
-fn cut_midi(events: &[(u64, PortId, MidiMessage)], start: u64, end: u64) -> Vec<CapturedMidi> {
+fn cut_midi(events: &[Kept], start: u64, end: u64) -> Vec<CapturedMidi> {
     let mut channels = vec![Channel::NEW; MAX_MIDI_PORTS * 16];
     let index = |port: PortId, channel: u8| {
         usize::from(port.0) % MAX_MIDI_PORTS * 16 + usize::from(channel)
     };
     let first = events.partition_point(|&(frame, ..)| frame < start);
     let (before, within) = events.split_at(first);
-    for &(_, port, message) in before {
+    for &(_, port, message, _) in before {
         if let Some(channel) = channel_of(message) {
             channels[index(port, channel)].set(message);
         }
     }
     let each = || (0..MAX_MIDI_PORTS as u8).flat_map(|p| (0..16).map(move |c| (PortId(p), c)));
     let mut out = Vec::new();
-    let mut add = |frame: usize, port, message| {
+    let mut add = |frame: usize, port, message, late| {
         out.push(CapturedMidi {
             frame,
             port,
             message,
+            late,
         });
     };
     for (port, channel) in each() {
         for message in channels[index(port, channel)].messages(channel) {
-            add(0, port, message);
+            add(0, port, message, None);
         }
     }
     // Anything at `end` or later was played after the audio was counted.
-    for &(frame, port, message) in within.iter().take_while(|&&(frame, ..)| frame < end) {
+    for &(frame, port, message, late) in within.iter().take_while(|&&(frame, ..)| frame < end) {
         let Some(channel) = channel_of(message) else {
             continue;
         };
@@ -749,7 +779,7 @@ fn cut_midi(events: &[(u64, PortId, MidiMessage)], start: u64, end: u64) -> Vec<
             }
             _ => {}
         }
-        add((frame - start) as usize, port, message);
+        add((frame - start) as usize, port, message, late);
     }
     let length = (end - start) as usize;
     for (port, channel) in each() {
@@ -765,6 +795,7 @@ fn cut_midi(events: &[(u64, PortId, MidiMessage)], start: u64, end: u64) -> Vec<
                         key,
                         velocity,
                     },
+                    None,
                 );
             }
         }
@@ -777,6 +808,7 @@ fn cut_midi(events: &[(u64, PortId, MidiMessage)], start: u64, end: u64) -> Vec<
                     controller: SUSTAIN,
                     value: 0,
                 },
+                None,
             );
         }
     }

@@ -784,6 +784,13 @@ impl LiveKeysAudio {
 
 impl LiveAudio for LiveKeysAudio {
     #[nonblocking]
+    fn late(&self) -> Option<usize> {
+        let voice = self.now.as_ref().as_ref()?;
+        let effects: usize = voice.chains.iter().map(|c| c.latency).sum();
+        Some(voice.machine.latency() + effects)
+    }
+
+    #[nonblocking]
     fn process(
         &mut self,
         place: LivePlace,

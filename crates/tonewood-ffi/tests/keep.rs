@@ -82,6 +82,105 @@ fn what_was_played_along_with_the_song_lands_there() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Plays a key through the song's own instrument, keeps the note, and has the
+/// song play it: the speakers must give the same as they did live.
+#[test]
+fn a_kept_note_sounds_where_it_was_heard_live() {
+    let dir = temp("keep_live");
+    let silence = vec![0.0; 10 * SECOND as usize];
+    let song = Song::open(&recorded_song(&dir, "Keys", &silence, SampleRate::Hz48000));
+    let song = song.expect("open");
+    // Both the organ and the effect work late.
+    let ops = r#"[
+        {"set_instrument":{"owner":4,"kind":"organ","settings":{}}},
+        {"add_effect":{"owner":4,"kind":"saturation","settings":{}}}
+    ]"#;
+    song.edit("Organ", ops).expect("edit");
+    let b = Bridge::new(SimOptions {
+        loopback: true,
+        ..SimOptions::default()
+    });
+    b.label(TONEWOOD_INPUT_LINE);
+    b.ok(b.output_alias(0, TONEWOOD_OUTPUT_MAINS));
+    b.open(&[0]);
+    b.wait_status("the speakers open", |s| {
+        s.latch_reason == TONEWOOD_LATCH_OPEN
+    });
+    b.ok(b.give(&song));
+    b.wait_event(TONEWOOD_EVENT_SONG);
+    // SAFETY: a live bridge, here and below.
+    b.ok(unsafe { tonewood_set_live_part(b.ptr, 4, 0) });
+
+    // Plays the first seconds and returns what the speakers gave from the
+    // song's frame `value2` on, and the answer.
+    let pass = |name: &str, live: bool| {
+        b.ok(b.locate(0));
+        b.wait_status("at the start", |s| s.transport_frame == 0);
+        b.ok(b.play());
+        if live {
+            b.wait_status("a second", |s| s.transport_frame > SECOND);
+            assert!(b.rust().sim_midi(&[0x90, 45, 100]));
+            b.wait_status("held", |s| s.transport_frame > 2 * SECOND);
+            assert!(b.rust().sim_midi(&[0x80, 45, 0]));
+        }
+        b.wait_status("over", |s| s.transport_frame > 3 * SECOND);
+        b.ok(b.stop());
+        b.wait_status("stopped", |s| s.playing == 0);
+        let file = dir.join(name);
+        let kept = b.ok(b.keep(&file));
+        let latency = u64::from(b.status().latency_frames);
+        let audio = read_bwf_wav(&file).expect("file").channels.swap_remove(0);
+        (kept, latency, audio)
+    };
+    let onset = |audio: &[f32]| audio.iter().position(|x| x.abs() > 0.001).expect("sound");
+
+    let (kept, latency, live) = pass("live.wav", true);
+    let (first, frames) = (kept.value0 + latency, kept.value1 - latency);
+    answer(|r| unsafe {
+        let (name, label) = (cstr("Keys 1"), cstr("Kept"));
+        tonewood_song_add_played(
+            song.0,
+            b.ptr,
+            std::ptr::null(),
+            4,
+            4,
+            name.as_ptr(),
+            label.as_ptr(),
+            kept.value2,
+            first,
+            frames,
+            r,
+        );
+    })
+    .expect("kept");
+    let live = &live[first as usize..];
+    let heard = kept.value2 as usize + onset(live);
+
+    b.ok(unsafe { tonewood_set_live_part(b.ptr, 0, 0) });
+    // What was played on the other device is forgotten.
+    b.ok(b.close());
+    b.open(&[0]);
+    b.wait_status("the speakers open again", |s| {
+        s.latch_reason == TONEWOOD_LATCH_OPEN
+    });
+    b.ok(b.give(&song));
+    b.wait_event(TONEWOOD_EVENT_SONG);
+    let (again, latency, played) = pass("song.wav", false);
+    let played = &played[(again.value0 + latency) as usize..];
+    let sounds = again.value2 as usize + onset(played);
+    // On the tick it falls in, which is 25 frames long at this tempo.
+    let early = heard.checked_sub(sounds).expect("not late");
+    assert!(early < 25, "{early} frames early");
+    // And the sound is the same, up to where the key is let go.
+    let (live, played) = (&live[onset(live)..], &played[onset(played)..]);
+    let most = (live.iter().zip(played).take(SECOND as usize / 2))
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f32::max);
+    assert!(most < 1.0e-6, "{most} apart");
+    drop(b);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// One second of sound between silence, with the transport standing still.
 #[test]
 fn what_was_played_while_stopped_has_no_place_of_its_own() {
