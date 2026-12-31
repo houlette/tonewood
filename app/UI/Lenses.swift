@@ -420,6 +420,10 @@ private struct PartHeader: View {
                     Color.clear.contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .help(
+                    selected
+                        ? "\(part.name) is selected: its takes and tone are below"
+                        : "Select \(part.name), to see its takes and shape its tone")
                 .accessibilityLabel(part.name)
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 layout {
@@ -454,20 +458,20 @@ private struct PartHeader: View {
             Button("Mute") { model.setMuted(!part.muted, part) }
                 .buttonStyle(MixButtonStyle(on: part.muted))
                 .focused($focus, equals: .mute)
-                .help(part.muted ? "Hear \(part.name) again" : "Silence \(part.name)")
+                .help(model.muteHelp(part))
                 .accessibilityLabel("Mute \(part.name)")
                 .accessibilityAddTraits(part.muted ? .isSelected : [])
             Button("Solo") { model.setSolo(!part.solo, part) }
                 .buttonStyle(MixButtonStyle(on: part.solo))
                 .focused($focus, equals: .solo)
-                .help(part.solo ? "Stop soloing \(part.name)" : "Hear only \(part.name) and other solo parts")
+                .help(model.soloHelp(part))
                 .accessibilityLabel("Solo \(part.name)")
                 .accessibilityAddTraits(part.solo ? .isSelected : [])
             if withLevel {
                 Slider(value: level, in: BandPart.levels, onEditingChanged: { model.holdLevel($0) })
                     .controlSize(.mini)
                     .focused($focus, equals: .level)
-                    .help("How loud \(part.name) is")
+                    .help(model.levelHelp(part))
                     .accessibilityLabel("\(part.name) level")
                     .accessibilityValue(part.levelText)
                 Text(part.levelText)
