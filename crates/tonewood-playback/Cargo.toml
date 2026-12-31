@@ -12,6 +12,7 @@ rtsan-standalone = { workspace = true }
 tonewood-dsp = { workspace = true }
 tonewood-kernel = { workspace = true }
 tonewood-project = { workspace = true }
+tonewood-sampler = { workspace = true }
 
 [dev-dependencies]
 libc = { workspace = true }

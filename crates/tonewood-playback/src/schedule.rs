@@ -11,11 +11,13 @@ use std::sync::Arc;
 
 use tonewood_dsp::{read_bwf_layout, SampleRate, StudioRoom, WavBitDepth};
 use tonewood_kernel::GraphError;
-use tonewood_project::model::{Clip, Lane, NoteClip, Take};
+use tonewood_project::instruments::Sound;
+use tonewood_project::model::{Clip, Instrument, Lane, NoteClip, Take};
 use tonewood_project::{Id, Song, Timeline};
 
 use crate::automation;
 use crate::effects;
+use crate::library::{self, Library, Place};
 use crate::mix::{fade_gain, gain_from_centi_db};
 use crate::notes::{self, NoteTrack};
 
@@ -47,6 +49,8 @@ pub enum ProblemKind {
     Short,
     /// No longer the file that was opened, or not the format of the take.
     Changed,
+    /// A sample library, with why it cannot be played.
+    Library(String),
 }
 
 impl fmt::Display for ProblemKind {
@@ -56,21 +60,31 @@ impl fmt::Display for ProblemKind {
             Self::Unreadable(why) => write!(f, "cannot be read ({why})"),
             Self::Short => f.write_str("is shorter than its take"),
             Self::Changed => f.write_str("has changed"),
+            Self::Library(why) => write!(f, "cannot be played ({why})"),
         }
     }
 }
 
-/// Audio a clip should have played and could not; the clip is silent.
+/// Audio a clip should have played and could not; the clip is silent. Or a
+/// sample library that an instrument should have played; its notes are silent.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Problem {
+    /// For a sample library, the part or lane that has the instrument.
     pub clip: Id,
-    /// The take's file, `Audio/<name>`.
+    /// The take's file, `Audio/<name>`, or where the library should be.
     pub file: String,
     pub kind: ProblemKind,
 }
 
 impl fmt::Display for Problem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let ProblemKind::Library(_) = self.kind {
+            return write!(
+                f,
+                "the samples in {} {}; the notes of {} are silent",
+                self.file, self.kind, self.clip
+            );
+        }
         write!(
             f,
             "{} {}; clip {} is silent",
@@ -208,6 +222,19 @@ pub(crate) struct SongSchedule {
     pub problems: BTreeSet<Problem>,
     /// What the song asks for that playback does not do, in plain words.
     pub notes: Vec<String>,
+    /// Every one that an instrument of the song has, with notes or without, so
+    /// that they stay in memory for playing live.
+    pub libraries: Vec<Library>,
+}
+
+/// Where the samples of `instrument` are, if it is a sampler that has any.
+pub(crate) fn library_place(sound: &Sound) -> Option<Place> {
+    match sound {
+        Sound::Sampler { library, root } if !library.as_os_str().is_empty() => {
+            Some((library.clone(), root.clone()))
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn check_file(bundle: &Path, take: &Take) -> Result<AudioFile, ProblemKind> {
@@ -380,6 +407,38 @@ pub(crate) fn schedule(
     }
 
     let mut said = unevaluated(song);
+    let mut libraries: BTreeMap<Id, Library> = BTreeMap::new();
+    let lanes = song.parts.iter().flat_map(|p| &p.lanes);
+    let owners = lanes.map(|l| (l.id, &l.name, &l.instrument));
+    let parts = song.parts.iter().map(|p| (p.id, &p.name, &p.instrument));
+    for (owner, name, instrument) in parts.chain(owners) {
+        let sound = instrument.as_ref().and_then(Instrument::sound);
+        let Some(sound @ Sound::Sampler { .. }) = sound else {
+            continue;
+        };
+        let Some(place) = library_place(&sound) else {
+            said.push(format!("{name:?} has a sampler with no samples chosen"));
+            continue;
+        };
+        match library::load(&place) {
+            Ok(library) => {
+                if let Some((count, first)) = library.problems() {
+                    said.push(format!(
+                        "{name:?}: {count} of the things its sample library asks for are missing or \
+                         broken, the first: {first}"
+                    ));
+                }
+                libraries.insert(owner, library);
+            }
+            Err(why) => {
+                problems.insert(Problem {
+                    clip: owner,
+                    file: place.0.display().to_string(),
+                    kind: ProblemKind::Library(why),
+                });
+            }
+        }
+    }
     let mut sources = Vec::with_capacity(clips.len());
     for part in &song.parts {
         for lane in std::iter::once(None).chain((0..part.lanes.len()).map(Some)) {
@@ -388,7 +447,10 @@ pub(crate) fn schedule(
                 lane: lane.map(|i| part.lanes[i].id),
             };
             let notes = note_clips.get(&key);
-            let notes = notes.and_then(|clips| notes::track(part, lane, clips, map, &mut said));
+            let library = libraries.get(&key.lane.unwrap_or(part.id));
+            let notes = notes.and_then(|clips| {
+                notes::track(part, lane, clips, map, library.cloned(), &mut said)
+            });
             let clips = clips.remove(&key).unwrap_or_default();
             if clips.is_empty() && notes.is_none() {
                 continue;
@@ -415,5 +477,6 @@ pub(crate) fn schedule(
         end,
         problems,
         notes: said,
+        libraries: libraries.into_values().collect(),
     })
 }

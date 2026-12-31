@@ -125,14 +125,24 @@ fn song_path(given: Option<String>) -> Result<PathBuf, String> {
         .ok_or_else(|| "missing the path of a .songproj".to_string())
 }
 
-/// As [`setting`], but the positions of drawbars are text, whatever they look
-/// like.
+/// As [`setting`], but the positions of drawbars and paths are text, whatever
+/// they look like. A path may be from here on.
 fn instrument_setting(text: &str) -> Result<(String, serde_json::Value), String> {
     let (name, value) = setting(text)?;
     let mut params = InstrumentKind::ALL.iter().flat_map(|k| k.params());
-    let bars = params.any(|p| p.name == name && matches!(p.range, Range::Drawbars(..)));
-    let digits = text.split_once('=').filter(|_| bars);
-    Ok((name, digits.map_or(value, |(_, digits)| digits.into())))
+    let given = text.split_once('=').map_or("", |(_, given)| given);
+    let value = match params.find(|p| p.name == name).map(|p| p.range) {
+        Some(Range::Drawbars(..)) => given.into(),
+        Some(Range::Path) if given.is_empty() => given.into(),
+        Some(Range::Path) => {
+            let path = Path::new(given).canonicalize();
+            let path = path.map_err(|e| format!("{given}: {e}"))?;
+            let path = path.to_str().ok_or(format!("{given} is not in UTF-8"))?;
+            path.into()
+        }
+        _ => value,
+    };
+    Ok((name, value))
 }
 
 pub fn run_instrument_cmd(args: impl Iterator<Item = String>) -> Result<(), String> {

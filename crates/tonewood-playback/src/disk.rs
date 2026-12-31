@@ -98,7 +98,7 @@ pub(crate) struct Producer {
     write: i64,
     /// Clips that failed since the last locate, not retried until the next.
     failed: HashSet<Id>,
-    /// Made when first needed.
+    /// Made with the producer, as a sampler takes too long for the disk thread.
     instrument: Option<NotePlayer>,
     /// Whether it was sent elsewhere after it was first placed.
     located: bool,
@@ -113,11 +113,11 @@ impl Producer {
     pub fn new(ring: Arc<Ring>, schedule: Arc<Schedule>) -> Self {
         Self {
             ring,
+            instrument: schedule.notes.as_ref().map(NotePlayer::new),
             schedule,
             generation: 0,
             write: 0,
             failed: HashSet::new(),
-            instrument: None,
             located: false,
         }
     }
