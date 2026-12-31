@@ -2,8 +2,9 @@
 //! use it with the static library.
 
 use std::mem::{offset_of, size_of};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 use tonewood_ffi::*;
 
@@ -140,7 +141,14 @@ fn cc() -> Command {
 /// gets it: without RealtimeSanitizer, even when the tests run with it. On
 /// macOS its runtime is a dylib the static library cannot carry. The separate
 /// target directory keeps the two builds from replacing each other's objects.
-fn static_library() -> PathBuf {
+/// Built once for all tests: cargo puts the file in place anew each time, and
+/// another test may be about to link it.
+fn static_library() -> &'static Path {
+    static BUILT: OnceLock<PathBuf> = OnceLock::new();
+    BUILT.get_or_init(build_static_library)
+}
+
+fn build_static_library() -> PathBuf {
     let target = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("unsanitized");
     let output = run(Command::new(env!("CARGO"))
         .current_dir(DIR)
@@ -164,7 +172,7 @@ fn a_c_program_links_and_runs() {
     let binary = dir.join("smoke");
     let mut cc = cc();
     cc.arg(format!("{DIR}/tests/c/smoke.c"))
-        .arg(&library)
+        .arg(library)
         .arg("-o")
         .arg(&binary);
     if cfg!(target_os = "macos") {
@@ -193,7 +201,7 @@ fn swift_imports_the_module() {
     let binary = dir.join("smoke");
     run(Command::new("swiftc")
         .arg("-I")
-        .arg(std::path::Path::new(DIR).join("include"))
+        .arg(Path::new(DIR).join("include"))
         .arg("-L")
         .arg(&dir)
         .arg(format!("{DIR}/tests/c/smoke.swift"))
