@@ -3,18 +3,22 @@
 
 mod common;
 
-use std::sync::mpsc::{channel, Sender};
-
 use tonewood_dsp::SampleRate;
 use tonewood_kernel::session::{
     build_session, BlockTime, HalBuffer, LiveAudio, LivePlace, SessionConfig, SongAudio,
 };
-use tonewood_kernel::{midi_input, BlockMidiEvent, MidiMessage, MonitorSettings, OutputRole};
+use tonewood_kernel::{
+    midi_input, spsc_channel, BlockMidiEvent, MidiMessage, MonitorSettings, OutputRole,
+    SpscProducer,
+};
 
 const BLOCK: usize = 100;
 
+/// A place, its frames and the offset of the block's first event.
+type Given = (LivePlace, usize, Option<u32>);
+
 /// Tells what it was given and plays the song's frame, in thousandths.
-struct Told(Sender<(LivePlace, usize, Vec<u32>)>);
+struct Told(SpscProducer<Given>);
 
 impl LiveAudio for Told {
     fn process(
@@ -24,8 +28,9 @@ impl LiveAudio for Told {
         left: &mut [f32],
         right: &mut [f32],
     ) {
-        let offsets = events.iter().map(|e| e.offset).collect();
-        self.0.send((place, left.len(), offsets)).expect("told");
+        let first = events.first().map(|e| e.offset);
+        // Once nobody listens any more it is full.
+        let _ = self.0.try_push((place, left.len(), first));
         for (i, x) in left.iter_mut().chain(right).enumerate() {
             let on = if place.moving { i % BLOCK } else { 0 };
             *x += (place.frame + on as u64) as f32 / 1000.0;
@@ -88,7 +93,7 @@ fn live_playing_follows_the_song_frame_by_frame() {
     let (mut inputs, merger) = midi_input(1, 64, 64, 48_000);
     let (mut callback, mut controller) =
         build_session(config, settings, Vec::new(), Some(merger)).expect("session");
-    let (tell, told) = channel();
+    let (tell, mut told) = spsc_channel::<Given>(16);
     assert!(controller.set_live(Some(Box::new(Told(tell)))).is_ok());
     assert!(controller.set_song(Some(Box::new(Late::default()))).is_ok());
 
@@ -125,25 +130,27 @@ fn live_playing_follows_the_song_frame_by_frame() {
     // 40 frames in.
     inputs[0].push(40 * 1_000_000_000 / 48_000, note(60));
     run();
-    assert_eq!(told.recv(), Ok((place(0, 0, false), 100, vec![40])));
+    assert_eq!(told.try_pop(), Some((place(0, 0, false), 100, Some(40))));
 
     controller.play().expect("play");
     run();
-    let got: Vec<_> = told.try_iter().collect();
+    let got: Vec<_> = std::iter::from_fn(|| told.try_pop()).collect();
     let want = [
-        (place(0, 0, false), 30, vec![]),
-        (place(30, 0, true), 70, vec![]),
+        (place(0, 0, false), 30, None),
+        (place(30, 0, true), 70, None),
     ];
     assert_eq!(got, want);
 
     // Round the loop, twice.
     run();
-    let got: Vec<_> = told.try_iter().map(|t| (t.0, t.1)).collect();
+    let got: Vec<_> = std::iter::from_fn(|| told.try_pop())
+        .map(|t| (t.0, t.1))
+        .collect();
     let want = [(place(0, 70, true), 80), (place(80, 120, true), 20)];
     assert_eq!(got, want);
     controller.stop().expect("stop");
     run();
-    assert_eq!(told.recv(), Ok((place(0, 140, false), 100, vec![])));
+    assert_eq!(told.try_pop(), Some((place(0, 140, false), 100, None)));
 
     // It reaches the speakers, once they are open and for as long as it is there.
     for _ in 0..200 {
