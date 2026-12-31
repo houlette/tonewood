@@ -742,6 +742,33 @@ final class AppModelTests: XCTestCase {
             XCTAssertEqual(model.instrument?.speaker, speaker)
         }
         XCTAssertEqual(model.undoLabel, "Keys / Organ organ speaker changed")
+        // Percussion and vibrato, each a step of its own.
+        XCTAssertEqual(model.instrument?.percussion, .off)
+        XCTAssertFalse(model.set(.soft, true), "there is no percussion to soften")
+        let last = try XCTUnwrap(model.instrument?.drawbars.last)
+        XCTAssertEqual(model.instrument?.isSilenced(last), false)
+        for percussion in [OrganPercussion.third, .second, .off, .third] {
+            XCTAssertTrue(model.set(percussion: percussion))
+            XCTAssertEqual(model.instrument?.percussion, percussion)
+            XCTAssertEqual(model.instrument?.isSilenced(last), percussion != .off)
+        }
+        XCTAssertEqual(model.undoLabel, "Keys / Organ organ percussion changed")
+        for touch in PercussionTouch.allCases {
+            for on in [true, false, true] {
+                XCTAssertTrue(model.set(touch, on))
+                XCTAssertEqual(model.instrument?.has(touch), on)
+            }
+        }
+        XCTAssertEqual(model.instrument?.settings?["percussion_harmonic"], .text("third"))
+        XCTAssertEqual(model.instrument?.vibrato, .off)
+        for vibrato in OrganVibrato.allCases {
+            XCTAssertTrue(model.set(vibrato: vibrato))
+            XCTAssertEqual(model.instrument?.vibrato, vibrato)
+        }
+        XCTAssertEqual(model.undoLabel, "Keys / Organ organ vibrato changed")
+        model.undo()
+        XCTAssertEqual(model.instrument?.vibrato, .c2)
+        XCTAssertEqual(model.instrument?.speaker, .tremolo)
         // One drag is one step, however far it goes.
         model.holdLevel(true)
         for value in [1, 5, 99, 6] { model.pull(drawbar: 8, to: value) }
@@ -766,6 +793,9 @@ final class AppModelTests: XCTestCase {
         model.choose(instrument: .electricPiano)
         XCTAssertEqual(model.instrument?.pianoModel, .tine)
         XCTAssertNil(model.instrument?.speaker)
+        XCTAssertNil(model.instrument?.percussion)
+        XCTAssertFalse(model.set(percussion: .second), "it is no organ")
+        XCTAssertFalse(model.set(vibrato: .c3))
         XCTAssertEqual(model.instrument?.drawbars, [])
         model.set(pianoModel: .reed)
         XCTAssertEqual(model.instrument?.pianoModel, .reed)
@@ -831,6 +861,16 @@ final class AppModelTests: XCTestCase {
         try run("play with organ")
         try run("organ speaker brake")
         XCTAssertEqual(model.instrument?.speaker, .brake)
+        try run("percussion soft")
+        XCTAssertEqual(model.message, "The organ's percussion is off. Choose 2nd or 3rd harmonic first.")
+        try run("percussion 3rd")
+        XCTAssertEqual(model.message, "Organ percussion: 3rd harmonic.")
+        try run("percussion soft")
+        XCTAssertEqual(model.message, "Organ percussion: soft.")
+        XCTAssertEqual(model.instrument?.has(.soft), true)
+        try run("vibrato c3")
+        XCTAssertEqual(model.message, "Organ vibrato: C3.")
+        XCTAssertEqual(model.instrument?.vibrato, .c3)
         try run("electric piano")
         try run("reeds")
         XCTAssertEqual(model.message, "Electric piano: reeds.")

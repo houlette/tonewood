@@ -465,8 +465,24 @@ fn the_parts_controls_glide_while_a_key_is_held() {
 }
 
 /// A control of the instrument that is dragged to and fro.
-fn dragged(kind: InstrumentKind, turn: usize) -> (&'static str, serde_json::Value) {
+fn dragged(kind: InstrumentKind, switches: bool, turn: usize) -> (&'static str, serde_json::Value) {
     match kind {
+        // Ends with all of them as they were.
+        Organ if switches => [
+            ("vibrato", "c3".into()),
+            ("percussion", true.into()),
+            ("percussion_harmonic", "third".into()),
+            ("percussion_soft", true.into()),
+            ("vibrato", "v1".into()),
+            ("percussion_slow", true.into()),
+            ("percussion", false.into()),
+            ("percussion_harmonic", "second".into()),
+            ("percussion_soft", false.into()),
+            ("percussion_slow", false.into()),
+            ("vibrato", "c1".into()),
+            ("vibrato", "off".into()),
+        ][turn % 12]
+            .clone(),
         Organ => (
             "upper",
             ["800000000", "500000000", "300000000", "600000000"][turn % 4].into(),
@@ -493,13 +509,12 @@ fn an_instrument_is_adjusted_under_held_keys() {
         let bends = audio.iter().flat_map(|side| side.windows(3));
         bends.fold(0.0_f32, |m, w| m.max((w[0] - 2.0 * w[1] + w[2]).abs()))
     };
-    for (kind, start) in [
-        (
-            Organ,
-            json!({"upper": "800000000", "click": 0, "rotary": false}),
-        ),
-        (ElectricPiano, json!({"bark": 0, "bell": 0})),
-        (Synth, json!({"cutoff_centi_hz": 20_000})),
+    let organ = json!({"upper": "800000000", "click": 0, "rotary": false});
+    for (kind, switches, start) in [
+        (Organ, false, organ.clone()),
+        (Organ, true, organ),
+        (ElectricPiano, false, json!({"bark": 0, "bell": 0})),
+        (Synth, false, json!({"cutoff_centi_hz": 20_000})),
     ] {
         let mut rig = Rig::new("live_adjust");
         let part = rig.part(0);
@@ -509,7 +524,7 @@ fn an_instrument_is_adjusted_under_held_keys() {
         let steady = live.play(&strike, 24_000, 64);
         let limit = 3.0 * sharpest(&tail(&steady, 9_600)) + 2.0e-4;
         for turn in 0..120 {
-            adjust(&mut rig, dragged(kind, turn));
+            adjust(&mut rig, dragged(kind, switches, turn));
             live.set(&rig, part);
             let got = live.play(&[], live.at + [64, 480][turn % 2], 64);
             let edge = sharpest(&got);
@@ -646,7 +661,7 @@ fn playing_never_allocates() {
         for turn in 0..300_usize {
             let part = rig.part(usize::from(turn % 40 > 30));
             rig.song.parts[0].level_centi_db = -(turn as i32 % 600);
-            let (name, value) = dragged(kind, turn / 3);
+            let (name, value) = dragged(kind, false, turn / 3);
             let instrument = rig.song.parts[0].lanes[0].instrument.as_mut();
             instrument.expect("one").settings.insert(name.into(), value);
             let looped = Loop::new(400, 2_900).filter(|_| turn % 90 > 60);

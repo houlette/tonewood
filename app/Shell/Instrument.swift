@@ -87,6 +87,84 @@ public enum OrganSpeaker: String, CaseIterable, Identifiable {
     }
 }
 
+/// The ping at the start of a note, by the harmonic it sounds.
+public enum OrganPercussion: String, CaseIterable, Identifiable {
+    case off, second, third
+
+    public var id: Self { self }
+
+    public var title: String {
+        switch self {
+        case .off: "Off"
+        case .second: "2nd"
+        case .third: "3rd"
+        }
+    }
+
+    public var help: String {
+        switch self {
+        case .off: "Play without percussion"
+        case .second:
+            "Add a ping an octave up when you strike a key with no other held. The 1′ drawbar is silent meanwhile."
+        case .third:
+            "Add a ping an octave and a fifth up when you strike a key with no other held. The 1′ drawbar is silent meanwhile."
+        }
+    }
+
+    /// Within a sentence.
+    var named: String { self == .off ? "off" : "\(title) harmonic" }
+
+    var settings: [String: Song.Setting] {
+        self == .off
+            ? ["percussion": .on(false)] : ["percussion": .on(true), "percussion_harmonic": .text(rawValue)]
+    }
+}
+
+/// How the organ's percussion sounds. Each is a switch of its own.
+public enum PercussionTouch: String, CaseIterable, Identifiable {
+    case soft, slow
+
+    public var id: Self { self }
+    public var title: String { rawValue.capitalized }
+
+    public var help: String {
+        switch self {
+        case .soft: "Make the percussion half as loud"
+        case .slow: "Let the percussion ring for longer: it dies away in 4 seconds, not 1"
+        }
+    }
+
+    var setting: String { "percussion_\(rawValue)" }
+
+    func named(_ on: Bool) -> String {
+        switch self {
+        case .soft: on ? "soft" : "normal volume"
+        case .slow: on ? "slow" : "fast"
+        }
+    }
+}
+
+/// The organ's own vibrato, before its speaker, by the names on its knob.
+public enum OrganVibrato: String, CaseIterable, Identifiable {
+    case off, v1, v2, v3, c1, c2, c3
+
+    public var id: Self { self }
+    public var title: String { self == .off ? "Off" : rawValue.uppercased() }
+
+    /// In full, for a menu.
+    public var description: String {
+        switch self {
+        case .off: "Off"
+        case .v1: "V1: slight vibrato"
+        case .v2: "V2: medium vibrato"
+        case .v3: "V3: deep vibrato"
+        case .c1: "C1: slight chorus"
+        case .c2: "C2: medium chorus"
+        case .c3: "C3: deep chorus"
+        }
+    }
+}
+
 public enum PianoModel: String, CaseIterable, Identifiable {
     case tine, reed
 
@@ -304,6 +382,26 @@ extension Song.Instrument {
         }
     }
 
+    public var percussion: OrganPercussion? {
+        guard known == .organ else { return nil }
+        guard settings?["percussion"] == .on(true) else { return .off }
+        return text("percussion_harmonic", or: "second") == "third" ? .third : .second
+    }
+
+    public func has(_ touch: PercussionTouch) -> Bool { settings?[touch.setting] == .on(true) }
+
+    /// Only the upper manual has it.
+    public var canHavePercussion: Bool { known == .organ && manual == "upper" }
+
+    public var vibrato: OrganVibrato? {
+        known == .organ ? OrganVibrato(rawValue: text("vibrato", or: "off")) ?? .off : nil
+    }
+
+    /// The percussion takes the place of the 1′ drawbar.
+    public func isSilenced(_ bar: Drawbar) -> Bool {
+        canHavePercussion && percussion != .off && bar.id == 8
+    }
+
     public var pianoModel: PianoModel? {
         known == .electricPiano ? PianoModel(rawValue: text("model", or: "tine")) ?? .tine : nil
     }
@@ -326,7 +424,7 @@ extension AppModel {
     }
 
     /// Gives the part being edited another instrument, or none. Returns whether
-    /// it has that now, as do the next three.
+    /// it has that now, as do the next ones.
     @discardableResult public func choose(instrument kind: InstrumentKind?) -> Bool {
         kind?.rawValue == instrument?.kind || change { $0.edit(.instrument(part, kind)) }
     }
@@ -340,6 +438,28 @@ extension AppModel {
         guard let now = instrument?.speaker else { return false }
         return now == speaker
             || change { $0.edit(.instrumentSettings(part, "organ speaker", speaker.settings, gesture: nil)) }
+    }
+
+    @discardableResult public func set(percussion: OrganPercussion) -> Bool {
+        guard let instrument, instrument.canHavePercussion else { return false }
+        return instrument.percussion == percussion
+            || change { $0.edit(.instrumentSettings(part, "organ percussion", percussion.settings, gesture: nil)) }
+    }
+
+    @discardableResult public func set(_ touch: PercussionTouch, _ on: Bool) -> Bool {
+        guard let instrument, instrument.canHavePercussion, instrument.percussion != .off else { return false }
+        return instrument.has(touch) == on
+            || change {
+                $0.edit(.instrumentSettings(part, "organ percussion", [touch.setting: .on(on)], gesture: nil))
+            }
+    }
+
+    @discardableResult public func set(vibrato: OrganVibrato) -> Bool {
+        guard let now = instrument?.vibrato else { return false }
+        return now == vibrato
+            || change {
+                $0.edit(.instrumentSettings(part, "organ vibrato", ["vibrato": .text(vibrato.rawValue)], gesture: nil))
+            }
     }
 
     @discardableResult public func set(pianoModel: PianoModel) -> Bool {
@@ -388,6 +508,9 @@ extension AppModel {
                 nil, kind.map { "\(part.name) is played by \($0.named)." } ?? "\(part.name) has no instrument."
             )
         case .speaker(let speaker): (needed, done) = (.organ, "Organ speaker: \(speaker.title.lowercased()).")
+        case .percussion(let percussion): (needed, done) = (.organ, "Organ percussion: \(percussion.named).")
+        case .touch(let touch, let on): (needed, done) = (.organ, "Organ percussion: \(touch.named(on)).")
+        case .vibrato(let vibrato): (needed, done) = (.organ, "Organ vibrato: \(vibrato.title).")
         case .piano(let model): (needed, done) = (.electricPiano, "Electric piano: \(model.title.lowercased()).")
         case .preset(let preset): (needed, done) = (.synth, "Synth: the \(preset.rawValue) sound.")
         }
@@ -395,10 +518,23 @@ extension AppModel {
         if let needed, instrument?.known != needed {
             return tell("\(part.name) isn't played by \(needed.named). Choose that first.")
         }
+        switch change {
+        case .percussion, .touch:
+            guard instrument?.canHavePercussion == true else {
+                return tell("Only the organ's upper manual has percussion, and \(part.name) plays another.")
+            }
+            if case .touch = change, instrument?.percussion == .off {
+                return tell("The organ's percussion is off. Choose 2nd or 3rd harmonic first.")
+            }
+        default: break
+        }
         let isSo =
             switch change {
             case .choose(let kind): choose(instrument: kind)
             case .speaker(let speaker): set(speaker: speaker)
+            case .percussion(let percussion): set(percussion: percussion)
+            case .touch(let touch, let on): set(touch, on)
+            case .vibrato(let vibrato): set(vibrato: vibrato)
             case .piano(let model): set(pianoModel: model)
             case .preset(let preset): start(from: preset)
             }
@@ -411,6 +547,9 @@ extension AppModel {
 public enum InstrumentChange: Equatable {
     case choose(InstrumentKind?)
     case speaker(OrganSpeaker)
+    case percussion(OrganPercussion)
+    case touch(PercussionTouch, Bool)
+    case vibrato(OrganVibrato)
     case piano(PianoModel)
     case preset(SynthPreset)
 
@@ -422,6 +561,17 @@ public enum InstrumentChange: Equatable {
         + OrganSpeaker.allCases.map {
             command(
                 "Organ speaker: \($0.title.lowercased())", "leslie rotary slow fast stop spin \($0.help)", .speaker($0))
+        }
+        + OrganPercussion.allCases.map {
+            command("Organ percussion: \($0.named)", "hammond b3 ping attack", .percussion($0))
+        }
+        + PercussionTouch.allCases.flatMap { touch in
+            [true, false].map {
+                command("Organ percussion: \(touch.named($0))", "hammond b3 ping decay", .touch(touch, $0))
+            }
+        }
+        + OrganVibrato.allCases.map {
+            command("Organ vibrato: \($0.title)", "hammond b3 scanner chorus \($0.description)", .vibrato($0))
         }
         + PianoModel.allCases.map {
             command("Electric piano: \($0.title.lowercased())", "rhodes wurlitzer model instrument", .piano($0))

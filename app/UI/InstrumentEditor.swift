@@ -79,7 +79,7 @@ struct InstrumentEditor: View {
     @ViewBuilder private func controls(of instrument: Song.Instrument, _ kind: InstrumentKind) -> some View {
         HStack(alignment: .top, spacing: 20) {
             if kind == .organ {
-                Drawbars(model: model, bars: instrument.drawbars)
+                Drawbars(model: model, instrument: instrument)
                 Theme.border.frame(width: 1)
             }
             VStack(alignment: .leading, spacing: 5) {
@@ -92,6 +92,8 @@ struct InstrumentEditor: View {
                                 speaker.title, on: instrument.speaker == speaker, "Organ speaker", help: speaker.help
                             ) { model.set(speaker: speaker) }
                         }
+                        label("Vibrato").padding(.leading, 14)
+                        vibrato(instrument.vibrato ?? .off)
                     case .electricPiano:
                         label("Struck")
                         ForEach(PianoModel.allCases) { piano in
@@ -108,9 +110,49 @@ struct InstrumentEditor: View {
                         }
                     }
                 }
+                if kind == .organ { percussion(of: instrument) }
                 sliders(instrument.controls)
             }
         }
+    }
+
+    private func vibrato(_ now: OrganVibrato) -> some View {
+        Menu("\(now.title) ▾") {
+            ForEach(OrganVibrato.allCases) { vibrato in
+                Toggle(vibrato.description, isOn: Binding { vibrato == now } set: { _ in model.set(vibrato: vibrato) })
+            }
+        }
+        .menuStyle(.button)
+        .buttonStyle(ShellButtonStyle(selected: now != .off))
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Make the pitch waver before it reaches the speaker: V is vibrato, C mixes in the steady sound as a chorus, and 3 is deepest")
+        .accessibilityLabel("Organ vibrato: \(now.description)")
+    }
+
+    private func percussion(of instrument: Song.Instrument) -> some View {
+        let another = instrument.canHavePercussion ? nil : "Only the upper manual has percussion, and this part plays another"
+        let off = instrument.percussion == .off ? "Choose 2nd or 3rd first: the percussion is off" : nil
+        return HStack(spacing: 4) {
+            label("Percussion")
+            ForEach(OrganPercussion.allCases) { percussion in
+                choice(
+                    percussion.title, on: instrument.percussion == percussion, "Organ percussion",
+                    help: another ?? percussion.help
+                ) { model.set(percussion: percussion) }
+            }
+            HStack(spacing: 4) {
+                ForEach(PercussionTouch.allCases) { touch in
+                    let on = instrument.has(touch)
+                    choice(touch.title, on: on, "Organ percussion", help: another ?? off ?? touch.help) {
+                        model.set(touch, !on)
+                    }
+                }
+            }
+            .disabled(off != nil)
+            .padding(.leading, 10)
+        }
+        .disabled(another != nil)
     }
 
     private func label(_ text: String) -> some View {
@@ -180,14 +222,14 @@ struct InstrumentEditor: View {
 /// The organ's drawbars: the further down one is pulled, the louder its pipe.
 private struct Drawbars: View {
     var model: AppModel
-    var bars: [Drawbar]
+    var instrument: Song.Instrument
     @FocusState private var focus: Drawbar.ID?
 
     private static let width = 22.0
 
     var body: some View {
         HStack(spacing: 10) {
-            ForEach(bars) { bar in
+            ForEach(instrument.drawbars) { bar in
                 VStack(spacing: 2) {
                     GeometryReader { space in track(of: bar, height: Double(space.size.height)) }
                         .frame(width: Self.width)
@@ -199,6 +241,7 @@ private struct Drawbars: View {
                         .accessibilityHidden(true)
                 }
                 .frame(width: 34)
+                .opacity(instrument.isSilenced(bar) ? 0.45 : 1)
             }
         }
     }
@@ -234,10 +277,14 @@ private struct Drawbars: View {
                 model.pull(drawbar: bar.id, to: bar.value + (more ? 1 : -1))
                 return .handled
             }
-            .help("The \(bar.feet) drawbar, at \(bar.value) of 8. Pull it down for more of that pitch, or press ↑ for more and ↓ for less.")
+            .help(
+                instrument.isSilenced(bar)
+                    ? "The \(bar.feet) drawbar, at \(bar.value) of 8. It is silent while the percussion is on, as on a Hammond."
+                    : "The \(bar.feet) drawbar, at \(bar.value) of 8. Pull it down for more of that pitch, or press ↑ for more and ↓ for less."
+            )
             .accessibilityElement()
             .accessibilityLabel("Drawbar \(bar.feet)")
-            .accessibilityValue("\(bar.value) of 8")
+            .accessibilityValue("\(bar.value) of 8" + (instrument.isSilenced(bar) ? ", silent while the percussion is on" : ""))
             .accessibilityAdjustableAction { direction in
                 switch direction {
                 case .increment: model.pull(drawbar: bar.id, to: bar.value + 1)

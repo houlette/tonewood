@@ -202,6 +202,9 @@ final class ShellPictures: XCTestCase {
         try save(RootView(model: model), "32-no-instrument", size: CGSize(width: 1280, height: 720))
         for kind in InstrumentKind.allCases {
             XCTAssertTrue(model.choose(instrument: kind))
+            if kind == .organ {
+                XCTAssertTrue(model.set(percussion: .third) && model.set(.slow, true) && model.set(vibrato: .c3))
+            }
             for (name, size) in [
                 ("33-\(kind)", CGSize(width: 1710, height: 1040)), ("34-\(kind)-small", CGSize(width: 1280, height: 720)),
                 ("35-\(kind)-smallest", CGSize(width: 1100, height: 640)),
@@ -213,7 +216,8 @@ final class ShellPictures: XCTestCase {
         model.toggleTypedKeys()
         try save(RootView(model: model), "36-typed-keys-synth-smallest", size: CGSize(width: 1100, height: 640))
         model.toggleTypedKeys()
-        for _ in InstrumentKind.allCases { model.undo() }
+        // The organ had three more changes.
+        for _ in 0..<InstrumentKind.allCases.count + 3 { model.undo() }
         XCTAssertNil(model.instrument)
         // The lanes of a part with takes, and bars to record.
         model.selectedPart = try XCTUnwrap(model.recordings.first { $0.problem == nil }).part
