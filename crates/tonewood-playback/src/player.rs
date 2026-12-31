@@ -192,27 +192,27 @@ struct CarveKey {
 }
 
 /// What a song's mix settings ask for.
-struct Mix {
+pub(crate) struct Mix {
     /// Per lane.
-    blends: HashMap<Id, f32>,
+    pub blends: HashMap<Id, f32>,
     /// Per lane, on top of its blend.
-    sides: HashMap<Id, [f32; 2]>,
+    pub sides: HashMap<Id, [f32; 2]>,
     /// Per part, as in [`Strip`].
-    strips: HashMap<Id, [f32; STRIP]>,
+    pub strips: HashMap<Id, [f32; STRIP]>,
     /// The amount of each carve, 0 while what it is for is not heard.
     carves: BTreeMap<CarveKey, f32>,
     /// Which carves make room for a part that the song silences at times.
     at_times: BTreeMap<CarveKey, Id>,
-    room: StudioRoom,
+    pub room: StudioRoom,
     /// Parts that are ever heard in the room, muted or not.
     distant: BTreeSet<Id>,
     /// The effects of each part and lane that has any this version knows.
-    effects: HashMap<Id, Vec<(Id, Setting)>>,
+    pub effects: HashMap<Id, Vec<(Id, Setting)>>,
     /// How many frames the effects of each part and lane go on sounding.
-    tails: HashMap<Id, i64>,
+    pub tails: HashMap<Id, i64>,
     /// Set if an effect follows the tempo.
-    tempo: Option<TempoMap>,
-    automation: Automation,
+    pub tempo: Option<TempoMap>,
+    pub automation: Automation,
 }
 
 /// The slowest tempo of the active arrangement, in quarter notes per minute.
@@ -229,7 +229,7 @@ fn slowest_bpm(song: &Song) -> f64 {
 
 impl Mix {
     /// `recording` is as in [`PlayerConfig`].
-    fn of(song: &Song, rate: SampleRate, recording: Option<Id>) -> Result<Self, PlaybackError> {
+    pub fn of(song: &Song, rate: SampleRate, recording: Option<Id>) -> Result<Self, PlaybackError> {
         let automation = Automation::of(song, rate).map_err(PlaybackError::Timeline)?;
         let any_solo = song.parts.iter().any(|p| p.solo);
         let level = |part: &Part| {

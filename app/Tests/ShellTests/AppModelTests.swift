@@ -1247,6 +1247,42 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(AppModel(engine: nil, settings: settings, labelFile: labelFile).controls, ControlMap())
     }
 
+    func testAKeyboardPlaysTheSelectedPart() async throws {
+        let engine = try XCTUnwrap(Engine(simulated: true, loopback: true))
+        let settings = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let model = AppModel(engine: engine, settings: settings, labelFile: labelFile)
+        try await openSimulated(model)
+        // The input hears it from there.
+        model.setUse(.output(.headphones), channel: 0)
+        try await wait(model, "reopened") { model.hasHeadphones && model.isReady }
+        model.newSong(at: try songURL("Played"))
+        try await wait(model, "a song") { model.song != nil }
+        func play(_ key: UInt8, _ sounds: Bool, _ what: String) async throws {
+            try await wait(model, "quiet before \(what)") { model.level.lit == 0 }
+            XCTAssertTrue(engine.simulateMIDI([0x90, key, 100]))
+            if sounds {
+                try await wait(model, what) { model.level.lit > 0 }
+            } else {
+                for _ in 0..<60 {
+                    model.tick()
+                    XCTAssertEqual(model.level.lit, 0, what)
+                    try await Task.sleep(nanoseconds: 5_000_000)
+                }
+            }
+            XCTAssertTrue(engine.simulateMIDI([0x80, key, 0]))
+        }
+        XCTAssertEqual(model.part.name, "Vocals")
+        try await play(60, false, "vocals have no instrument")
+        model.selectedPart = try XCTUnwrap(model.parts.first { $0.name == "Keys / Organ" }).id
+        try await play(60, true, "an electric piano")
+        XCTAssertNil(model.message)
+        // A key held down is let go with the part.
+        XCTAssertTrue(engine.simulateMIDI([0x90, 64, 100]))
+        try await wait(model, "held") { model.level.lit > 0 }
+        model.selectedPart = model.parts[0].id
+        try await play(62, false, "vocals again")
+    }
+
     func testASectionHasItsOwnTempoTimeAndEnding() async throws {
         let model = try makeModel()
         model.newSong(at: try songURL("Feel"))

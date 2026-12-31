@@ -9,7 +9,7 @@ use std::time::Duration;
 use serde::Serialize;
 use tonewood_dsp::{Beat, SampleRate, TempoMap, MAX_MAP_TICK};
 use tonewood_playback::eq_response_db;
-use tonewood_playback::Loop;
+use tonewood_playback::{LivePart, Loop};
 use tonewood_project::{Heard, Op, Project, ProjectError, SaveStatus, Song, Stretch, Timeline};
 
 use crate::bridge::{Command, TonewoodBridge};
@@ -940,6 +940,35 @@ pub unsafe extern "C" fn tonewood_set_song(
                 looped: None,
             });
             Some(Command::Song(song))
+        })
+    }
+}
+
+/// Has every MIDI keyboard play the instrument of `part` as it is played, in the
+/// song given with `tonewood_set_song`, on the open device and any opened later.
+/// It is heard stopped and along with the song, through the part's effects,
+/// level and room, and follows each edit given with `tonewood_set_song`.
+///
+/// Keys that are down when the part changes are let go. A part without an
+/// instrument is silent, or with a nonzero `or_piano` an electric piano. If only
+/// its lanes have instruments, the first of those plays. 0, or a part that the
+/// song does not have, plays nothing. Drum pads, on MIDI channel 10, are not
+/// heard.
+///
+/// # Safety
+/// `bridge` must be null or live.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_set_live_part(
+    bridge: *const TonewoodBridge,
+    part: u64,
+    or_piano: u32,
+) -> u64 {
+    // SAFETY: per the caller.
+    unsafe {
+        command(bridge, || {
+            let or_piano = or_piano != 0;
+            let part = (part != 0).then_some(LivePart { part, or_piano });
+            Some(Command::LivePart(part))
         })
     }
 }

@@ -23,6 +23,7 @@ use tonewood_kernel::{
     MAX_MIDI_PORTS, RETROSPECTIVE_SECONDS,
 };
 use tonewood_macos::{Error, HardwareConfig, HardwareSession, MidiHub};
+use tonewood_playback::{LiveKeys, LivePart};
 use tonewood_project::Timeline;
 
 use crate::bridge::{empty_status, BridgeOptions, Command, Shared};
@@ -353,6 +354,7 @@ struct Open {
     /// Monitoring has to go off and the session has not taken the update yet.
     unmonitor: bool,
     midi_events: u64,
+    keys: LiveKeys,
     polled: Instant,
 }
 
@@ -364,6 +366,8 @@ pub(crate) struct Control {
     passing: Option<u32>,
     /// Played, and followed by the click, on whatever device is open.
     song: Option<SongRef>,
+    /// Whose instrument the keyboards play, on whatever device is open.
+    live_part: Option<LivePart>,
     loader: Loader,
     /// The song that the open session plays, or will once it is read.
     playing: Option<Key>,
@@ -422,6 +426,7 @@ impl Control {
             open: None,
             passing: None,
             song: None,
+            live_part: None,
             loader: Loader::new(),
             playing: None,
             song_due: None,
@@ -519,7 +524,14 @@ impl Control {
                 self.tempo_due = true;
                 let outcome = self.send_tempo();
                 self.load_song();
-                outcome
+                match self.send_keys() {
+                    keys if outcome.code == TONEWOOD_CODE_OK => keys,
+                    _ => outcome,
+                }
+            }
+            Command::LivePart(part) => {
+                self.live_part = part;
+                self.send_keys()
             }
             Command::Cues(kind) => {
                 self.announcer.kind = kind;
@@ -671,6 +683,20 @@ impl Control {
         }
     }
 
+    /// Has the keyboards play what the song now has on the chosen part.
+    fn send_keys(&mut self) -> Outcome {
+        let Some(open) = self.open.as_mut().filter(|o| o.fault.is_none()) else {
+            return ok();
+        };
+        let song = self.song.as_ref();
+        let looped = song.and_then(|s| s.looped);
+        let song = song.map(|s| &*s.song);
+        match open.keys.set(song, self.live_part, looped) {
+            Ok(()) => ok(),
+            Err(e) => refused(TONEWOOD_CODE_SESSION_ERROR, e),
+        }
+    }
+
     /// Has the song read for the open session, or read again after an edit.
     fn load_song(&mut self) {
         let Some(open) = self.open.as_ref().filter(|o| o.fault.is_none()) else {
@@ -744,6 +770,7 @@ impl Control {
         let Some(open) = self.open.as_mut().filter(|o| o.fault.is_none()) else {
             return;
         };
+        open.keys.maintain();
         let controller = open.device.controller();
         controller.free_songs();
         if let Some(song) = self.song_due.take() {
@@ -779,6 +806,7 @@ impl Control {
                 self.tempo_due = self.song.is_some();
                 self.send_tempo();
                 self.load_song();
+                self.send_keys();
                 Outcome {
                     values,
                     ..refused(TONEWOOD_CODE_OK, midi_note)
@@ -864,6 +892,10 @@ impl Control {
                     shape.3,
                 )
             };
+        let (keys, live) = LiveKeys::new(rate);
+        let mut device = device;
+        let set = device.controller().set_live(Some(Box::new(live)));
+        set.map_err(|e| session_error(&e))?;
         let open = Open {
             device,
             midi,
@@ -884,6 +916,7 @@ impl Control {
             aliases_pending: false,
             unmonitor: false,
             midi_events: 0,
+            keys,
             polled: Instant::now(),
         };
         Ok((open, midi_note))

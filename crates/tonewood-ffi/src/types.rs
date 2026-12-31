@@ -4,7 +4,7 @@
 use std::ffi::c_char;
 
 /// Changes whenever a struct, constant or function here changes incompatibly.
-pub const TONEWOOD_ABI_VERSION: u32 = 4;
+pub const TONEWOOD_ABI_VERSION: u32 = 5;
 
 /// Channels a status reports meters for; also the most a device can use.
 pub const TONEWOOD_MAX_CHANNELS: usize = 64;

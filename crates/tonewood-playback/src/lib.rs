@@ -18,6 +18,9 @@
 //! instrument into the same ring, so to the audio thread they are clips like
 //! any other.
 //!
+//! [`LiveKeys`] plays a part's instrument from the MIDI keyboards, on the audio
+//! thread and beside the song.
+//!
 //! A lane's effects come before its blend, and a part's between the sum of its
 //! lanes and its carves. Sound is read ahead by as much as they are late, so
 //! nothing else has to wait for them.
@@ -46,6 +49,7 @@ mod carve;
 mod disk;
 mod effects;
 mod envelope;
+mod live;
 mod looped;
 mod mix;
 mod notes;
@@ -60,6 +64,7 @@ mod waveform;
 pub use audio::PlayerAudio;
 pub use automation::{SongFade, SECTION_RAMP_MS};
 pub use effects::eq_response_db;
+pub use live::{LiveKeys, LiveKeysAudio, LivePart};
 pub use looped::Loop;
 pub use mix::{
     blend_gain, distance_gains, fade_gain, gain_from_centi_db, level_gain, pan_gains, FADE_MS,

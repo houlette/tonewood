@@ -32,6 +32,7 @@ mod headphones;
 mod keys_checks;
 mod keys_cmd;
 mod lanes_cmd;
+mod live_checks;
 mod loudness_checks;
 mod master_checks;
 mod master_cmd;
@@ -476,6 +477,7 @@ fn run_verify(json: bool) -> bool {
         .chain(gain_checks::run_gain_checks())
         .chain(effects_checks::run_effects_checks())
         .chain(notes_checks::run_notes_checks())
+        .chain(live_checks::run_live_checks())
         .chain(sampler_checks::run_sampler_checks())
         .chain(export_checks::run_export_checks())
         .chain(loudness_checks::run_loudness_checks())

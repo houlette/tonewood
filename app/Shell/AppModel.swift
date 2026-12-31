@@ -73,6 +73,7 @@ public final class AppModel {
             guard selectedPart != oldValue else { return }
             showTakes()
             readOutlines()
+            playSelectedPart()
         }
     }
     public var toneFolded = false
@@ -180,6 +181,8 @@ public final class AppModel {
     /// Something the user should know about the song just opened.
     private var songNotice: Notice?
     /// Why recordings of the open song are not heard, and what was last told.
+    /// What the engine was last told that the keyboards play.
+    private var livePart: (id: BandPart.ID, orPiano: Bool)?
     private var unheard: Notice?
     @ObservationIgnored private var toldUnheard: Notice?
     /// Recordings that were missing when the song was opened.
@@ -1120,6 +1123,7 @@ public final class AppModel {
         set(\.saveState, file.saveState)
         if !parts.contains(where: { $0.id == selectedPart }) { selectedPart = parts[0].id }
         giveSong(file)
+        playSelectedPart()
         speakSections()
         followSongRate()
         showBars()
@@ -1130,6 +1134,17 @@ public final class AppModel {
     private func giveSong(_ file: SongFile) {
         engine?.setSong(file) { [weak self] outcome in
             MainActor.assumeIsolated { self?.report(outcome, "The click can't follow this song.") }
+        }
+    }
+
+    /// Has the keyboards play the selected part as they are played. One that is
+    /// named after keys and has no instrument yet is an electric piano.
+    private func playSelectedPart() {
+        let orPiano = part.isForKeys
+        guard livePart?.id != selectedPart || livePart?.orPiano != orPiano else { return }
+        livePart = (selectedPart, orPiano)
+        engine?.setLivePart(selectedPart, orPiano: orPiano) { [weak self] outcome in
+            MainActor.assumeIsolated { self?.report(outcome, "The keyboard can't play this part.") }
         }
     }
 

@@ -9,6 +9,7 @@ use std::thread::JoinHandle;
 
 use tonewood_kernel::session::{Fault, PeakMeters};
 use tonewood_kernel::MonitoringMode;
+use tonewood_playback::LivePart;
 
 use crate::control::Control;
 use crate::player::SongRef;
@@ -36,6 +37,8 @@ pub(crate) enum Command {
     Bpm(f64),
     /// The song whose active arrangement plays and leads the click.
     Song(Option<SongRef>),
+    /// The part of it whose instrument the MIDI keyboards play.
+    LivePart(Option<LivePart>),
     /// One of `TONEWOOD_CUES_*`.
     Cues(u32),
     CueWord {

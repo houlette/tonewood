@@ -222,6 +222,12 @@ public final class Engine {
             give(bridge, song.handle, part, UInt32(sampleRate), stretch.lowerBound, stretch.upperBound), done)
     }
 
+    /// Has the MIDI keyboards play this part's instrument in the song given
+    /// with `setSong`, or an electric piano `orPiano` if it has none.
+    public func setLivePart(_ part: BandPart.ID, orPiano: Bool, done: Completion? = nil) {
+        expect(tonewood_set_live_part(bridge, part, orPiano ? 1 : 0), done)
+    }
+
     /// -1 is all "me", 1 all "band".
     public func setTilt(_ tilt: Float, done: Completion? = nil) {
         expect(tonewood_set_tilt(bridge, tilt), done)
