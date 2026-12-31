@@ -84,6 +84,7 @@ struct RecordView: View {
                 }
                 .disabled(model.reopening)
                 .help(model.unlessConnecting("The input the take is recorded from, or two for stereo"))
+                if model.isReady { LevelAdvice(model: model) }
             }
             Toggle(
                 "Only some bars",
@@ -306,6 +307,7 @@ struct SetupView: View {
                                 ? "Stop playing \(model.channelName(channel, input: true)) through Tonewood"
                                 : "Hear \(model.channelName(channel, input: true)) through Tonewood as you play. A microphone is only heard in the headphones."
                         ))
+                    ChannelMeter(model: model, channel: channel)
                 }
             }
         }

@@ -93,14 +93,17 @@ struct TrackView: View {
         return left > 0 ? "\(left)" : "Get ready"
     }
 
-    private var warns: Bool { model.level.verdict == .tooLoud }
+    private var warns: Bool {
+        // Before a take, quiet may only mean that nobody plays yet.
+        model.level.verdict == .tooLoud || model.level.verdict == .tooQuiet && model.isLive
+    }
 
     private var verdict: String {
         (warns ? "▲ " : "") + (model.isReady ? model.level.verdict.title : "No signal")
     }
 }
 
-/// The loudest input. The words beside it say the same.
+/// The inputs chosen for recording. The words beside it say the same.
 private struct LevelBar: View {
     var level: InputLevel
 
