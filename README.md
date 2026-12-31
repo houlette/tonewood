@@ -114,6 +114,8 @@ cargo run --release -p daw-cli -- click --output test-renders/click.wav --bpm 97
 cargo run --release -p daw-cli -- monitor --mains test-renders/mains.wav --cue test-renders/cue.wav
 ```
 
+Before a merge, run `./scripts/check-mac.sh --report` on a Mac with Xcode, with the pull request's branch pushed. It runs the tests, RTSan, `daw-cli verify`, the app's tests and the benchmarks on a clean copy of the last commit, and shows the result on GitHub as "Mac checks". It keeps the Mac busy, so not while recording, and it runs the commit's code as you, so only on commits you trust. GitHub checks pull requests on Linux only, and `main` on its own Macs once a night.
+
 Run `./scripts/verify-p2-1.sh` to execute formatting, Clippy (`-D warnings`), tests, RTSan, Clippy for the `aarch64-apple-darwin` target, `daw-cli verify`, the 128-track graph bench, the 128-stream SSD bench and a monitor render in one command.
 
 ### Audio graph architecture (P1.2)
