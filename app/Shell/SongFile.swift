@@ -45,6 +45,8 @@ public struct Song: Decodable, Equatable {
 
     public struct Instrument: Decodable, Equatable {
         public var kind: String
+        /// By their names in the song. Those left out are as the kind has them.
+        public var settings: [String: Setting]?
     }
 
     /// Something a part's sound goes through.
@@ -199,12 +201,18 @@ public enum SongEdit: Equatable {
     case place(BandPart, pan: Int, distance: Int)
     case room(StudioRoom)
     case fadeOut(UInt64, Song.FadeOut?)
+    /// In place of any the part has, which `nil` takes away.
+    case instrument(BandPart, InstrumentKind?)
+    case preset(BandPart, SynthPreset, levelCentiDb: Int)
+    /// Some settings of the instrument there is, and what they are called.
+    case instrumentSettings(BandPart, String, [String: Song.Setting], gesture: String?)
 
     /// Edits in a row that move the same control are undone together.
     var gesture: String? {
         switch self {
         case .level(let part, _): "level \(part.id)"
         case .place(let part, _, _): "place \(part.id)"
+        case .instrumentSettings(let part, _, _, let gesture): gesture.map { "instrument \(part.id) \($0)" }
         default: nil
         }
     }
@@ -227,6 +235,9 @@ public enum SongEdit: Equatable {
         case .place(let part, _, _): "\(part.shortName) moved on the stage"
         case .room(let room): "Room changed to \(room.title.lowercased())"
         case .fadeOut(_, let fade): fade == nil ? "Fade-out removed" : "Fade-out changed"
+        case .instrument(let part, let kind): "\(part.shortName): \(kind?.title.lowercased() ?? "no instrument")"
+        case .preset(let part, let preset, _): "\(part.shortName): \(preset.rawValue) sound"
+        case .instrumentSettings(let part, let what, _, _): "\(part.shortName) \(what) changed"
         }
     }
 
@@ -250,6 +261,19 @@ public enum SongEdit: Equatable {
         case .room(let room): [["set_studio_room": room.rawValue]]
         case .fadeOut(let arrangement, let fade):
             [["set_fade_out": ["arrangement": arrangement, "fade_out": fade?.fields ?? NSNull()] as [String: Any]]]
+        case .instrument(let part, let kind?): [["set_instrument": ["owner": part.id, "kind": kind.rawValue]]]
+        case .instrument(let part, nil): [["remove_instrument": ["owner": part.id]]]
+        case .preset(let part, let preset, let level):
+            [
+                [
+                    "set_instrument": [
+                        "owner": part.id, "kind": InstrumentKind.synth.rawValue, "preset": preset.rawValue,
+                        "settings": ["level_centi_db": level],
+                    ] as [String: Any]
+                ]
+            ]
+        case .instrumentSettings(let part, _, let settings, _):
+            [["change_instrument": ["owner": part.id, "settings": settings.mapValues(\.json)] as [String: Any]]]
         }
     }
 }

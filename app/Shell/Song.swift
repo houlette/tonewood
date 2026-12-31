@@ -45,7 +45,7 @@ public struct BandPart: Equatable, Identifiable {
     }
 
     /// Whether it is named after something played on a keyboard.
-    var isForKeys: Bool {
+    public var isForKeys: Bool {
         let name = name.lowercased()
         return ["key", "organ", "piano", "synth"].contains { name.contains($0) }
     }

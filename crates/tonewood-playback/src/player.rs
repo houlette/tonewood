@@ -410,6 +410,8 @@ impl Player {
         let audio = PlayerAudio {
             plan: Box::new(plan),
             swaps,
+            leaving: None,
+            crossed: 0,
             scheduler,
             cursor,
             room,
@@ -661,7 +663,9 @@ impl Player {
                 chain(lane, sounding, &mut changed)
             });
             planned.push(PlanSource {
+                key: *key,
                 chain,
+                notes: sources[key].0.notes.is_some(),
                 ring: Arc::clone(&sources[key].1),
                 blend,
                 blend_curve,

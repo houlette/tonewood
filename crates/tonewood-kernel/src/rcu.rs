@@ -110,21 +110,58 @@ impl<T> SwapReceiver<T> {
         let mut swaps = 0;
         while let Some(next) = self.incoming.try_pop() {
             let old = std::mem::replace(current, next);
-            if let Err(old) = self.retired.try_push(old) {
-                // Unreachable by the capacity invariant; never free on the
-                // audio thread.
-                debug_assert!(false, "retire queue overflow");
-                std::mem::forget(old);
-            }
+            self.retire(old);
             swaps += 1;
         }
         swaps
+    }
+
+    /// As [`Self::take_latest`], but hands the previous current object back
+    /// instead of retiring it, for [`Self::retire`] once it is done with.
+    /// `None` if there was nothing newer.
+    #[nonblocking]
+    pub fn take_latest_keeping(&mut self, current: &mut Box<T>) -> Option<Box<T>> {
+        let next = self.incoming.try_pop()?;
+        let kept = std::mem::replace(current, next);
+        self.take_latest(current);
+        Some(kept)
+    }
+
+    /// Hands an object that came from here back to be freed.
+    #[nonblocking]
+    pub fn retire(&mut self, old: Box<T>) {
+        if let Err(old) = self.retired.try_push(old) {
+            // Unreachable by the capacity invariant; never free on the audio
+            // thread.
+            debug_assert!(false, "retire queue overflow");
+            std::mem::forget(old);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_was_current_can_be_kept_for_a_while() {
+        let (mut tx, mut rx) = swap_channel::<u32>(2);
+        let mut current = Box::new(0);
+        assert!(rx.take_latest_keeping(&mut current).is_none());
+        for round in 0..10 {
+            let first = 2 * round;
+            tx.publish(first + 1).unwrap();
+            tx.publish(first + 2).unwrap();
+            assert_eq!(tx.publish(99), Err(99), "full");
+            let kept = rx.take_latest_keeping(&mut current).unwrap();
+            assert_eq!((*kept, *current), (first, first + 2));
+            // Only the one that was skipped so far.
+            assert_eq!(tx.collect_garbage(), 1);
+            rx.retire(kept);
+            assert_eq!(tx.collect_garbage(), 1);
+            assert_eq!(tx.in_flight(), 0);
+        }
+    }
 
     #[test]
     fn swaps_newest_and_retires_old_off_thread() {

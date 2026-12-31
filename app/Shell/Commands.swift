@@ -11,6 +11,8 @@ public struct Command: Equatable, Identifiable {
         case words(SongSection.ID), slow(SongSection.ID), newArrangement, nextArrangement
         /// To the recording at the playhead.
         case nudge(AppModel.Nudge)
+        /// Of the part being edited.
+        case showInstrument, instrument(InstrumentChange)
     }
 
     public var title: String
@@ -88,7 +90,7 @@ public struct Command: Equatable, Identifiable {
                     title: "Switch to the next arrangement", words: "compare a b version", action: .nextArrangement,
                     isCommon: false)
             ] : []
-        return fixed + recording + kinds + rooms + others + jumps + changes + punches + edits + mixes
+        return fixed + recording + InstrumentChange.commands + kinds + rooms + others + jumps + changes + punches + edits + mixes
     }
 
     /// Of the part being edited, at the playhead.
@@ -156,6 +158,9 @@ public struct Command: Equatable, Identifiable {
             isCommon: false),
         Command(title: "Fold or unfold Tone", words: "hide show strip", action: .foldTone),
         Command(title: "Fold or unfold takes", words: "hide show lanes collapse", action: .foldTakes),
+        Command(
+            title: "Choose or adjust the instrument", words: "organ piano synth drawbars sound keys show",
+            action: .showInstrument, isCommon: false),
     ]
 
     /// The commands every typed word fits the start of a word of.

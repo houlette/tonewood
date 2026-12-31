@@ -648,6 +648,134 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.message, "Done again: Vocals presence changed", "nothing went wrong since")
     }
 
+    func testAPartsInstrumentIsChosenAndAdjusted() async throws {
+        let url = try await recordedSong("Instruments", rates: [48_000])
+        let model = try makeModel()
+        try await openSimulated(model)
+        XCTAssertFalse(model.choose(instrument: .organ), "no song yet")
+        XCTAssertEqual(model.editor, .takes)
+        model.openSong(at: url)
+        try await wait(model, "opened") { model.song != nil }
+        XCTAssertNil(model.undoLabel)
+        XCTAssertEqual(model.editor, .takes, "vocals are sung")
+        model.selectedPart = try XCTUnwrap(model.parts.first(where: \.isForKeys)).id
+        XCTAssertEqual(model.editor, .instrument)
+        XCTAssertNil(model.instrument)
+        func value(_ name: String) -> Double? { model.instrument?.controls.first { $0.id == name }?.value }
+        func text(_ name: String) -> String? { model.instrument?.controls.first { $0.id == name }?.text }
+        model.playOrStop()
+        try await wait(model, "playing") { model.playing }
+
+        XCTAssertTrue(model.choose(instrument: .organ))
+        XCTAssertEqual(model.undoLabel, "Keys / Organ: organ")
+        XCTAssertEqual(model.instrument?.drawbars.map(\.value), [8, 8, 8, 0, 0, 0, 0, 0, 0])
+        XCTAssertEqual(model.instrument?.speaker, .chorale)
+        for speaker in [OrganSpeaker.tremolo, .off, .brake, .chorale, .tremolo] {
+            XCTAssertTrue(model.set(speaker: speaker))
+            XCTAssertEqual(model.instrument?.speaker, speaker)
+        }
+        XCTAssertEqual(model.undoLabel, "Keys / Organ organ speaker changed")
+        // One drag is one step, however far it goes.
+        model.holdLevel(true)
+        for value in [1, 5, 99, 6] { model.pull(drawbar: 8, to: value) }
+        model.holdLevel(false)
+        XCTAssertEqual(model.instrument?.settings?["upper"], .text("888000006"))
+        XCTAssertEqual(model.undoLabel, "Keys / Organ 1′ drawbar changed")
+        model.holdLevel(true)
+        for value in stride(from: 1.0, through: 40, by: 0.5) { model.moveInstrument("drive", to: value) }
+        model.holdLevel(false)
+        XCTAssertEqual(value("drive"), 40)
+        XCTAssertEqual(text("drive"), "40%")
+        XCTAssertEqual(model.undoLabel, "Keys / Organ organ drive changed")
+        model.undo()
+        XCTAssertEqual(value("drive"), 0)
+        model.undo()
+        XCTAssertEqual(model.instrument?.drawbars.map(\.value), [8, 8, 8, 0, 0, 0, 0, 0, 0])
+        XCTAssertEqual(model.instrument?.speaker, .tremolo)
+        XCTAssertFalse(model.start(from: .pad), "it is no synth")
+        XCTAssertFalse(model.set(pianoModel: .reed))
+        XCTAssertEqual(model.instrument?.kind, "organ")
+
+        model.choose(instrument: .electricPiano)
+        XCTAssertEqual(model.instrument?.pianoModel, .tine)
+        XCTAssertNil(model.instrument?.speaker)
+        XCTAssertEqual(model.instrument?.drawbars, [])
+        model.set(pianoModel: .reed)
+        XCTAssertEqual(model.instrument?.pianoModel, .reed)
+        XCTAssertEqual(model.instrument?.settings?["pan"], .on(false))
+        model.moveInstrument("tremolo_milli_hz", to: 6.26)
+        XCTAssertEqual(text("tremolo_milli_hz"), "6.3 Hz")
+
+        model.choose(instrument: .synth)
+        XCTAssertEqual(text("cutoff_centi_hz"), "4.0 kHz")
+        model.moveInstrument("level_centi_db", to: -6)
+        XCTAssertTrue(model.start(from: .pad))
+        XCTAssertEqual(text("cutoff_centi_hz"), "900 Hz")
+        XCTAssertEqual(text("release_us"), "2.5 s")
+        XCTAssertEqual(value("level_centi_db"), -6, "the volume stays")
+        XCTAssertEqual(model.instrument?.settings?["unison_voices"], .number(3))
+        // Every slider reaches both of its ends, and the engine takes them.
+        for kind in InstrumentKind.allCases {
+            model.choose(instrument: kind)
+            for control in model.instrument?.controls ?? [] {
+                for end in [control.range.upperBound, control.range.lowerBound] {
+                    model.moveInstrument(control.id, to: end)
+                    XCTAssertEqual(value(control.id) ?? .nan, end, accuracy: 1e-9, "\(kind) \(control.name)")
+                }
+            }
+        }
+        // The arrow keys move by less than a step.
+        let was = try XCTUnwrap(value("cutoff_centi_hz"))
+        model.moveInstrument("cutoff_centi_hz", to: was + 0.1)
+        XCTAssertEqual(value("cutoff_centi_hz") ?? 0, was + 0.5, accuracy: 1e-9)
+
+        XCTAssertTrue(model.choose(instrument: nil))
+        XCTAssertNil(model.instrument)
+        XCTAssertEqual(model.undoLabel, "Keys / Organ: no instrument")
+        for _ in 0..<50 { model.tick() }
+        XCTAssertTrue(model.playing)
+        XCTAssertNil(model.notice)
+        XCTAssertEqual(model.message, "Undone: Keys / Organ 1′ drawbar changed", "nothing went wrong since")
+    }
+
+    func testInstrumentsAreChosenInWords() async throws {
+        let model = try makeModel()
+        model.run(.instrument(.choose(.organ)))
+        XCTAssertEqual(model.message, "Open a song first.")
+        model.newSong(at: try songURL("Words"))
+        try await wait(model, "a song") { model.song != nil }
+        func run(_ typed: String) throws {
+            var palette = Palette(parts: model.parts)
+            palette.query = typed
+            model.run(try XCTUnwrap(palette.chosen, typed))
+        }
+        model.lens = .write
+        try run("speaker tremolo")
+        XCTAssertEqual(model.message, "Vocals isn't played by an organ. Choose that first.")
+        XCTAssertEqual(model.lens, .sculpt)
+        XCTAssertEqual(model.editor, .instrument)
+        model.selectedPart = model.parts[4].id
+        XCTAssertEqual(model.editor, .takes, "what was asked for was about another part")
+        try run("play with a synth")
+        XCTAssertEqual(model.message, "Bass is played by a synth.")
+        try run("start from bass")
+        XCTAssertEqual(model.message, "Synth: the bass sound.")
+        XCTAssertEqual(model.undoLabel, "Bass: bass sound")
+        try run("play with organ")
+        try run("organ speaker brake")
+        XCTAssertEqual(model.instrument?.speaker, .brake)
+        try run("electric piano")
+        try run("reeds")
+        XCTAssertEqual(model.message, "Electric piano: reeds.")
+        try run("take the instrument off")
+        XCTAssertNil(model.instrument)
+        XCTAssertEqual(model.message, "Bass has no instrument.")
+        // Takes are a word away too.
+        try run("fold takes")
+        XCTAssertEqual(model.editor, .takes)
+        XCTAssertFalse(model.takesFolded)
+    }
+
     func testPartsAreMovedOnTheStage() async throws {
         let url = try await recordedSong("Staged", rates: [48_000])
         do {

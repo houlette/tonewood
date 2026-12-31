@@ -127,9 +127,11 @@ struct SculptView: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            timeline.frame(minHeight: 260).layoutPriority(1)
+            timeline.frame(minHeight: model.editor == .instrument ? 186 : 260).layoutPriority(1)
             Panel(title: model.part.name) {
-                if !model.takes.isEmpty {
+                if model.editor == .instrument {
+                    InstrumentChoice(model: model)
+                } else if !model.takes.isEmpty {
                     Text(model.takesFolded ? model.takeCount : "Drag across a take to use it there")
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.faint)
@@ -138,8 +140,11 @@ struct SculptView: View {
                         .help(model.takesFolded ? "Show the takes" : "Hide the takes")
                         .accessibilityLabel(model.takesFolded ? "Unfold takes" : "Fold takes")
                 }
+                EditorChoice(model: model)
             } content: {
-                if takesHidden {
+                if model.editor == .instrument {
+                    InstrumentEditor(model: model)
+                } else if takesHidden {
                     EmptyView()
                 } else if model.takes.isEmpty {
                     NotBuiltYet(text: "Nothing is recorded for \(model.part.name) yet. Its takes will be here.")
@@ -147,13 +152,19 @@ struct SculptView: View {
                     TakeLanes(model: model, headerWidth: Self.headerWidth)
                 }
             }
-            .frame(minHeight: takesHidden ? 45 : 110, maxHeight: takesHidden ? 45 : 230)
+            .frame(minHeight: panelHeights.lowerBound, maxHeight: panelHeights.upperBound)
             ToneStrip(model: model)
         }
         .padding(12)
     }
 
-    private var takesHidden: Bool { model.takesFolded && !model.takes.isEmpty }
+    private var takesHidden: Bool { model.editor == .takes && model.takesFolded && !model.takes.isEmpty }
+
+    private var panelHeights: ClosedRange<CGFloat> {
+        // With the timeline at its least, the smallest window has room for this.
+        if model.editor == .instrument { return 160...160 }
+        return takesHidden ? 45...45 : 110...230
+    }
 
     private var timeline: some View {
         VStack(spacing: 0) {

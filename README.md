@@ -188,6 +188,8 @@ Every change saves itself. The app opens the last song when it starts, and asks 
 
 **A MIDI keyboard's buttons and knobs:** the transport buttons of an M-Audio Oxygen 25 (third generation, as it leaves the factory) work at once: Play, Stop (again to go to the start), Record, Loop (repeat the chosen bars), Rewind (back a section, or try again while recording) and Forward. The numbers they send are taken from Ardour's map for that keyboard. For any other keyboard, and for all knobs, press "Teach" under Set up inputs and outputs, or right-click a slider in the Tone Strip, and move the button or knob. Knobs set the level and tone of the selected part, or the balance in the headphones. A knob takes hold only once it has been turned to where the value is, so that nothing jumps. The keyboard is heard while the interface is on.
 
+**Choosing an instrument:** in Sculpt, the panel below the timeline shows the selected part's takes or its instrument: an organ, an electric piano, a synth or none. The organ has its drawbars and its speaker (Chorale, Brake, Tremolo or Off), the electric piano tines or reeds, and the synth five sounds to start from. Each also has a few sliders; `daw-cli project instrument` sets the rest. A change is heard in the song as it plays, faded over 10 ms, and a drag is one undo step. Keys held on a MIDI keyboard are let go when the instrument changes. `Cmd+K` finds it all, such as "Organ speaker: tremolo". Nobody has judged it by ear yet.
+
 **Playing an instrument from a MIDI keyboard:** select a part and play. Its organ, electric piano or synth sounds, stopped or along with the song, through the part's effects, level, pan and room, with the sustain pedal, and with the pedal or mod wheel for the speed of an organ's rotary speaker. A part named after keys, organ, piano or synth that has no instrument yet is an electric piano; any other part without one is silent. Nothing has to be armed, and every connected keyboard plays the selected part, except on MIDI channel 10, which is for drum pads. Selecting another part lets go of all keys. Two things differ from the same notes in the song: they are not part of the song's fade-out, and no other part makes room for them, nor they for another. Effects stay on while you play, also the ones that work late (saturation and amp, 31 frames each, or 0.65 ms at 48 kHz). The app cannot choose or change an instrument yet; `daw-cli project` can. This has not been tried with a real keyboard, and nobody has listened to it.
 
 **Keeping what you just played:** while the interface is connected, the last two minutes of the input chosen for recording are held in memory, whether you record or not. "Keep what I just played" (in Write, the Transport menu and `Cmd+K`) puts the last stretch that holds a few seconds of sound, or of keys held down on a MIDI keyboard, on the selected part: where it was played, if that was along with the song, or else at the start of the bar the playhead is in. Notes go on the part for them: the selected one if it has an instrument or is named after keys, organ, piano or synth, or else the first such part. It gets an electric piano if it has no instrument, and the notes show on the timeline. If the selected part is that part and the input had sound too, only the sound is kept, or it would be heard twice. With a silent input there are only notes and no file. The file in the song's folder holds all of the two minutes. Choosing another input or connecting again starts afresh. Nothing reaches the disk unless you ask.
@@ -254,7 +256,7 @@ cargo run -p daw-cli -- project click "River.songproj" --out test-renders/headph
 
 The app keeps audio and notes with it (see "Keeping what you just played" above), corrected for the latency the interface reports. That covers the way in and out, so notes, which do not come in through the converters, land early by the way in: a few milliseconds.
 
-**Not there yet:** of the MIDI, only notes (but not a drum kit's, on channel 10), the sustain pedal and the mod wheel are used. The app cannot move, edit or choose an instrument for the notes yet. It has not run on an audio interface or with a MIDI keyboard.
+**Not there yet:** of the MIDI, only notes (but not a drum kit's, on channel 10), the sustain pedal and the mod wheel are used. The app cannot move or edit the notes yet. It has not run on an audio interface or with a MIDI keyboard.
 
 ### Playing a song (P4.1)
 
@@ -669,7 +671,7 @@ cargo run --release -p daw-cli -- organ --output test-renders/organ.wav --notes 
 cargo run --release -p daw-cli -- rotary --input guitar.wav --output test-renders/guitar-rotary.wav --speed fast
 ```
 
-Songs [can use it](#notes-and-instruments-in-songs-p34-headless), with the pedal or mod wheel for the rotor speed. **Not done:** reading MIDI files, playing from a keyboard, controller knobs, and any UI.
+Songs [can use it](#notes-and-instruments-in-songs-p34-headless), with the pedal or mod wheel for the rotor speed. **Not done:** reading MIDI files, controller knobs.
 
 **Simpler than the instrument:** pure, equally loud wheels with no leakage or crosstalk; one wheel for each pedal drawbar; vibrato for the whole organ rather than per manual; percussion leaves the drawbars' volume alone; no cabinet or amplifier in the speaker. Speeds, inertia, decay times, vibrato depths and levels are chosen, not measured from an organ or a speaker, and nobody has listened to any of it.
 
@@ -705,7 +707,7 @@ cargo run --release -p daw-cli -- synth --output test-renders/pad.wav --preset p
 
 **Cost:** `verify` measures it. On a shared Linux VM, all 73 tines ringing took about 5% of one core, and so did 16 synth voices with five copies each.
 
-Songs [can use both](#notes-and-instruments-in-songs-p34-headless). **Not done:** playing from a keyboard or a MIDI file, and any UI. There is no pitch bend, mod wheel or glide between notes in the synth, and no volume control in either, so many hard notes can go over 0 dBFS.
+Songs [can use both](#notes-and-instruments-in-songs-p34-headless). **Not done:** playing from a MIDI file. There is no pitch bend, mod wheel or glide between notes in the synth, and no volume control in either, so many hard notes can go over 0 dBFS.
 
 **Simpler than the instruments:** one pickup curve for tines and reeds, no tone bar beating against the tine, no hammer or damper noise, no amplifier or speaker (put `amp` after it for that). Decay times, hammer times, levels and presets are chosen, not measured, and nobody has listened to any of it.
 
