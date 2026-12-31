@@ -19,6 +19,15 @@ pub const TONEWOOD_UID_MAX: usize = 255;
 pub const TONEWOOD_NAME_MAX: usize = 127;
 pub const TONEWOOD_PATH_MAX: usize = 1023;
 
+/// `tonewood_set_section_cues`: sections begin unannounced, as at first.
+pub const TONEWOOD_CUES_OFF: u32 = 0;
+/// A chime on each beat of the bar before a section.
+pub const TONEWOOD_CUES_CHIME: u32 = 1;
+/// The section's name, then a count, with a chime for what has no word yet.
+pub const TONEWOOD_CUES_SPOKEN: u32 = 2;
+/// Longest word that is taken, in frames.
+pub const TONEWOOD_CUE_WORD_MAX: u32 = 960_000;
+
 /// UID of the simulated device. It records nothing real.
 pub const TONEWOOD_SIMULATED_UID: &str = "tonewood-simulated";
 /// What the simulated device's MIDI keyboard is called.

@@ -203,6 +203,56 @@ pub unsafe extern "C" fn tonewood_set_bpm(bridge: *const TonewoodBridge, bpm: f6
     }
 }
 
+/// How the song's sections are announced, in the headphones only: one of
+/// `TONEWOOD_CUES_*`. Holds for songs and devices still to come.
+///
+/// # Safety
+/// `bridge` must be null or live.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_set_section_cues(
+    bridge: *const TonewoodBridge,
+    cues: u32,
+) -> u64 {
+    // SAFETY: per the caller.
+    unsafe {
+        command(bridge, || {
+            (cues <= TONEWOOD_CUES_SPOKEN).then_some(Command::Cues(cues))
+        })
+    }
+}
+
+/// Hands in how `text` sounds when spoken: a section's name, or "2", "3" and so
+/// on for the count. `count` mono frames at any rate; silence around the word
+/// and its loudness do not matter. A later one for the same text replaces it.
+/// Returns 0 if it is empty or too long.
+///
+/// # Safety
+/// `bridge` must be null or live, `text` null or a C string, and `samples` null
+/// or readable for `count` floats.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_add_cue_word(
+    bridge: *const TonewoodBridge,
+    text: *const c_char,
+    sample_rate_hz: u32,
+    samples: *const f32,
+    count: u32,
+) -> u64 {
+    // SAFETY: per the caller.
+    unsafe {
+        command(bridge, || {
+            let fits = (1..=TONEWOOD_CUE_WORD_MAX).contains(&count);
+            if samples.is_null() || !fits || !(8_000..=192_000).contains(&sample_rate_hz) {
+                return None;
+            }
+            Some(Command::CueWord {
+                text: input(text, TONEWOOD_PATH_MAX)?,
+                rate_hz: sample_rate_hz,
+                samples: std::slice::from_raw_parts(samples, count as usize).to_vec(),
+            })
+        })
+    }
+}
+
 /// Creates the take file at `path`, which must not exist, and record-arms the
 /// capture inputs.
 ///

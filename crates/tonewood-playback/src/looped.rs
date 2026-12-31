@@ -24,7 +24,7 @@ impl Loop {
         self.from
     }
 
-    pub(crate) fn to(self) -> i64 {
+    pub fn to(self) -> i64 {
         self.to
     }
 

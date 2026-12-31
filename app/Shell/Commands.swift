@@ -6,6 +6,7 @@ public struct Command: Equatable, Identifiable {
         case mute(BandPart.ID, Bool), solo(BandPart.ID, Bool), louder(BandPart.ID), quieter(BandPart.ID)
         case section(SongSection.ID), choose(SongSection.ID), forgetBars, repeatBars, foldTakes, nextSection, previousSection, showPlayhead
         case addSection(SectionKind), duplicateSection(SongSection.ID), moveSection(SongSection.ID, Int)
+        case announce(SectionCues)
         case words(SongSection.ID), slow(SongSection.ID), newArrangement, nextArrangement
         /// To the recording at the playhead.
         case nudge(AppModel.Nudge)
@@ -125,6 +126,15 @@ public struct Command: Equatable, Identifiable {
         Command(title: "Go to the previous section", key: "⌥⌘←", words: "jump back", action: .previousSection),
         Command(title: "Show the playhead", words: "timeline scroll back find", action: .showPlayhead),
         Command(title: "Turn headphone reverb on or off", words: "comfort", action: .reverb),
+        Command(
+            title: "Say each section's name before it starts", words: "voice spoken cue count announce headphones",
+            action: .announce(.voice), isCommon: false),
+        Command(
+            title: "Chime before each section starts", words: "cue bell announce headphones", action: .announce(.chime),
+            isCommon: false),
+        Command(
+            title: "Don't announce sections", words: "cue voice chime off silent headphones", action: .announce(.none),
+            isCommon: false),
         Command(
             title: "Set up inputs and outputs", words: "interface speakers headphones motu audio device mic",
             action: .setUp),

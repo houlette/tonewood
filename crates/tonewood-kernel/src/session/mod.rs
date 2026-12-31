@@ -50,8 +50,8 @@ use std::sync::Arc;
 
 use rtsan_standalone::nonblocking;
 use tonewood_dsp::{
-    ClickConfig, ClickGenerator, ClickRouting, MapClick, SampleRate, TempoMap, WavError, WavLayout,
-    WavSpec,
+    ClickConfig, ClickGenerator, ClickRouting, CueVoice, MapClick, SampleRate, SectionCues,
+    TempoMap, WavError, WavLayout, WavSpec,
 };
 
 pub use callback::CallbackCell;
@@ -333,6 +333,10 @@ pub struct SessionAudio {
     tempo_map: Box<Option<TempoMap>>,
     tempo_maps: SwapReceiver<Option<TempoMap>>,
     click_buffer: Box<[f32]>,
+    cues: Box<Option<SectionCues>>,
+    new_cues: SwapReceiver<Option<SectionCues>>,
+    cue_voice: CueVoice,
+    cue_buffer: Box<[f32]>,
     midi: Option<MidiMerger>,
     midi_out: SpscProducer<BlockMidiEvent>,
     monitor: MonitorEngine,
@@ -400,6 +404,7 @@ pub struct SessionController {
     retrospective: Option<RetrospectiveReader>,
     commands: SpscProducer<Command>,
     tempo_maps: SwapPublisher<Option<TempoMap>>,
+    cues: SwapPublisher<Option<SectionCues>>,
     songs: SwapPublisher<SessionSong>,
     has_song: bool,
     sent: u64,
@@ -495,6 +500,7 @@ pub fn build_session(
         .unzip();
     let (command_tx, command_rx) = spsc_channel(COMMANDS);
     let (map_tx, map_rx) = swap_channel(DEFAULT_SWAP_CAPACITY);
+    let (cue_tx, cue_rx) = swap_channel(DEFAULT_SWAP_CAPACITY);
     let (song_tx, song_rx) = swap_channel(DEFAULT_SWAP_CAPACITY);
     let (midi_tx, midi_rx) = spsc_channel(MIDI_QUEUE);
     let (ping_tx, ping_rx) = sample_ring(config.ping_frames.max(PING_LEN));
@@ -509,6 +515,7 @@ pub fn build_session(
         retrospective: kept,
         commands: command_tx,
         tempo_maps: map_tx,
+        cues: cue_tx,
         songs: song_tx,
         has_song: false,
         sent: 0,
@@ -549,6 +556,10 @@ pub fn build_session(
         tempo_map: Box::new(None),
         tempo_maps: map_rx,
         click_buffer: buffer(),
+        cues: Box::new(None),
+        new_cues: cue_rx,
+        cue_voice: CueVoice::new(rate),
+        cue_buffer: buffer(),
         midi,
         midi_out: midi_tx,
         monitor,
@@ -793,6 +804,7 @@ impl SessionAudio {
     #[nonblocking]
     fn apply_commands(&mut self) {
         self.tempo_maps.take_latest(&mut self.tempo_map);
+        self.new_cues.take_latest(&mut self.cues);
         self.take_song();
         let mut done = 0;
         while let Some(command) = self.commands.try_pop() {
@@ -1031,6 +1043,30 @@ impl SessionAudio {
             }
         }
 
+        // The section cues go along with it.
+        if let Some(heard) = self.cue_buffer.get_mut(..n) {
+            heard.fill(0.0);
+            let cues = self.cues.as_ref().as_ref();
+            let (still, moving) = heard.split_at_mut(n - moved);
+            match counting {
+                Some(left) => {
+                    let from = self.position as i64 - left as i64;
+                    self.cue_voice.render(cues, from, still);
+                }
+                None => self.cue_voice.rest(cues, still),
+            }
+            let mut done = 0;
+            while done < moving.len() {
+                let (frame, run) = place(&self.song, self.position + done as u64);
+                let n = usize::try_from(run).map_or(moving.len(), |run| run.max(1));
+                let end = moving.len().min(done.saturating_add(n));
+                if let Some(moving) = moving.get_mut(done..end) {
+                    self.cue_voice.render(cues, frame as i64, moving);
+                }
+                done = end;
+            }
+        }
+
         // 6. MIDI, and what is kept of it and the inputs.
         let offset_ns = self.nanoseconds(start);
         let mut events: &[BlockMidiEvent] = &[];
@@ -1074,6 +1110,7 @@ impl SessionAudio {
                 inputs: &raw,
                 playback: &[left.get(..n).unwrap_or(&[]), right.get(..n).unwrap_or(&[])],
                 click: self.click_buffer.get(..n).unwrap_or(&[]),
+                cues: self.cue_buffer.get(..n).unwrap_or(&[]),
             },
             probe_outputs.map(|outputs| MonitorProbe {
                 outputs,
@@ -1184,6 +1221,16 @@ impl SessionController {
             return Err(SessionError::WrongRate);
         }
         self.tempo_maps.publish(map).map_err(|_| SessionError::Busy)
+    }
+
+    /// Announces the sections in the headphones, and only there, from the next
+    /// block on; `None` announces nothing. Built from the map of
+    /// [`SessionController::set_tempo_map`], at the session's sample rate.
+    pub fn set_section_cues(&mut self, cues: Option<SectionCues>) -> Result<(), SessionError> {
+        if cues.as_ref().is_some_and(|c| c.sample_rate() != self.rate) {
+            return Err(SessionError::WrongRate);
+        }
+        self.cues.publish(cues).map_err(|_| SessionError::Busy)
     }
 
     /// Plays `song` with the transport from the next block on, or with `None`

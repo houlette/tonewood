@@ -28,6 +28,7 @@ fn monitor_processing_and_snapshot_swaps_do_not_allocate() {
             inputs: &inputs,
             playback: &playback,
             click: &input,
+            cues: &[],
         };
         let mut settings = MonitorSettings::new(10, 14);
         settings.outputs[10] = OutputRole::Headphones;

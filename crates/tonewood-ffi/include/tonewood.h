@@ -38,6 +38,18 @@
 
 #define TONEWOOD_PATH_MAX 1023
 
+// `tonewood_set_section_cues`: sections begin unannounced, as at first.
+#define TONEWOOD_CUES_OFF 0
+
+// A chime on each beat of the bar before a section.
+#define TONEWOOD_CUES_CHIME 1
+
+// The section's name, then a count, with a chime for what has no word yet.
+#define TONEWOOD_CUES_SPOKEN 2
+
+// Longest word that is taken, in frames.
+#define TONEWOOD_CUE_WORD_MAX 960000
+
 // `tonewood_bridge_create` flag: list and allow the simulated device.
 #define TONEWOOD_CREATE_SIMULATED 1
 
@@ -550,6 +562,27 @@ uint64_t tonewood_locate(const struct TonewoodBridge *bridge, uint64_t frame);
 // # Safety
 // `bridge` must be null or live.
 uint64_t tonewood_set_bpm(const struct TonewoodBridge *bridge, double bpm);
+
+// How the song's sections are announced, in the headphones only: one of
+// `TONEWOOD_CUES_*`. Holds for songs and devices still to come.
+//
+// # Safety
+// `bridge` must be null or live.
+uint64_t tonewood_set_section_cues(const struct TonewoodBridge *bridge, uint32_t cues);
+
+// Hands in how `text` sounds when spoken: a section's name, or "2", "3" and so
+// on for the count. `count` mono frames at any rate; silence around the word
+// and its loudness do not matter. A later one for the same text replaces it.
+// Returns 0 if it is empty or too long.
+//
+// # Safety
+// `bridge` must be null or live, `text` null or a C string, and `samples` null
+// or readable for `count` floats.
+uint64_t tonewood_add_cue_word(const struct TonewoodBridge *bridge,
+                               const char *text,
+                               uint32_t sample_rate_hz,
+                               const float *samples,
+                               uint32_t count);
 
 // Creates the take file at `path`, which must not exist, and record-arms the
 // capture inputs.
