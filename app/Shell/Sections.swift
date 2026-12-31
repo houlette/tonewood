@@ -117,8 +117,8 @@ enum SectionEdit {
     case feel(label: String, [[String: Any]])
     /// Another arrangement, which begins as a copy of this one.
     case addArrangement(name: String, id: UInt64)
-    case switchTo(Song.Named)
-    case deleteArrangement(Song.Named)
+    case switchTo(Song.Arrangement)
+    case deleteArrangement(Song.Arrangement)
 
     var label: String {
         switch self {
@@ -235,9 +235,9 @@ extension AppModel {
         edit(.capo(fret))
     }
 
-    public var arrangements: [Song.Named] { song?.arrangements ?? [] }
+    public var arrangements: [Song.Arrangement] { song?.arrangements ?? [] }
 
-    public var arrangement: Song.Named? { arrangements.first { $0.id == song?.activeArrangement } }
+    public var arrangement: Song.Arrangement? { arrangements.first { $0.id == song?.activeArrangement } }
 
     /// A copy of the one in use, to change without losing it.
     public func addArrangement() {
@@ -250,7 +250,7 @@ extension AppModel {
         }
     }
 
-    public func use(_ other: Song.Named) {
+    public func use(_ other: Song.Arrangement) {
         guard other.id != song?.activeArrangement else { return }
         arrange(.switchTo(other))
     }

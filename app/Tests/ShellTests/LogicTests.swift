@@ -14,8 +14,12 @@ final class LogicTests: XCTestCase {
             titles("drum"),
             [
                 "Edit Drums", "Mute Drums", "Unmute Drums", "Solo Drums", "Stop soloing Drums", "Turn up Drums",
-                "Turn down Drums",
+                "Turn down Drums", "Move Drums to the left", "Move Drums to the right", "Move Drums closer",
+                "Move Drums further back",
             ])
+        XCTAssertEqual(titles("vocal plate"), ["Use the warm vocal plate"])
+        XCTAssertEqual(titles("pan the bass left"), ["Move Bass to the left"])
+        XCTAssertEqual(titles("song fade-out"), ["Add or remove the song fade-out"])
         XCTAssertEqual(titles("mute the drums"), ["Mute Drums"])
         XCTAssertEqual(titles("bass louder"), ["Turn up Bass"])
         XCTAssertEqual(titles("edit organs"), ["Edit Keys / Organ"])
@@ -96,6 +100,36 @@ final class LogicTests: XCTestCase {
         XCTAssertNil(Timeline(width: 1200, height: 600, start: 2).playhead(at: place(15, 0)))
         XCTAssertEqual(MemoryLayout<Quad>.stride, 48, "the shader's layout")
         XCTAssertEqual(MemoryLayout<Quad>.offset(of: \.shape), 32)
+    }
+
+    func testNamesOnTheStageCoverNothing() {
+        // A new song's parts all stand on one spot.
+        var spread = BandPart.ofNewSong
+        for (index, place) in [(0, 18), (-28, 36), (34, 44), (22, 56), (0, 32), (0, 68)].enumerated() {
+            (spread[index].pan, spread[index].distance) = (Double(place.0), Double(place.1))
+        }
+        var corner = BandPart.ofNewSong
+        for index in corner.indices { (corner[index].pan, corner[index].distance, corner[index].level) = (100, 100, 6) }
+        let widths = [70.0, 130, 130, 105, 60, 65]
+        for (width, height) in [(760.0, 640.0), (560, 380)] {
+            let floor = StageFloor(width: width, height: height)
+            for parts in [BandPart.ofNewSong, spread, corner] {
+                let labels = floor.labels(of: parts, widths: widths, height: 20).map(\.box)
+                let markers = parts.map(floor.marker)
+                for (index, label) in labels.enumerated() {
+                    XCTAssertTrue(label.x >= 0 && label.x + label.width <= width, "\(label)")
+                    XCTAssertTrue(label.y >= 0 && label.y + label.height <= height, "\(label)")
+                    for other in labels.dropFirst(index + 1) + markers {
+                        XCTAssertFalse(label.touches(other, gap: 0), "\(label) is over \(other)")
+                    }
+                }
+            }
+        }
+        // A drag moves a marker as far as the pointer went.
+        let floor = StageFloor(width: 760, height: 640)
+        let change = floor.change(x: 100, y: -50)
+        XCTAssertEqual(floor.x(ofPan: change.pan) - floor.x(ofPan: 0), 100, accuracy: 1e-9)
+        XCTAssertEqual(floor.y(ofDistance: change.distance) - floor.y(ofDistance: 0), -50, accuracy: 1e-9)
     }
 
     func testPartsSayWhyTheyAreSilentAndHowLoudTheyAre() {
