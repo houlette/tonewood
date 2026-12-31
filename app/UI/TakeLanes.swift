@@ -29,7 +29,7 @@ struct TakeLanes: View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(lane.name).font(.system(size: 13, weight: .semibold))
-                if let problem = lane.block?.problem {
+                if let problem = lane.blocks.first?.problem {
                     Text("▲ Can't be played").foregroundStyle(Theme.amber).help(problem)
                 } else {
                     Text(lane.isUsed ? "In the song" : "Set aside").foregroundStyle(Theme.faint)
@@ -61,7 +61,7 @@ private struct TakeLaneView: View {
                 width: Double(space.size.width), height: Double(space.size.height), start: model.viewStart)
             ZStack(alignment: .topLeading) {
                 outline(on: timeline)
-                if lane.block == nil {
+                if lane.blocks.isEmpty {
                     Text("Played in other bars")
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.faint)

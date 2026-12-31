@@ -91,6 +91,10 @@ pub struct Header {
     /// know; see [`Song::studio_room`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub studio_room: Option<String>,
+    /// The fret of the capo that chords are shown for; they are kept as they
+    /// sound. Absent is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capo: Option<u32>,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -407,8 +411,18 @@ pub struct Take {
     /// the take can still be chosen there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<Home>,
+    /// Where the rest of it lies, once the sections it was played over no
+    /// longer follow one another, and in copies of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more_homes: Vec<Home>,
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+impl Take {
+    pub fn homes(&self) -> impl Iterator<Item = &Home> {
+        self.home.iter().chain(&self.more_homes)
+    }
 }
 
 /// Where a take lies as a whole. Like a note clip, it may name a part or a
@@ -679,6 +693,7 @@ impl Document {
                     time_signature: TimeSignature::new(4, 4),
                     active_arrangement: arrangement,
                     studio_room: None,
+                    capo: None,
                     extra: Extra::new(),
                 },
                 parts,

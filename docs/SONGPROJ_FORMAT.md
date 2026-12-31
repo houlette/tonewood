@@ -23,7 +23,7 @@ git, commit `project.json` and ignore `journal/` and `.lock`.
 ```
 
 `song` holds `title`, `key`, `tempo_milli_bpm`, `time_signature`,
-`active_arrangement`, an optional `studio_room` and these lists: `parts` (each with its `lanes`),
+`active_arrangement`, an optional `studio_room`, an optional `capo` and these lists: `parts` (each with its `lanes`),
 `sections`, `arrangements`, `takes`, `clips`, `lines` (chords and lyrics),
 `mix_snapshots`, `snapshot_assignments`, `adjustments`, `curves` and, left out
 when empty, `note_clips`.
@@ -34,6 +34,8 @@ when empty, `note_clips`.
   a dB; pan is -1000 to 1000; distance and blend are 0 to 1000.
 - `studio_room` is `barn` (also when absent), `booth` or `plate`. Any other
   name is kept, for a newer version that has such a room.
+- `capo`, left out without one, is the fret of the capo that chords are shown
+  for. The chords in `lines` are as they sound.
 - A part's `make_room`, left out when empty, lists what it steps back for:
   `{ "for": id, "band": "vocal", "amount": 350 }`. `for` is another part or a
   lane of one, `band` is `vocal` or `kick`, and `amount` is 0 to 600
@@ -287,10 +289,24 @@ be chosen again later. It is set when a take is recorded and has the same
 position rules as a clip. A take without one, from before the field existed, is
 taken to lie where a clip of it does.
 
+When sections that a take was played over no longer follow one another, or one
+is copied, `home` is where the first piece of it lies and `more_homes`, left out
+when empty, where the others do, each in the form of a `home`. A version from
+before this knows only the first piece.
+
 Takes may share a file: when some bars are recorded over and over, each pass is
 a take with a `home` of its own in the one recording. Such takes give the same
 `frames`, `sample_rate` and `channels`, which are the file's. A version from
 before this refuses to open a song that has them.
+
+## Words and chords
+
+A `line` of kind `lyric` is a piece of a phrase, sung from its position on, and
+one of kind `chord` is a chord that sounds from its own. A lyric that begins
+with a space goes on with the phrase before it; any other begins one, even if it
+is empty, as before a line of chords only. So the lyrics of a phrase put
+together are its words. How they are typed as text is described in
+`crates/tonewood-project/src/words.rs`.
 
 ## How a song plays
 

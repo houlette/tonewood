@@ -218,6 +218,10 @@ final class AppModelTests: XCTestCase {
                 XCTAssertEqual(model.parts.first { $0.id == id }?.level, 1, command.title)
             case .quieter(let id):
                 XCTAssertEqual(model.parts.first { $0.id == id }?.level, 0, command.title)
+            case .newArrangement:
+                XCTAssertEqual(model.arrangement?.name, "B")
+            case .addSection(let kind):
+                XCTAssertTrue(model.sections.last?.name.hasPrefix(kind.rawValue) ?? false, command.title)
             case .go(let lens):
                 XCTAssertEqual(model.lens, lens)
             default:
@@ -1101,6 +1105,69 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(AppModel(engine: nil, settings: settings, labelFile: labelFile).controls, model.controls)
         model.forgetControl(.level)
         XCTAssertEqual(AppModel(engine: nil, settings: settings, labelFile: labelFile).controls, ControlMap())
+    }
+
+    func testSectionsAreMovedWithTheirRecordingsAndWords() async throws {
+        let model = try makeModel()
+        try await openSimulated(model)
+        model.add(.verse)
+        XCTAssertEqual(model.message, "Open a song first.")
+        model.newSong(at: try songURL("Sections"))
+        try await wait(model, "a song") { model.song != nil }
+        model.setTempo("240")
+        // Recorded first, and only then divided.
+        model.recordOrStop()
+        try await wait(model, "bar 4") { model.recording == .on && model.position.bar >= 4 }
+        model.recordOrStop()
+        try await wait(model, "recorded") { model.recording == .off && model.recordings.count == 1 }
+        model.add(.turnaround)
+        model.add(.chorus)
+        XCTAssertEqual(model.sections.map(\.name), ["Turnaround", "Chorus 1"])
+        XCTAssertEqual(model.sections.map(\.firstBar), [1, 3])
+        XCTAssertEqual(model.recordings[0].clips.count, 1, "nothing is cut yet")
+
+        model.setCapo(2)
+        XCTAssertTrue(model.setWords("[G]We left the [D]light", of: model.sections[1]))
+        XCTAssertEqual(model.sections[1].phrases[0].cells.map(\.at), [2, 4])
+        XCTAssertEqual(model.prompt?.now.first?.chord, "G")
+        XCTAssertFalse(model.setWords("[X]We", of: model.sections[1]))
+        XCTAssertTrue(model.message?.contains("chords start with a letter") ?? false, model.message ?? "none")
+        model.setCapo(0)
+        XCTAssertEqual(model.sections[1].words, "[A]We left the [E]light")
+
+        model.choose(bars: 1, to: 2)
+        model.addArrangement()
+        XCTAssertEqual(model.arrangement?.name, "B")
+        model.move(model.sections[1].id, to: model.sections[0].id)
+        XCTAssertEqual(model.sections.map(\.name), ["Chorus 1", "Turnaround"])
+        XCTAssertNil(model.stretch, "other bars are there now")
+        XCTAssertEqual(model.sections[0].phrases[0].cells.map(\.at), [0, 2])
+        XCTAssertEqual(model.song?.clips.count, 2)
+        XCTAssertEqual(model.takes.count, 1)
+        XCTAssertEqual(model.takes[0].blocks.count, 2)
+        XCTAssertEqual(Set(model.takes[0].blocks.map(\.id)).count, 2)
+        XCTAssertEqual(model.takes[0].heard.last?.lowerBound ?? 0, 8, accuracy: 0.02)
+
+        // The other arrangement is as it was.
+        model.useNextArrangement()
+        XCTAssertEqual(model.arrangement?.name, "A")
+        XCTAssertEqual(model.sections.map(\.name), ["Turnaround", "Chorus 1"])
+        model.duplicate(model.sections[0])
+        XCTAssertEqual(model.sections.map(\.firstBar), [1, 3, 5])
+        model.rename(model.sections[1], to: " Again ")
+        XCTAssertEqual(model.sections[1].name, "Again")
+        model.setBars(1, of: model.sections[1])
+        XCTAssertEqual(model.sections.map(\.firstBar), [1, 3, 4])
+        model.delete(model.sections[1])
+        XCTAssertEqual(model.sections.map(\.name), ["Turnaround", "Chorus 1"])
+        XCTAssertEqual(model.undoLabel, "Deleted Again")
+        model.deleteArrangement()
+        XCTAssertEqual(model.arrangements.map(\.name), ["B"])
+        model.deleteArrangement()
+        XCTAssertEqual(model.message, "There is only one arrangement.")
+        while model.undoLabel != nil { model.undo() }
+        XCTAssertEqual(model.sections, [])
+        XCTAssertNil(model.prompt)
     }
 
     func testStoppingBeforeTheChosenBarsChangesNothing() async throws {

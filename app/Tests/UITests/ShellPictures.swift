@@ -86,6 +86,31 @@ final class ShellPictures: XCTestCase {
         model.go(to: .write)
         try save(RootView(model: model), "10-smallest-window", size: CGSize(width: 1100, height: 640))
 
+        // Sections with words, on the sheet and across the room.
+        for kind in [SectionKind.intro, .verse, .chorus, .bridge, .outro] { model.add(kind) }
+        model.setCapo(2)
+        for (section, words) in [
+            (0, "[G] [Em7] [Cadd9] [D]"),
+            (
+                1,
+                "[G]We left the [Em7]porchlight [Cadd9]burning past the [D]pine-line ridge,\n"
+                    + "[G]Hold the [Em7]lantern steady [Cadd9]while the creek [Dsus4]runs cold."
+            ),
+            (2, "[Cadd9]Every mile [G/B]of cedar [Am7]remembers [D]how we sang"),
+        ] {
+            XCTAssertTrue(model.setWords(words, of: model.sections[section]), model.message ?? "")
+        }
+        model.addArrangement()
+        try save(RootView(model: model), "23-song-sheet")
+        model.editingWords = model.sections[1].id
+        try save(RootView(model: model), "24-typing-words")
+        model.editingWords = nil
+        model.go(to: model.sections[1])
+        try await wait { model.position.bar == model.sections[1].firstBar }
+        model.go(to: .track)
+        try save(RootView(model: model), "25-teleprompter")
+        try save(RootView(model: model), "26-teleprompter-smallest", size: CGSize(width: 1100, height: 640))
+
         let recorded = labels.deletingLastPathComponent().appendingPathComponent("Recorded.songproj")
         // Closed again at the end of the block.
         do {

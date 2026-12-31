@@ -190,6 +190,7 @@ pub(crate) fn bar_start(map: &TempoMap, bar: i64) -> i64 {
 #[derive(Serialize)]
 struct Described<'a> {
     song: &'a Song,
+    next_id: u64,
     undo: Option<&'a str>,
     redo: Option<&'a str>,
     recovered_edits: u64,
@@ -327,7 +328,8 @@ pub unsafe extern "C" fn tonewood_song_save_status(
 }
 
 /// The song as JSON, to be freed with `tonewood_string_free`; null if there is
-/// no song. An object of: `song`, as in `project.json`; `undo` and `redo`, the
+/// no song. An object of: `song`, as in `project.json`; `next_id`, which the
+/// next thing added to the song will have as its id; `undo` and `redo`, the
 /// names of the steps they would take, or null; and what opening found:
 /// `recovered_edits`, `problems` and `missing_audio`.
 ///
@@ -344,6 +346,7 @@ pub unsafe extern "C" fn tonewood_song_json(song: *const TonewoodSong) -> *mut c
         let report = project.report();
         serde_json::to_string(&Described {
             song: project.song(),
+            next_id: project.document().next_id,
             undo: project.undo_label(),
             redo: project.redo_label(),
             recovered_edits: report.recovered_edits,
@@ -391,6 +394,59 @@ pub unsafe extern "C" fn tonewood_song_edit(
             let song = song.as_ref().ok_or_else(|| bad("no song"))?;
             let (label, ops) = edits(label, ops)?;
             song.change(|project| project.apply(&label, &ops).map(Some))
+        });
+    }
+}
+
+/// As `tonewood_song_edit`, for edits that change which sections follow one
+/// another in the active arrangement, how long they are, or which arrangement is
+/// active. Recordings that cross from one section into another that will no
+/// longer follow it are cut there, so that each section keeps its own bars.
+///
+/// # Safety
+/// As for `tonewood_song_edit`.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_song_arrange(
+    song: *const TonewoodSong,
+    label: *const c_char,
+    ops: *const c_char,
+    result: *mut TonewoodSongResult,
+) {
+    // SAFETY: per the caller.
+    unsafe {
+        report(result, || {
+            let song = song.as_ref().ok_or_else(|| bad("no song"))?;
+            let (label, ops) = edits(label, ops)?;
+            song.change(|project| project.arrange(&label, &ops).map(Some))
+        });
+    }
+}
+
+/// Replaces the words and chords of a section by `text`, as one undo step
+/// called `label`. Each line is a phrase, with each chord in brackets before the
+/// word it changes on: "[G]We left the [Em7]porchlight". A line shares the bars
+/// of the section with the others, or says with `|` where its bars begin.
+/// Chords are those that are fingered with the song's capo. Does not wait for
+/// the disk.
+///
+/// # Safety
+/// `song` must be null or an open song, `label` and `text` null or C strings,
+/// and `result` null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_song_set_words(
+    song: *const TonewoodSong,
+    label: *const c_char,
+    section: u64,
+    text: *const c_char,
+    result: *mut TonewoodSongResult,
+) {
+    // SAFETY: per the caller.
+    unsafe {
+        report(result, || {
+            let song = song.as_ref().ok_or_else(|| bad("no song"))?;
+            let label = input(label, TONEWOOD_NAME_MAX).ok_or_else(|| bad("bad label"))?;
+            let text = input(text, JSON_MAX).ok_or_else(|| bad("the words are not text"))?;
+            song.change(|project| project.set_words(&label, section, &text).map(Some))
         });
     }
 }

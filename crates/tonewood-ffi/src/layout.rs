@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde::Serialize;
 use tonewood_dsp::SampleRate;
 use tonewood_playback::ProblemKind;
-use tonewood_project::{Song, Timeline};
+use tonewood_project::{words, Song, Timeline};
 
 use crate::guard;
 use crate::song::{bad, bar_of, bar_start, report, TonewoodSong};
@@ -31,6 +31,20 @@ struct LaidSection<'a> {
     name: &'a str,
     first_bar: i64,
     bars: i64,
+    words: String,
+    phrases: Vec<Phrase>,
+}
+
+#[derive(Serialize)]
+struct Phrase {
+    cells: Vec<LaidCell>,
+}
+
+#[derive(Serialize)]
+struct LaidCell {
+    at: f64,
+    chord: Option<String>,
+    words: String,
 }
 
 #[derive(Serialize)]
@@ -57,6 +71,13 @@ fn timeline(song: &Song) -> Option<Timeline> {
 fn layout(song: &Song) -> Option<Layout<'_>> {
     let timeline = timeline(song)?;
     let map = timeline.map();
+    // From 0, and in parts of a bar.
+    let bars = |tick: i64| {
+        let bar = map.beat_at(tick.max(0)).bar;
+        let start = bar_start(map, bar);
+        let end = bar_of(map, map.beat_at(start)).0;
+        (bar - 1) as f64 + (tick - start) as f64 / (end - start).max(1) as f64
+    };
     let sections = timeline
         .sections()
         .iter()
@@ -68,6 +89,20 @@ fn layout(song: &Song) -> Option<Layout<'_>> {
                 name: &song.section(placed.section)?.name,
                 first_bar,
                 bars: map.beat_at(last).bar - first_bar + 1,
+                words: words::text(song, placed.section),
+                phrases: words::phrases(song, placed.section)
+                    .into_iter()
+                    .map(|cells| Phrase {
+                        cells: cells
+                            .into_iter()
+                            .map(|cell| LaidCell {
+                                at: bars(placed.start_tick + cell.tick),
+                                chord: cell.chord,
+                                words: cell.words,
+                            })
+                            .collect(),
+                    })
+                    .collect(),
             })
         })
         .collect();
@@ -91,8 +126,11 @@ fn layout(song: &Song) -> Option<Layout<'_>> {
     let takes = song
         .takes
         .iter()
-        .filter_map(|take| {
-            let home = tonewood_project::home_of(song, take.id)?;
+        .flat_map(|take| {
+            let homes = tonewood_project::homes_of(song, take.id);
+            homes.into_iter().map(move |home| (take, home))
+        })
+        .filter_map(|(take, home)| {
             song.part(home.part)?;
             let start = map.sample_of(timeline.tick_of(&home.at)?);
             Some(LaidTake {
@@ -113,10 +151,13 @@ fn layout(song: &Song) -> Option<Layout<'_>> {
 
 /// Where things lie in the active arrangement, as JSON to be freed with
 /// `tonewood_string_free`; null if there is no song. An object of: `sections`
-/// in playing order, with `id`, `name`, `first_bar` (the song's first is 1) and
-/// `bars`; and `clips`, those that play, with `id`, `start` and `end` in frames
+/// in playing order, with `id`, `name`, `first_bar` (the song's first is 1),
+/// `bars`, `words` (as for `tonewood_song_set_words`) and `phrases`, each with
+/// `cells`: some `words`, the `chord` over them, and `at`, how many bars into
+/// the song they come, in parts of a bar; `clips`, those that play, with `id`, `start` and `end` in frames
 /// at `TONEWOOD_LAYOUT_RATE`, whatever rate the song plays at; and `takes`,
-/// where each recording was played as a whole, heard there or not: `id`, `part`,
+/// where each recording was played as a whole, heard there or not, in several
+/// pieces if its sections were moved apart: `id`, `part`,
 /// `start`, `end` and `source_offset_frames`, its frame at `start`. Does not
 /// wait for the disk.
 ///

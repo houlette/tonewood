@@ -5,6 +5,8 @@ public struct Command: Equatable, Identifiable {
         case go(Lens), playOrStop, record, retake, keepPlayed, toStart, reverb, setUp, foldTone, edit(BandPart.ID)
         case mute(BandPart.ID, Bool), solo(BandPart.ID, Bool), louder(BandPart.ID), quieter(BandPart.ID)
         case section(SongSection.ID), choose(SongSection.ID), forgetBars, repeatBars, foldTakes, nextSection, previousSection, showPlayhead
+        case addSection(SectionKind), duplicateSection(SongSection.ID), moveSection(SongSection.ID, Int)
+        case words(SongSection.ID), newArrangement, nextArrangement
     }
 
     public var title: String
@@ -20,7 +22,7 @@ public struct Command: Equatable, Identifiable {
     public var id: String { "\(title) \(action)" }
 
     /// Those for a song with these parts and sections.
-    public static func all(parts: [BandPart], sections: [SongSection] = []) -> [Command] {
+    public static func all(parts: [BandPart], sections: [SongSection] = [], arrangements: Int = 1) -> [Command] {
         let edits = parts.map {
             Command(title: "Edit \($0.name)", words: "open select", action: .edit($0.id), isCommon: false)
         }
@@ -46,7 +48,33 @@ public struct Command: Equatable, Identifiable {
                 title: "Record only \(section.name)" + (shared ? " at bar \(section.firstBar)" : ""),
                 words: "punch in out choose bars replace fix", action: .choose(section.id), isCommon: false)
         }
-        return fixed + jumps + punches + edits + mixes
+        let changes = sections.enumerated().flatMap { index, section in
+            let shared = sections.contains { $0.name == section.name && $0.id != section.id }
+            let name = section.name + (shared ? " at bar \(section.firstBar)" : "")
+            var found = [
+                ("Write the words of \(name)", "lyrics chords edit change", Action.words(section.id)),
+                ("Duplicate \(name)", "copy section again", .duplicateSection(section.id)),
+            ]
+            if index > 0 {
+                found.append(("Move \(name) earlier", "section reorder left before", .moveSection(section.id, -1)))
+            }
+            if index < sections.count - 1 {
+                found.append(("Move \(name) later", "section reorder right after", .moveSection(section.id, 1)))
+            }
+            return found.map { Command(title: $0, words: $1, action: $2, isCommon: false) }
+        }
+        let kinds = SectionKind.allCases.map {
+            Command(
+                title: "Add \("AEIOU".contains($0.rawValue.first ?? " ") ? "an" : "a") \($0.rawValue.lowercased())",
+                words: "new section", action: .addSection($0), isCommon: false)
+        }
+        let others = arrangements > 1
+            ? [
+                Command(
+                    title: "Switch to the next arrangement", words: "compare a b version", action: .nextArrangement,
+                    isCommon: false)
+            ] : []
+        return fixed + kinds + others + jumps + changes + punches + edits + mixes
     }
 
     private static let fixed: [Command] = [
@@ -72,6 +100,9 @@ public struct Command: Equatable, Identifiable {
         Command(
             title: "Repeat the chosen bars while recording, or stop repeating",
             words: "loop cycle over and over passes takes", action: .repeatBars, isCommon: false),
+        Command(
+            title: "Try another arrangement", words: "new copy a b version snapshot sections", action: .newArrangement,
+            isCommon: false),
         Command(title: "Go to the start", words: "rewind beginning top back", action: .toStart),
         Command(title: "Go to the next section", key: "⌥⌘→", words: "jump forward", action: .nextSection),
         Command(title: "Go to the previous section", key: "⌥⌘←", words: "jump back", action: .previousSection),
@@ -115,8 +146,8 @@ public struct Palette: Equatable {
     public private(set) var index = 0
     private let commands: [Command]
 
-    public init(parts: [BandPart], sections: [SongSection] = []) {
-        commands = Command.all(parts: parts, sections: sections)
+    public init(parts: [BandPart], sections: [SongSection] = [], arrangements: Int = 1) {
+        commands = Command.all(parts: parts, sections: sections, arrangements: arrangements)
     }
 
     public var found: [Command] { Command.matching(query, in: commands) }

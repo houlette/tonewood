@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use tonewood_dsp::{SampleRate, WavLayout};
 
+use crate::arrange;
 use crate::audio;
 use crate::comp::{self, Stretch};
 use crate::disk::{is_dir, sync_dir, Disk, Hook, Step};
@@ -19,6 +20,7 @@ use crate::saver::{Message, SaveStatus, Saver};
 use crate::store::{self, Kind, OpenReport, Record};
 use crate::timeline::Timeline;
 use crate::validate::validate;
+use crate::words;
 
 /// Settings for an open song.
 #[derive(Clone)]
@@ -354,6 +356,28 @@ impl Project {
         self.edit(label, operations, None)
     }
 
+    /// As [`Self::apply`] for operations that change the order or the lengths
+    /// of the active arrangement's sections: recordings that cross from one
+    /// into another are cut there, so that each section keeps its own bars.
+    pub fn arrange(&mut self, label: &str, operations: &[Op]) -> Result<Applied, ProjectError> {
+        self.writable()?;
+        let edits = arrange::arrange(&self.doc.song, operations, self.doc.next_id)
+            .map_err(ProjectError::Invalid)?;
+        self.apply(label, &edits)
+    }
+
+    /// Replaces the words and chords of a section by `text`; see [`words`].
+    pub fn set_words(
+        &mut self,
+        label: &str,
+        section: Id,
+        text: &str,
+    ) -> Result<Applied, ProjectError> {
+        self.writable()?;
+        let edits = words::set(&self.doc.song, section, text).map_err(ProjectError::Invalid)?;
+        self.apply(label, &edits)
+    }
+
     /// As [`Self::apply`], for a control being dragged: consecutive calls
     /// with the same `gesture` make one undo step.
     pub fn drag(
@@ -592,14 +616,10 @@ impl Project {
     ) -> Result<Applied, ProjectError> {
         self.writable()?;
         let song = &self.doc.song;
-        let edits = comp::home_of(song, take)
-            .ok_or_else(|| "it is not known where the take was played".to_string())
-            .and_then(|home| {
-                let rate = song.takes.iter().find(|t| t.id == take);
-                let rate = SampleRate::try_from_hz(rate.map_or(0, |t| t.sample_rate))
-                    .map_err(|e| e.to_string())?;
-                comp::choose(song, take, &home, rate, stretch, self.doc.next_id)
-            })
+        let rate = song.takes.iter().find(|t| t.id == take);
+        let edits = SampleRate::try_from_hz(rate.map_or(0, |t| t.sample_rate))
+            .map_err(|e| e.to_string())
+            .and_then(|rate| comp::choose_all(song, take, rate, stretch, self.doc.next_id))
             .map_err(ProjectError::Invalid)?;
         self.apply(label, &edits)
     }

@@ -131,6 +131,12 @@ public final class AppModel {
     public private(set) var song: Song?
     /// In playing order.
     public private(set) var sections: [SongSection] = []
+    /// The words and chords at the playhead; nil if the song has none.
+    public private(set) var prompt: Prompt?
+    /// The section whose words are being typed.
+    public var editingWords: SongSection.ID?
+    /// What the next thing added to the song will have as its id.
+    @ObservationIgnored private(set) var nextID: UInt64?
     /// Up to the end of its last section or recording.
     public private(set) var songBars = 0
     public private(set) var saveState = SaveState.saved
@@ -339,6 +345,7 @@ public final class AppModel {
         let place = place(at: time)
         set(\.position, place.position)
         playhead = place.bars
+        set(\.prompt, .at(playhead, in: sections))
         if let heading {
             // Until the engine has moved it, the playhead is where it was.
             guard place.position.bar - 1 == heading.bar || heading.seconds <= 0 else {
@@ -471,7 +478,7 @@ public final class AppModel {
     public func outline(of lane: TakeLane, on timeline: Timeline) -> [Quad] {
         timeline.background(
             beatsInBars: beatsInBars, parts: [BandPart(id: lane.id, name: lane.name, color: part.color)],
-            selected: 0, page: page, blocks: lane.block.map { [$0] } ?? [], waveforms: waveforms)
+            selected: 0, page: page, blocks: lane.blocks, waveforms: waveforms)
     }
 
     // MARK: Choosing bars, and takes for them
@@ -530,8 +537,9 @@ public final class AppModel {
     /// Has a take heard in the chosen bars, or without any wherever it was
     /// played.
     public func choose(take id: TakeLane.ID) {
-        guard let place = layout.takes.first(where: { $0.id == id }) else { return }
-        guard let stretch else { return choose(id, fromFrame: Double(place.start), toFrame: place.end) }
+        let places = layout.takes.filter { $0.id == id }
+        guard let first = places.map(\.start).min(), let last = places.map(\.end).max() else { return }
+        guard let stretch else { return choose(id, fromFrame: Double(first), toFrame: last) }
         guard let from = file?.page(from: stretch.lowerBound - 1), let to = file?.page(from: stretch.upperBound)
         else { return }
         choose(id, fromFrame: from.start, toFrame: to.start)
@@ -577,7 +585,7 @@ public final class AppModel {
         let playing = Set(layout.clips.map(\.id))
         let used = Set(song.clips.filter { playing.contains($0.id) }.map(\.take))
             .union(layout.takes.filter { $0.part == selectedPart }.map(\.id))
-        let shown = Set(recordings.flatMap(\.clips).map(\.take) + takes.filter { $0.block != nil }.map(\.id))
+        let shown = Set(recordings.flatMap(\.clips).map(\.take) + takes.filter { !$0.blocks.isEmpty }.map(\.id))
         let waiting = song.takes.filter {
             used.contains($0.id) && !(waveforms[$0.id] ?? Waveform(take: $0)).isRead
         }
@@ -1037,7 +1045,9 @@ public final class AppModel {
         guard let file, let contents = file.contents() else { return nil }
         set(\.song, contents.song)
         layout = file.layout() ?? SongFile.Layout(sections: [], clips: [])
+        nextID = contents.nextId
         set(\.sections, layout.sections)
+        set(\.prompt, .at(playhead, in: sections))
         let sound = layout.clips.map(\.end).max().flatMap {
             file.place(atFrame: $0, sampleRate: SongFile.layoutRate)?.bars.rounded(.up)
         }
@@ -1131,7 +1141,7 @@ public final class AppModel {
     }
 
     /// Returns whether the song changed.
-    @discardableResult private func change(_ make: (SongFile) -> SongFile.Problem?) -> Bool {
+    @discardableResult func change(_ make: (SongFile) -> SongFile.Problem?) -> Bool {
         guard let file else {
             say("Open a song first.")
             return false
@@ -1748,7 +1758,8 @@ public final class AppModel {
 
     public func togglePalette() {
         guard !settingUp else { return }
-        palette = palette == nil ? Palette(parts: parts, sections: sections) : nil
+        palette = palette == nil
+            ? Palette(parts: parts, sections: sections, arrangements: arrangements.count) : nil
     }
 
     /// Handles a key wherever the focus is, and returns whether it did.
@@ -1807,6 +1818,17 @@ public final class AppModel {
             }
             setRepeats(!repeats)
             say(repeats ? "Record now repeats \(bars) until you stop. Each pass is a take." : "Record now plays \(bars) once.")
+        case .addSection(let kind):
+            lens = .write
+            add(kind)
+        case .duplicateSection(let id): sections.first { $0.id == id }.map(duplicate)
+        case .moveSection(let id, let places): sections.first { $0.id == id }.map { move($0, by: places) }
+        case .words(let id):
+            guard notRecording() else { return }
+            lens = .write
+            editingWords = id
+        case .newArrangement: addArrangement()
+        case .nextArrangement: useNextArrangement()
         case .nextSection: goToNextSection()
         case .previousSection: goToPreviousSection()
         case .showPlayhead:
@@ -1844,6 +1866,8 @@ public final class AppModel {
     private func report(_ outcome: Engine.Outcome, _ problem: String) {
         if !outcome.isOK { say("\(problem) \(outcome.text)") }
     }
+
+    func tell(_ text: String) { say(text) }
 
     private func say(_ text: String) {
         message = text.trimmingCharacters(in: .whitespaces)

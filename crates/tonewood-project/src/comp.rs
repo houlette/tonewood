@@ -317,22 +317,52 @@ pub fn without(song: &Song, part: Id, rate: SampleRate, stretch: Stretch) -> Res
     Ok(left)
 }
 
-/// Where all of a take lies: where it was played, or for one from before that
-/// was kept, where a clip of it is.
-pub fn home_of(song: &Song, take: Id) -> Option<Home> {
-    let take = song.takes.iter().find(|t| t.id == take)?;
-    if let Some(home) = &take.home {
-        return Some(home.clone());
+/// Where all of a take lies: where it was played, in pieces if its sections
+/// were parted since, or for one from before that was kept, where a clip of it
+/// is. Empty if that is not known.
+pub fn homes_of(song: &Song, take: Id) -> Vec<Home> {
+    let Some(take) = song.takes.iter().find(|t| t.id == take) else {
+        return Vec::new();
+    };
+    if take.home.is_some() {
+        return take.homes().cloned().collect();
     }
-    let clip = song
-        .clips
-        .iter()
-        .find(|c| c.take == take.id && c.lane.is_none())?;
-    Some(Home {
+    let mut clips = song.clips.iter();
+    let clip = clips.find(|c| c.take == take.id && c.lane.is_none());
+    let home = clip.map(|clip| Home {
         part: clip.part,
         at: clip.at.clone(),
         source_offset_frames: clip.source_offset_frames,
         length_frames: take.frames.saturating_sub(clip.source_offset_frames),
         extra: Default::default(),
-    })
+    });
+    home.into_iter().collect()
+}
+
+/// As [`choose`] for all the pieces of `take`; refused if none is there.
+pub(crate) fn choose_all(
+    song: &Song,
+    take: Id,
+    rate: SampleRate,
+    stretch: Stretch,
+    mut next_id: Id,
+) -> Result<Vec<Op>, String> {
+    let mut song = song.clone();
+    let mut edits = Vec::new();
+    let mut refused = Some("it is not known where the take was played".to_string());
+    for home in homes_of(&song, take) {
+        match choose(&song, take, &home, rate, stretch, next_id) {
+            Ok(more) => {
+                for edit in &more {
+                    perform(&mut song, edit, &mut next_id, &mut Vec::new())?;
+                }
+                edits.extend(more);
+                refused = None;
+            }
+            Err(problem) => {
+                refused = refused.map(|_| problem);
+            }
+        }
+    }
+    refused.map_or(Ok(edits), Err)
 }

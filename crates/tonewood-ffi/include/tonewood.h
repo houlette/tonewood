@@ -759,10 +759,13 @@ int32_t tonewood_alias_at(const struct TonewoodBridge *bridge,
 
 // Where things lie in the active arrangement, as JSON to be freed with
 // `tonewood_string_free`; null if there is no song. An object of: `sections`
-// in playing order, with `id`, `name`, `first_bar` (the song's first is 1) and
-// `bars`; and `clips`, those that play, with `id`, `start` and `end` in frames
+// in playing order, with `id`, `name`, `first_bar` (the song's first is 1),
+// `bars`, `words` (as for `tonewood_song_set_words`) and `phrases`, each with
+// `cells`: some `words`, the `chord` over them, and `at`, how many bars into
+// the song they come, in parts of a bar; `clips`, those that play, with `id`, `start` and `end` in frames
 // at `TONEWOOD_LAYOUT_RATE`, whatever rate the song plays at; and `takes`,
-// where each recording was played as a whole, heard there or not: `id`, `part`,
+// where each recording was played as a whole, heard there or not, in several
+// pieces if its sections were moved apart: `id`, `part`,
 // `start`, `end` and `source_offset_frames`, its frame at `start`. Does not
 // wait for the disk.
 //
@@ -846,7 +849,8 @@ void tonewood_song_save(const struct TonewoodSong *song, struct TonewoodSongResu
 int32_t tonewood_song_save_status(const struct TonewoodSong *song, struct TonewoodSaveStatus *out);
 
 // The song as JSON, to be freed with `tonewood_string_free`; null if there is
-// no song. An object of: `song`, as in `project.json`; `undo` and `redo`, the
+// no song. An object of: `song`, as in `project.json`; `next_id`, which the
+// next thing added to the song will have as its id; `undo` and `redo`, the
 // names of the steps they would take, or null; and what opening found:
 // `recovered_edits`, `problems` and `missing_audio`.
 //
@@ -874,6 +878,34 @@ void tonewood_song_edit(const struct TonewoodSong *song,
                         const char *label,
                         const char *ops,
                         struct TonewoodSongResult *result);
+
+// As `tonewood_song_edit`, for edits that change which sections follow one
+// another in the active arrangement, how long they are, or which arrangement is
+// active. Recordings that cross from one section into another that will no
+// longer follow it are cut there, so that each section keeps its own bars.
+//
+// # Safety
+// As for `tonewood_song_edit`.
+void tonewood_song_arrange(const struct TonewoodSong *song,
+                           const char *label,
+                           const char *ops,
+                           struct TonewoodSongResult *result);
+
+// Replaces the words and chords of a section by `text`, as one undo step
+// called `label`. Each line is a phrase, with each chord in brackets before the
+// word it changes on: "[G]We left the [Em7]porchlight". A line shares the bars
+// of the section with the others, or says with `|` where its bars begin.
+// Chords are those that are fingered with the song's capo. Does not wait for
+// the disk.
+//
+// # Safety
+// `song` must be null or an open song, `label` and `text` null or C strings,
+// and `result` null or writable.
+void tonewood_song_set_words(const struct TonewoodSong *song,
+                             const char *label,
+                             uint64_t section,
+                             const char *text,
+                             struct TonewoodSongResult *result);
 
 // As `tonewood_song_edit`, for a control being dragged: calls in a row with
 // the same `gesture`, a name for the control, make one undo step, until

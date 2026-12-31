@@ -246,6 +246,7 @@ impl Rig {
             sample_rate: rate.as_hz(),
             channels: channels.len() as u16,
             home: None,
+            more_homes: Vec::new(),
             extra: Extra::new(),
         });
         id

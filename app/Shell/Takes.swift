@@ -2,8 +2,9 @@
 public struct TakeLane: Equatable, Identifiable {
     public var id: UInt64
     public var name: String
-    /// Where it was played, of the bars that show; nil if none of it is there.
-    public var block: RecordingBlock?
+    /// Where it was played, of the bars that show; in several pieces if its
+    /// sections were moved apart.
+    public var blocks: [RecordingBlock]
     /// Where it is heard: from 0 and in parts of a bar, in the bars that show.
     public var heard: [ClosedRange<Double>]
     /// Whether it is heard anywhere in the song.
@@ -15,13 +16,18 @@ public struct TakeLane: Equatable, Identifiable {
         waveforms: [UInt64: Waveform]
     ) -> [TakeLane] {
         let clips = Dictionary(layout.clips.map { ($0.id, $0) }) { first, _ in first }
-        return layout.takes.filter { $0.part == part }.reversed().compactMap { place in
-            guard let take = song.takes.first(where: { $0.id == place.id }) else { return nil }
+        let places = Dictionary(grouping: layout.takes.filter { $0.part == part }, by: \.id)
+        return song.takes.reversed().compactMap { take in
+            guard let places = places[take.id] else { return nil }
             let used = song.clips.filter { $0.take == take.id && $0.part == part }.compactMap { clips[$0.id] }
-            let shown = Double(place.start) < page.end && place.end > page.start
+            let shown = places.filter { Double($0.start) < page.end && $0.end > page.start }
             return TakeLane(
                 id: take.id, name: take.name,
-                block: shown ? .whole(take, at: place, page: page, waveforms: waveforms) : nil,
+                blocks: shown.enumerated().map { index, place in
+                    var block = RecordingBlock.whole(take, at: place, page: page, waveforms: waveforms)
+                    block.id = UInt64(index)
+                    return block
+                },
                 heard: used.filter { Double($0.start) < page.end && $0.end > page.start }
                     .map { page.bar(ofFrame: Double($0.start))...page.bar(ofFrame: $0.end) }
                     .sorted { $0.lowerBound < $1.lowerBound },
