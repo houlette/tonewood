@@ -12,11 +12,13 @@ struct PaletteView: View {
             Color.black.opacity(0.55)
                 .contentShape(Rectangle())
                 .onTapGesture { model.palette = nil }
+                .help("Close the commands (Esc)")
             VStack(spacing: 0) {
                 TextField("What do you want to do? Try “play” or “edit drums”", text: query)
                     .textFieldStyle(.plain)
                     .font(.system(size: 16))
                     .focused($focused)
+                    .help("Type part of a command, choose it with ↑ and ↓, and press Return")
                     .padding(14)
                 Theme.border.frame(height: 1)
                 results
@@ -81,6 +83,7 @@ struct PaletteView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .help(chosen ? "Do this now (Return)" : "Do this now. Or choose it with ↑ and ↓ and press Return.")
         .accessibilityAddTraits(chosen ? .isSelected : [])
     }
 }

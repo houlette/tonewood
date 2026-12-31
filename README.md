@@ -188,7 +188,7 @@ Every change saves itself. The app opens the last song when it starts, and asks 
 
 **A MIDI keyboard's buttons and knobs:** the transport buttons of an M-Audio Oxygen 25 (third generation, as it leaves the factory) work at once: Play, Stop (again to go to the start), Record, Loop (repeat the chosen bars), Rewind (back a section, or try again while recording) and Forward. The numbers they send are taken from Ardour's map for that keyboard. For any other keyboard, and for all knobs, press "Teach" under Set up inputs and outputs, or right-click a slider in the Tone Strip, and move the button or knob. Knobs set the level and tone of the selected part, or the balance in the headphones. A knob takes hold only once it has been turned to where the value is, so that nothing jumps. The keyboard is heard while the interface is on.
 
-**Playing an instrument from a MIDI keyboard:** select a part and play. Its organ, electric piano or synth sounds, stopped or along with the song, through the part's effects, level, pan and room, with the sustain pedal, and with the pedal or mod wheel for the speed of an organ's rotary speaker. A part named after keys, organ, piano or synth that has no instrument yet is an electric piano; any other part without one is silent. Nothing has to be armed, and every connected keyboard plays the selected part, except on MIDI channel 10, which is for drum pads. Selecting another part lets go of all keys. Two things differ from the same notes in the song: they are not part of the song's fade-out, and no other part makes room for them, nor they for another. Effects stay on while you play, also the ones that work late (saturation and amp, 31 frames each, or 0.65 ms at 48 kHz). The app cannot choose or change an instrument yet; `daw-cli project` can. This has not been tried with a real keyboard, and nobody has listened to it.
+**Playing an instrument from a MIDI keyboard:** select a part and play. Its organ, electric piano, synth or sampler sounds, stopped or along with the song, through the part's effects, level, pan and room, with the sustain pedal, and with the pedal or mod wheel for the speed of an organ's rotary speaker. A part named after keys, organ, piano or synth that has no instrument yet is an electric piano; any other part without one is silent. Nothing has to be armed, and every connected keyboard plays the selected part, except on MIDI channel 10, which is for drum pads. Selecting another part lets go of all keys. Two things differ from the same notes in the song: they are not part of the song's fade-out, and no other part makes room for them, nor they for another. Effects stay on while you play, also the ones that work late (saturation and amp, 31 frames each, or 0.65 ms at 48 kHz). The app cannot choose or change an instrument yet; `daw-cli project` can. This has not been tried with a real keyboard, and nobody has listened to it.
 
 **Playing without a keyboard:** `Shift+Cmd+K` (also in the Transport menu and `Cmd+K`) plays the selected part's instrument with the Mac's own keyboard. `A S D F G H J K L ; '` are the white keys from C up and `W E T Y U O P` the black ones; a strip at the bottom of the window shows them. `Z` and `X` change the octave, `C` and `V` how hard the keys are struck, and `Tab` held down sustains. `Space` and `R` still play and record. If the selected part has nothing to play, it starts on the part that notes go on. `Shift+Cmd+K` again, Done or `Esc` stops it. The keys go by their place, so on another layout than the US one the letters shown can differ from those printed on them. To the engine it is one more MIDI keyboard, on a port of its own (`tonewood_play_midi`), so "Keep what I just played" keeps these notes too. Many keyboards can't tell some keys apart once three or more are down.
 
@@ -260,7 +260,7 @@ cargo run -p daw-cli -- project click "River.songproj" --out test-renders/headph
 - **MIDI** is cut so that it plays by itself: pedals, controllers, program and bend start as they were, a key already down at the start is left out, and what is still down at the end is let go.
 - **Memory:** 24 MB for each recording input at 48 kHz (125 seconds, five of them spare for copying), and 2 MB for 131,072 MIDI events. If more were played, the oldest are gone and the capture says so.
 
-The app keeps audio and notes with it (see "Keeping what you just played" above), corrected for the latency the interface reports. That covers the way in and out, so notes, which do not come in through the converters, land early by the way in: a few milliseconds.
+The app keeps audio and notes with it (see "Keeping what you just played" above), corrected for the latency the interface reports. Notes that the song's instrument played live land where they were heard, so they sound the same when played back, to within one of the song's ticks (0.5 ms at 120 bpm). Notes of a keyboard with a sound of its own land where the keys were struck.
 
 **Not there yet:** of the MIDI, only notes (but not a drum kit's, on channel 10), the sustain pedal and the mod wheel are used. The app cannot move, edit or choose an instrument for the notes yet. It has not run on an audio interface or with a MIDI keyboard.
 
@@ -362,7 +362,9 @@ cargo run -p daw-cli -- project render "River.songproj" --out test-renders/river
 
 The rules and units are in [`docs/SONGPROJ_FORMAT.md`](docs/SONGPROJ_FORMAT.md#notes-and-instruments).
 
-**Not done:** playing or recording from a keyboard, reading MIDI files, the piano roll and any other UI, and the sampler in songs. Settings cannot change over a song, and there is no pitch bend. After a live edit more than 60 seconds into a passage without a rest, or after a live locate more than 10 seconds into one, the sound may not continue exactly, which could click. Nobody has listened to it.
+**The sampler:** `--kind sampler --set library="Pianos/Upright.sfz"` has a part play an SFZ file or a folder of WAV files, in the song and from a MIDI keyboard. The song links to the samples and does not copy them; if they are gone when it is opened, it says so and plays the rest. The starts of a library's samples take at most 256 MB of memory, once for all parts that use it.
+
+**Not done:** recording notes with the Record button, reading MIDI files, the piano roll and any other UI, choosing a library in the app, and copying one into the song. Settings cannot change over a song, and there is no pitch bend. After a live edit more than 60 seconds into a passage without a rest, or after a live locate more than 10 seconds into one, the sound may not continue exactly, which could click. Nobody has listened to it.
 
 ### The channel EQ (P4.3, first headless part)
 
@@ -623,7 +625,7 @@ cargo run --release -p daw-cli -- sampler --instrument "Pianos/Upright" --output
 cargo run --release -p daw-cli -- sampler-bench --samples 704 --voices 64
 ```
 
-**Not done:** playing it from a song or a keyboard, drum pads and any UI; SoundFont (SF2, SF3), AIFF, FLAC and Ogg samples; samples with more than two channels; choking a cymbal by aftertouch. **No instruments come with it.** It has only played samples made in its own tests, never a real library, and nobody has listened to it.
+It also plays [in songs and from a keyboard](#notes-and-instruments-in-songs-p34-headless). **Not done:** drum pads and any UI; SoundFont (SF2, SF3), AIFF, FLAC and Ogg samples; samples with more than two channels; choking a cymbal by aftertouch. **No instruments come with it.** It has only played samples made in its own tests, never a real library, and nobody has listened to it.
 
 ### Loudness, true peak and the limiter (P6.2, headless)
 
@@ -677,7 +679,7 @@ cargo run --release -p daw-cli -- organ --output test-renders/organ.wav --notes 
 cargo run --release -p daw-cli -- rotary --input guitar.wav --output test-renders/guitar-rotary.wav --speed fast
 ```
 
-Songs [can use it](#notes-and-instruments-in-songs-p34-headless), with the pedal or mod wheel for the rotor speed. **Not done:** reading MIDI files, playing from a keyboard, controller knobs, and any UI.
+Songs [can use it](#notes-and-instruments-in-songs-p34-headless), with the pedal or mod wheel for the rotor speed. **Not done:** reading MIDI files, controller knobs, and any UI.
 
 **Simpler than the instrument:** pure, equally loud wheels with no leakage or crosstalk; one wheel for each pedal drawbar; vibrato for the whole organ rather than per manual; percussion leaves the drawbars' volume alone; no cabinet or amplifier in the speaker. Speeds, inertia, decay times, vibrato depths and levels are chosen, not measured from an organ or a speaker, and nobody has listened to any of it.
 
@@ -713,7 +715,7 @@ cargo run --release -p daw-cli -- synth --output test-renders/pad.wav --preset p
 
 **Cost:** `verify` measures it. On a shared Linux VM, all 73 tines ringing took about 5% of one core, and so did 16 synth voices with five copies each.
 
-Songs [can use both](#notes-and-instruments-in-songs-p34-headless). **Not done:** playing from a keyboard or a MIDI file, and any UI. There is no pitch bend, mod wheel or glide between notes in the synth, and no volume control in either, so many hard notes can go over 0 dBFS.
+Songs [can use both](#notes-and-instruments-in-songs-p34-headless). **Not done:** playing from a MIDI file, and any UI. There is no pitch bend, mod wheel or glide between notes in the synth, and no volume control in either, so many hard notes can go over 0 dBFS.
 
 **Simpler than the instruments:** one pickup curve for tines and reeds, no tone bar beating against the tine, no hammer or damper noise, no amplifier or speaker (put `amp` after it for that). Decay times, hammer times, levels and presets are chosen, not measured, and nobody has listened to any of it.
 

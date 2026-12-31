@@ -310,7 +310,7 @@ fn count_in(map: &TempoMap, position: u64, beats: u32) -> CountIn {
 
 /// Writes everything `kept` holds to a new file, and says which part of it was
 /// just played.
-fn keep(kept: &RetrospectiveReader, path: &Path) -> Result<Kept, Outcome> {
+fn keep(kept: &RetrospectiveReader, path: &Path, latency: Latency) -> Result<Kept, Outcome> {
     let all = kept.take(u64::MAX);
     let played = all.played().ok_or_else(|| {
         refused(
@@ -325,7 +325,7 @@ fn keep(kept: &RetrospectiveReader, path: &Path) -> Result<Kept, Outcome> {
     }
     Ok(Kept {
         file: written.then(|| path.to_path_buf()),
-        keys: KeptKeys::of(&all, &played),
+        keys: KeptKeys::of(&all, &played, latency),
         played,
     })
 }
@@ -337,23 +337,47 @@ struct Kept {
     keys: Option<KeptKeys>,
 }
 
+/// How late a device is, in frames, as it reports.
+#[derive(Debug, Clone, Copy)]
+struct Latency {
+    /// From what is heard to what is recorded along with it.
+    round_trip: u32,
+    /// How much of that a sound takes to come in. MIDI does not.
+    way_in: u32,
+}
+
+impl Latency {
+    /// How many frames after a MIDI event the sound of it is in a recording: of
+    /// the instrument that played it live and was heard this `late`, or else of
+    /// the keyboard itself.
+    fn of(self, late: Option<usize>) -> u64 {
+        match late {
+            Some(late) => u64::from(self.round_trip) + late as u64,
+            None => u64::from(self.way_in),
+        }
+    }
+}
+
 /// What was played on a keyboard in what was kept last. Frames count from the
-/// start of the capture, as those of its file do.
+/// start of the capture, as those of its file do, and are those where a
+/// microphone would have picked it up. So notes and audio go into a song alike.
 pub(crate) struct KeptKeys {
     rate: SampleRate,
+    /// How much later than its event anything here is at most.
+    latest: u64,
     keys: Vec<PlayedKey>,
     /// In order.
     controls: Vec<PlayedControl>,
 }
 
 impl KeptKeys {
-    fn of(all: &Retrospective, played: &Played) -> Option<Self> {
+    fn of(all: &Retrospective, played: &Played, latency: Latency) -> Option<Self> {
         let within = played.start..played.start + played.frames;
         let struck = all.keys();
         let struck = || struck.iter().filter(|k| within.contains(&k.frame));
         let keys: Vec<PlayedKey> = struck()
             .map(|k| PlayedKey {
-                start: k.frame as u64,
+                start: k.frame as u64 + latency.of(k.late),
                 frames: k.frames as u64,
                 key: k.key,
                 velocity: k.velocity,
@@ -380,21 +404,25 @@ impl KeptKeys {
                 _ => &[],
             };
             controls.extend(moved.iter().map(|&(controller, value)| PlayedControl {
-                frame: event.frame as u64,
+                frame: event.frame as u64 + latency.of(event.late),
                 controller,
                 value,
             }));
         }
-        (!keys.is_empty()).then_some(Self {
+        let latest = struck().map(|k| latency.of(k.late)).max()?;
+        Some(Self {
             rate: all.sample_rate,
+            latest,
             keys,
             controls,
         })
     }
 
     /// `frames` of it from `first` on, to be played by `part` from transport
-    /// frame `at` on.
+    /// frame `at` on, and a little more: what was played up to the end is later
+    /// here.
     pub(crate) fn placed(&self, part: u64, at: u64, first: u64, frames: u64) -> PlayedKeys {
+        let frames = frames.saturating_add(self.latest);
         let end = first.saturating_add(frames);
         let keys = (self.keys.iter())
             .filter(|k| k.start < end && k.start.saturating_add(k.frames) > first)
@@ -455,8 +483,7 @@ struct Open {
     punch: Option<Punch>,
     /// Of the take that starts with the transport: see [`CountIn::ends`].
     count_in_ends: Vec<u64>,
-    /// Round trip of the device, in frames.
-    latency_frames: u32,
+    latency: Latency,
     /// Frames and start of the last finished take; `None` if writing it
     /// failed.
     finished: Option<[u64; 2]>,
@@ -859,15 +886,25 @@ impl Control {
             Audio::New(audio) => self.hand_over(Some(audio)),
             Audio::Nothing => self.hand_over(None),
         }
+        let mut libraries = 0;
         let outcome = match news.outcome {
-            Ok(silent) => Outcome {
-                values: [silent.recordings, silent.missing],
-                ..refused(TONEWOOD_CODE_OK, silent.text)
-            },
+            Ok(silent) => {
+                libraries = silent.libraries;
+                Outcome {
+                    values: [silent.recordings, silent.missing],
+                    ..refused(TONEWOOD_CODE_OK, silent.text)
+                }
+            }
             Err(Failure::Rate(why)) => refused(TONEWOOD_CODE_SONG_RATE, why),
             Err(Failure::Other(why)) => refused(TONEWOOD_CODE_SONG_ERROR, why),
         };
-        self.emit(TONEWOOD_EVENT_SONG, 0, outcome);
+        let Outcome { code, values, text } = outcome;
+        self.shared.events.push(TonewoodEvent {
+            value2: libraries,
+            ..event(TONEWOOD_EVENT_SONG, 0, code, values, &text)
+        });
+        // Its samples may be in memory now, for playing live too.
+        self.send_keys();
     }
 
     fn hand_over(&mut self, song: SessionSong) {
@@ -881,11 +918,14 @@ impl Control {
         let Some(open) = self.open.as_mut().filter(|o| o.fault.is_none()) else {
             return;
         };
-        open.keys.maintain();
+        let samples = open.keys.maintain();
         let controller = open.device.controller();
         controller.free_songs();
         if let Some(song) = self.song_due.take() {
             self.song_due = controller.set_song(song).err();
+        }
+        if samples {
+            self.send_keys();
         }
     }
 
@@ -939,7 +979,7 @@ impl Control {
         let mut midi = None;
         let typed;
         let mut midi_note = String::new();
-        let (device, buffer_frames, inputs, outputs, latency_frames) =
+        let (device, buffer_frames, inputs, outputs, device_latency) =
             if uid == TONEWOOD_SIMULATED_UID {
                 let Some(options) = self.options.simulated else {
                     return Err(open_error(&Error::NoSuchDevice(uid)));
@@ -965,7 +1005,10 @@ impl Control {
                     sim::INPUTS as u32,
                     sim::OUTPUTS as u32,
                     // The inputs carry the outputs of the block before.
-                    buffer,
+                    Latency {
+                        round_trip: buffer,
+                        way_in: 0,
+                    },
                 )
             } else {
                 let (mut ports, merger) = midi_input(MAX_MIDI_PORTS, 1_024, 4_096, rate.as_hz());
@@ -993,7 +1036,10 @@ impl Control {
                     info.buffer_frames,
                     info.input_channels,
                     info.output_channels,
-                    info.reported_round_trip(info.buffer_frames),
+                    Latency {
+                        round_trip: info.reported_round_trip(info.buffer_frames),
+                        way_in: info.reported_way_in(),
+                    },
                 );
                 (
                     Device::Hardware(Box::new(device)),
@@ -1022,7 +1068,7 @@ impl Control {
             recording_seen: false,
             punch: None,
             count_in_ends: Vec::new(),
-            latency_frames,
+            latency: device_latency,
             finished: None,
             clock: TransportClock::default(),
             aliases_pending: false,
@@ -1388,9 +1434,10 @@ impl Control {
         let Some(kept) = open.device.controller().retrospective().cloned() else {
             return Some(record_error(&RecordError::NoCaptureInputs));
         };
+        let latency = open.latency;
         let thread = std::thread::Builder::new()
             .name("tw-keep".to_string())
-            .spawn(move || keep(&kept, &path));
+            .spawn(move || keep(&kept, &path, latency));
         match thread {
             Ok(thread) => {
                 self.keeping = Some(Keeping { id, thread });
@@ -1634,7 +1681,7 @@ impl Control {
             status.simulated = u8::from(matches!(open.device, Device::Simulated(_)));
             status.punch_in_pending = u8::from(punch_pending);
             status.aliases_pending = u8::from(open.aliases_pending);
-            status.latency_frames = open.latency_frames;
+            status.latency_frames = open.latency.round_trip;
             status.count_in = open.count_in_ends.iter().filter(|&&e| e < left).count() as u32;
         }
         if let Some(state) = self.passing {
@@ -1820,6 +1867,7 @@ mod tests {
             frame,
             port: PortId(port),
             message,
+            late: None,
         };
         let cc = |controller, value| MidiMessage::ControlChange {
             channel: 0,
@@ -1853,7 +1901,11 @@ mod tests {
             frames: 1_000,
             position: None,
         };
-        let kept = KeptKeys::of(&all, &played).expect("a key");
+        let none = Latency {
+            round_trip: 0,
+            way_in: 0,
+        };
+        let kept = KeptKeys::of(&all, &played, none).expect("a key");
         let controls: Vec<_> = (kept.controls.iter())
             .map(|c| (c.frame, c.controller, c.value))
             .collect();
@@ -1865,6 +1917,52 @@ mod tests {
                 (500, MODULATION_WHEEL, 0)
             ]
         );
+    }
+
+    #[test]
+    fn notes_go_where_they_were_heard() {
+        let note = |frame, key, late| CapturedMidi {
+            frame,
+            port: PortId(0),
+            message: MidiMessage::NoteOn {
+                channel: 0,
+                key,
+                velocity: 90,
+            },
+            late,
+        };
+        let all = Retrospective {
+            sample_rate: SampleRate::Hz48000,
+            channels: 0,
+            frames: 1_000,
+            audio: Vec::new(),
+            spans: Vec::new(),
+            // One heard from the keyboard itself, one through the song's
+            // instrument, and one of those at the very end.
+            midi: vec![
+                note(300, 60, None),
+                note(400, 62, Some(15)),
+                note(990, 64, Some(15)),
+            ],
+            midi_cut_short: false,
+        };
+        let played = Played {
+            start: 0,
+            frames: 1_000,
+            position: Some(5_000),
+        };
+        let latency = Latency {
+            round_trip: 200,
+            way_in: 30,
+        };
+        let kept = KeptKeys::of(&all, &played, latency).expect("keys");
+        // As the app does with what was played along with the song.
+        let placed = kept.placed(4, 5_000, 200, 800);
+        let starts: Vec<_> = placed.keys.iter().map(|k| (k.key, k.start)).collect();
+        // Struck to what had been heard 170 frames before, and heard with the
+        // song 15 frames on.
+        assert_eq!(starts, [(60, 130), (62, 415), (64, 1_005)]);
+        assert!(placed.keys.iter().all(|k| k.frames > 0));
     }
 
     #[test]

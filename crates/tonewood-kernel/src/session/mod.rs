@@ -1089,7 +1089,7 @@ impl SessionAudio {
             }
         }
 
-        // 6. MIDI, and what is kept of it and the inputs.
+        // 6. MIDI.
         let offset_ns = self.nanoseconds(start);
         let mut events: &[BlockMidiEvent] = &[];
         if let Some(midi) = self.midi.as_mut() {
@@ -1103,12 +1103,6 @@ impl SessionAudio {
                     self.shared.midi_dropped.fetch_add(1, Ordering::Relaxed);
                 }
             }
-        }
-
-        // Where a loop starts over within a block, that is noted with the next.
-        let (place, _) = place(&self.song, self.position);
-        if let Some(kept) = self.retrospective.as_mut() {
-            kept.push(&chosen, events, n, moved, place);
         }
 
         // What is played on the keyboards, on top of the song.
@@ -1137,6 +1131,14 @@ impl SessionAudio {
                 }
                 done = end;
             }
+        }
+
+        // Where a loop starts over within a block, that is noted with the next.
+        let (place, _) = place(&self.song, self.position);
+        if let Some(kept) = self.retrospective.as_mut() {
+            let live = self.live.as_ref().as_ref();
+            kept.heard_live(live.and_then(|live| live.late()));
+            kept.push(&chosen, events, n, moved, place);
         }
 
         // 7. Test signal.

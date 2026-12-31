@@ -535,6 +535,7 @@ fn keys_count_as_played_without_any_sound() {
         frames: until - 20 * tenth - offset,
         key,
         velocity: 90,
+        late: None,
     };
     assert_eq!(
         all.keys(),
@@ -549,4 +550,23 @@ fn keys_count_as_played_without_any_sound() {
     assert_eq!((played.start, played.frames), (15 * tenth, 21 * tenth));
     assert_eq!(played.position, Some(15 * tenth as u64));
     assert!(!all.sounds_in(&played));
+}
+
+#[test]
+fn a_key_tells_how_late_it_was_heard() {
+    let (mut tap, reader) = keep(0, 1);
+    for (late, key) in [(None, 60), (Some(0), 62), (Some(4_000), 64), (None, 65)] {
+        tap.heard_live(late);
+        tap.push(&[], &[event(3, on(key)), event(9, off(key))], 10, 0, 0);
+    }
+    let keys = reader.take(u64::MAX).keys();
+    let late: Vec<_> = keys.iter().map(|k| (k.port, k.key, k.late)).collect();
+    let port = PortId(1);
+    let want = [
+        (port, 60, None),
+        (port, 62, Some(0)),
+        (port, 64, Some(4_000)),
+        (port, 65, None),
+    ];
+    assert_eq!(late, want);
 }

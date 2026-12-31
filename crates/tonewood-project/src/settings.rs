@@ -26,6 +26,8 @@ pub enum Range {
     /// So many organ drawbars, each a digit from 0 to 8, as in "888000000".
     /// As a number, those digits.
     Drawbars(usize, i32),
+    /// Where something is on this Mac, from `/` on; empty for nothing.
+    Path,
 }
 
 pub(crate) const fn number(name: &'static str, low: i32, high: i32, default: i32) -> Param {
@@ -60,6 +62,20 @@ pub(crate) const fn drawbars(name: &'static str, count: usize, default: i32) -> 
     }
 }
 
+pub(crate) const fn path(name: &'static str) -> Param {
+    Param {
+        name,
+        range: Range::Path,
+    }
+}
+
+/// The longest path macOS takes.
+const LONGEST_PATH: usize = 1_024;
+
+fn is_path(text: &str) -> bool {
+    text.is_empty() || (text.starts_with('/') && text.len() < LONGEST_PATH && !text.contains('\0'))
+}
+
 impl Param {
     pub(crate) fn default_value(&self) -> Value {
         match self.range {
@@ -67,6 +83,7 @@ impl Param {
             Range::Choice(names, i) => names[i as usize].into(),
             Range::Switch(on) => on.into(),
             Range::Drawbars(count, n) => format!("{n:0count$}").into(),
+            Range::Path => "".into(),
         }
     }
 
@@ -74,6 +91,7 @@ impl Param {
         match self.range {
             Range::Number(_, _, n) | Range::Choice(_, n) | Range::Drawbars(_, n) => n,
             Range::Switch(on) => on.into(),
+            Range::Path => 0,
         }
     }
 
@@ -87,7 +105,7 @@ impl Param {
     }
 
     /// `value` as in [`Self::value_in`]; `None` if it is not one this version
-    /// has.
+    /// has. A path has no number and counts as 0.
     pub(crate) fn number(&self, value: &Value) -> Option<i32> {
         match self.range {
             Range::Number(low, high, _) => {
@@ -106,6 +124,7 @@ impl Param {
                 let all = bars.len() == count && bars.bytes().all(|b| (b'0'..=b'8').contains(&b));
                 all.then(|| bars.parse().ok())?
             }
+            Range::Path => value.as_str().filter(|p| is_path(p)).map(|_| 0),
         }
     }
 
@@ -129,6 +148,7 @@ impl Param {
                 "{} must be {count} digits from 0 to 8, not {value}",
                 self.name
             ),
+            Range::Path => format!("{} must be a path from / on, not {value}", self.name),
         })
     }
 }

@@ -24,7 +24,12 @@ struct WriteView: View {
             Button("⟲ Keep what I just played") { model.keepWhatIPlayed() }
                 .buttonStyle(ShellButtonStyle())
                 .disabled(model.song == nil || model.keeping || model.recording != .off)
-                .help("Puts what you just played without recording on \(model.part.name)")
+                .help(
+                    model.song == nil
+                        ? "Open a song first, so that what you played has somewhere to go"
+                        : model.keeping
+                            ? "Still keeping what you played"
+                            : model.unlessRecording("Puts what you just played without recording on \(model.part.name)"))
         } content: {
             if let song = model.song {
                 VStack(alignment: .leading, spacing: 0) {
@@ -58,6 +63,7 @@ struct WriteView: View {
                 let used = one.id == model.arrangement?.id
                 Button(one.name) { model.use(one) }
                     .buttonStyle(ShellButtonStyle(selected: used))
+                    .help(model.unlessRecording(help(for: one, used: used)))
                     .accessibilityLabel("Arrangement \(one.name)")
                     .accessibilityAddTraits(used ? .isSelected : [])
                     .contextMenu {
@@ -69,10 +75,15 @@ struct WriteView: View {
             }
             Button("+") { model.addArrangement() }
                 .buttonStyle(ShellButtonStyle())
-                .help("Try the sections in another order, and keep this one as it is")
+                .help(model.unlessRecording("Try the sections in another order, and keep this one as it is"))
                 .accessibilityLabel("Try another arrangement")
         }
         .disabled(model.recording != .off)
+    }
+
+    private func help(for one: Song.Arrangement, used: Bool) -> String {
+        guard used else { return "Play the sections in the order of arrangement \(one.name)" }
+        return "Arrangement \(one.name) is in use" + (model.arrangements.count > 1 ? ". Right-click to delete it." : "")
     }
 
     private var sections: some View {
@@ -97,7 +108,7 @@ struct WriteView: View {
                     model.move(id, to: section.id)
                     return true
                 }
-                .help("Drag it to where it should be played")
+                .help(model.unlessRecording("Click to change \(section.name), or drag it to where it should be played"))
                 .accessibilityLabel("\(section.name), \(bars(section))")
             }
             Menu("+ Add a section") {
@@ -108,6 +119,7 @@ struct WriteView: View {
             .menuStyle(.button)
             .buttonStyle(ShellButtonStyle())
             .fixedSize()
+            .help(model.unlessRecording("Add a verse, a chorus or another section to the song"))
         }
         .disabled(model.recording != .off)
         .padding(12)
@@ -194,6 +206,7 @@ struct WriteView: View {
                         Text(song.summary).font(.system(size: 14)).foregroundStyle(Theme.secondary)
                         Button("Change title, key or tempo") { model.showsSongSettings = true }
                             .buttonStyle(ShellButtonStyle())
+                            .help("Open the song's settings, which also have its time signature")
                     }
                     if model.sections.isEmpty {
                         Text("Add a section for its chords and words. Or just press R and play.")
@@ -224,7 +237,7 @@ struct WriteView: View {
                     Button(AppModel.name(of: url)) { model.openSong(at: url) }
                         .buttonStyle(ShellButtonStyle())
                         .disabled(model.waitingForDisk)
-                        .help(url.path)
+                        .help(model.waitingForDisk ? "Wait until the song that is on its way has opened" : "Open \(url.path)")
                 }
             }
         }
@@ -250,6 +263,7 @@ private struct SheetSection: View {
                     Button(section.words.isEmpty ? "Add words" : "Edit") { model.editingWords = section.id }
                         .buttonStyle(ShellButtonStyle())
                         .disabled(model.recording != .off)
+                        .help(model.unlessRecording("Type the words and chords of \(section.name)"))
                         .accessibilityLabel("\(section.words.isEmpty ? "Add" : "Edit") the words of \(section.name)")
                 }
             }
@@ -282,6 +296,7 @@ private struct SheetSection: View {
                 .background(Theme.deep, in: RoundedRectangle(cornerRadius: 6))
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.border))
                 .focused($focused)
+                .help("A line for each phrase, with chords in brackets, such as [G]")
                 .accessibilityLabel("Words and chords of \(section.name)")
             Text(
                 "A line for each phrase, and each chord in brackets before its word: [G]We left the [Em7]porchlight. "
@@ -294,9 +309,11 @@ private struct SheetSection: View {
                 Button("Done") { if model.setWords(typed, of: section) { model.editingWords = nil } }
                     .buttonStyle(ShellButtonStyle(selected: true))
                     .keyboardShortcut(.return, modifiers: .command)
+                    .help("Keep these words and chords (⌘Return)")
                 Button("Cancel") { model.editingWords = nil }
                     .buttonStyle(ShellButtonStyle())
                     .keyboardShortcut(.cancelAction)
+                    .help("Leave \(section.name) as it was (Esc)")
             }
         }
         .frame(maxWidth: 760, alignment: .leading)

@@ -1195,6 +1195,12 @@ public final class AppModel {
                 title: report.silent == 1
                     ? "A recording can't be played." : "\(report.silent) recordings can't be played.",
                 detail: report.text, fix: .dismiss)
+        case TONEWOOD_CODE_OK where report.libraries > 0:
+            notice = Notice(
+                title: report.libraries == 1
+                    ? "The samples for an instrument can't be played."
+                    : "The samples for \(report.libraries) instruments can't be played.",
+                detail: "\(report.text.prefix(1).uppercased())\(report.text.dropFirst()).", fix: .dismiss)
         case TONEWOOD_CODE_OK:
             break
         case TONEWOOD_CODE_SONG_RATE:

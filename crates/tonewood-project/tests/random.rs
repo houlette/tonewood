@@ -258,7 +258,7 @@ fn random_op(rng: &mut Rng, song: &Song) -> Option<Op> {
         },
         49 | 50 => Op::SetInstrument {
             owner: lane.filter(|_| n % 2 == 0).unwrap_or(part),
-            kind: InstrumentKind::ALL[n as usize % 3],
+            kind: InstrumentKind::ALL[n as usize % 4],
             preset: None,
             settings: Default::default(),
         },

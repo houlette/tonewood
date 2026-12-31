@@ -30,4 +30,8 @@ pub trait LiveAudio: Send {
         left: &mut [f32],
         right: &mut [f32],
     );
+
+    /// How many frames after its event a key struck now sounds, or `None` if
+    /// nothing plays it.
+    fn late(&self) -> Option<usize>;
 }

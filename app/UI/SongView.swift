@@ -15,7 +15,7 @@ struct SongButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(model.song.map { "\($0.title): \($0.summary)" } ?? "Start or open a song")
+        .help(model.song.map { "\($0.title): \($0.summary). Click to change these." } ?? "Start or open a song")
         .popover(isPresented: $model.showsSongSettings, arrowEdge: .bottom) {
             if model.song == nil {
                 OpenButtons(model: model).padding(16)
@@ -43,10 +43,16 @@ struct OpenButtons: View {
     var body: some View {
         HStack(spacing: 8) {
             Button("New song…") { choose(.newSong) }
+                .help(unlessWaiting("Name a new song and choose where to keep it (⌘N)"))
             Button("Open a song…") { choose(.openSong) }
+                .help(unlessWaiting("Choose a song from your disk (⌘O)"))
         }
         .buttonStyle(ShellButtonStyle())
         .disabled(model.waitingForDisk)
+    }
+
+    private func unlessWaiting(_ help: String) -> String {
+        model.waitingForDisk ? "Wait until the song that is on its way has opened" : help
     }
 
     private func choose(_ question: AppModel.FileQuestion) {
@@ -76,6 +82,7 @@ struct SongSettings: View {
                     GridRow {
                         name("Title")
                         TypedField(label: "Title", value: song.title, set: model.setTitle, isCurrent: isCurrent)
+                            .help("What the song is called. Press Return to change it.")
                             .frame(width: 260)
                     }
                     GridRow {
@@ -85,10 +92,12 @@ struct SongSettings: View {
                                 choices(Self.tonics, and: song.key.tonic)
                             }
                             .frame(width: 80, alignment: .leading)
+                            .help("The note the song is centered on")
                             Picker("Major or minor", selection: mode(song.key)) {
                                 choices(Self.modes, and: song.key.mode)
                             }
                             .frame(width: 140, alignment: .leading)
+                            .help("The scale the song uses, such as major or minor")
                         }
                     }
                     GridRow {
@@ -98,6 +107,7 @@ struct SongSettings: View {
                                 label: "Tempo", value: song.tempo, set: model.setTempo, isCurrent: isCurrent
                             )
                             .frame(width: 80)
+                            .help("How fast the song goes. Press Return to change it.")
                             Text("quarter notes a minute").font(.system(size: 12)).foregroundStyle(Theme.faint)
                         }
                     }
@@ -107,6 +117,7 @@ struct SongSettings: View {
                             choices(Self.signatures, and: song.timeSignature)
                         }
                         .frame(width: 80, alignment: .leading)
+                        .help("How many beats a bar has, and which note is one beat")
                     }
                 }
                 .labelsHidden()

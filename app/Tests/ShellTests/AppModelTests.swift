@@ -2029,6 +2029,26 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.outlinesRead, 2)
     }
 
+    func testSamplesThatAreGoneAreExplained() async throws {
+        let url = try await recordedSong("Samples", rates: [48_000])
+        let project = url.appendingPathComponent("project.json")
+        let read = try JSONSerialization.jsonObject(with: Data(contentsOf: project))
+        var document = try XCTUnwrap(read as? [String: Any])
+        var written = try XCTUnwrap(document["song"] as? [String: Any])
+        var parts = try XCTUnwrap(written["parts"] as? [[String: Any]])
+        parts[0]["instrument"] = ["kind": "sampler", "settings": ["library": "/Nowhere/Piano.sfz"]]
+        written["parts"] = parts
+        document["song"] = written
+        try JSONSerialization.data(withJSONObject: document).write(to: project)
+        let model = try makeModel()
+        try await openSimulated(model)
+        model.openSong(at: url)
+        try await wait(model, "told") { model.notice != nil }
+        XCTAssertEqual(model.notice?.title, "The samples for an instrument can't be played.")
+        XCTAssertEqual(
+            model.notice?.detail, "The samples in /Nowhere/Piano.sfz cannot be played (it is not there).")
+    }
+
     func testRecordingsThatCannotBePlayedAreExplained() async throws {
         let url = try await recordedSong("Mixed", rates: [44_100, 48_000])
         let model = try makeModel()

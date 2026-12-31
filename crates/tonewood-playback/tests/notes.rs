@@ -65,6 +65,7 @@ fn bare(kind: InstrumentKind, events: &[(usize, u8, u8)], frames: usize) -> [Vec
             }
             tonewood_dsp::Synth::new(rate, settings).process(l, r, &key_events);
         }
+        InstrumentKind::Sampler => unreachable!("it has tests of its own"),
     }
     out
 }
@@ -86,7 +87,7 @@ fn latency(kind: InstrumentKind) -> usize {
     match kind {
         Organ => 31,
         ElectricPiano => 15,
-        Synth => 0,
+        Synth | InstrumentKind::Sampler => 0,
     }
 }
 
@@ -108,7 +109,7 @@ fn song(kind: InstrumentKind) -> Rig {
 
 #[test]
 fn an_instrument_in_a_song_is_the_processor_by_itself() {
-    for kind in InstrumentKind::ALL {
+    for kind in InstrumentKind::MODELED {
         let rig = song(kind);
         let got = rig.render(config(), 512);
         let start = 960 * TICK as usize;
@@ -176,7 +177,7 @@ fn a_phrase_has_died_away_where_it_ends() {
 /// Locating, any block and any ring give the same sound as playing through.
 #[test]
 fn where_playing_starts_does_not_change_the_sound() {
-    for kind in InstrumentKind::ALL {
+    for kind in InstrumentKind::MODELED {
         let mut rig = song(kind);
         let down = [pedal(100, true), pedal(1000, false), pedal(1010, true)];
         rig.song.note_clips[0].controls = down.to_vec();
@@ -206,7 +207,7 @@ fn where_playing_starts_does_not_change_the_sound() {
 /// Edited while it plays, the sound goes on where it was.
 #[test]
 fn an_edit_ahead_leaves_what_plays_alone() {
-    for kind in InstrumentKind::ALL {
+    for kind in InstrumentKind::MODELED {
         let mut rig = song(kind);
         let before = rig.render(config(), 512);
         rig.song.note_clips[0].notes[3].key = 57;

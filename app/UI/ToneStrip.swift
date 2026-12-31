@@ -22,6 +22,10 @@ struct ToneStrip: View {
                 Spacer()
                 Button(model.toneFolded ? "▴ Unfold" : "▾ Fold") { model.toneFolded.toggle() }
                     .buttonStyle(ShellButtonStyle())
+                    .help(
+                        model.toneFolded
+                            ? "Show the sliders that shape how \(model.part.name) sounds"
+                            : "Fold the sliders away, for more room above")
             }
             .padding(.horizontal, 12)
             .frame(height: 44)

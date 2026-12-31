@@ -124,7 +124,7 @@ fn latency(kind: InstrumentKind) -> usize {
     match kind {
         Organ => 31,
         ElectricPiano => 15,
-        Synth => 0,
+        Synth | InstrumentKind::Sampler => 0,
     }
 }
 
@@ -193,7 +193,7 @@ fn residual(got: &[Vec<f32>; 2], want: &[Vec<f32>; 2]) -> f64 {
 
 #[test]
 fn what_is_played_sounds_as_the_same_notes_in_the_song() {
-    for kind in InstrumentKind::ALL {
+    for kind in InstrumentKind::MODELED {
         let (rig, late) = dressed(kind);
         let song = rig.render(config(), 512);
         let frames = frame(4540) + 48_000;
@@ -213,7 +213,7 @@ fn what_is_played_sounds_as_the_same_notes_in_the_song() {
 
 #[test]
 fn a_bare_instrument_is_bit_for_bit_the_songs() {
-    for kind in InstrumentKind::ALL {
+    for kind in InstrumentKind::MODELED {
         let mut rig = Rig::new("live_bare");
         let part = rig.part(0);
         rig.instrument(part, kind, json!({}));
@@ -229,7 +229,7 @@ fn a_bare_instrument_is_bit_for_bit_the_songs() {
 
 #[test]
 fn the_block_size_makes_no_difference() {
-    for kind in InstrumentKind::ALL {
+    for kind in InstrumentKind::MODELED {
         let (mut rig, _) = dressed(kind);
         rig.effect(
             rig.part(0),
@@ -255,7 +255,7 @@ fn the_block_size_makes_no_difference() {
 /// mean nothing to the next one.
 #[test]
 fn another_part_or_none_lets_go_of_every_key() {
-    for kind in InstrumentKind::ALL {
+    for kind in InstrumentKind::MODELED {
         let mut rig = Rig::new("live_change");
         let (first, second) = (rig.part(0), rig.part(1));
         rig.instrument(first, kind, json!({}));
@@ -524,7 +524,7 @@ fn a_part_without_an_instrument_is_silent_or_a_piano() {
 /// RTSan checks the same calls for locks and syscalls when enabled.
 #[test]
 fn playing_never_allocates() {
-    for kind in InstrumentKind::ALL {
+    for kind in InstrumentKind::MODELED {
         let (mut rig, _) = dressed(kind);
         rig.effect(
             rig.part(0),
@@ -577,7 +577,7 @@ fn playing_never_allocates() {
 #[ignore = "a measurement, not a check"]
 fn time_playing() {
     use std::time::Instant;
-    for kind in InstrumentKind::ALL {
+    for kind in InstrumentKind::MODELED {
         let (rig, _) = dressed(kind);
         let start = Instant::now();
         let mut live = Live::new(&rig, rig.part(0));

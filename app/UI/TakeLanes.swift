@@ -41,7 +41,9 @@ struct TakeLanes: View {
             Button(model.stretch == nil ? "Use all" : "Use here") { model.choose(take: lane.id) }
                 .buttonStyle(ShellButtonStyle())
                 .disabled(model.recording != .off)
-                .help("Hear \(lane.name) \(model.stretchName.map { "in \($0)" } ?? "wherever it was played")")
+                .help(
+                    model.unlessRecording(
+                        "Hear \(lane.name) \(model.stretchName.map { "in \($0)" } ?? "wherever it was played")"))
                 .accessibilityLabel("Use \(lane.name) \(model.stretchName.map { "in \($0)" } ?? "")")
         }
         .padding(.horizontal, 12)
@@ -93,7 +95,7 @@ private struct TakeLaneView: View {
                     })
         }
         .clipped()
-        .help("Drag across the best bits of \(lane.name) to use them")
+        .help(model.unlessRecording("Drag across the best bits of \(lane.name) to use them"))
         .accessibilityHidden(true)
     }
 

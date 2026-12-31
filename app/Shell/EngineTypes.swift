@@ -40,6 +40,8 @@ public struct SongReport: Equatable {
     public var code: Int32
     public var silent: Int
     public var missing: Int
+    /// Sample libraries that can't be played.
+    public var libraries = 0
     public var text: String
 }
 

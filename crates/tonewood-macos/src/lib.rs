@@ -122,6 +122,13 @@ impl DeviceInfo {
             .saturating_add(self.output_latency.total())
             .saturating_add(buffer_frames.saturating_mul(2))
     }
+
+    /// How much of that is the way in from the converters. The time a block of
+    /// input is stamped with already allows for the safety offset.
+    pub fn reported_way_in(&self) -> u32 {
+        let Latency { device, stream, .. } = self.input_latency;
+        device.saturating_add(stream)
+    }
 }
 
 const PAIR: &str = "tonewood-pair:";
