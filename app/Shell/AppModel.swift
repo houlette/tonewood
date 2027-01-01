@@ -83,6 +83,12 @@ public final class AppModel {
     public var askedEditor: Editor?
     public var palette: Palette?
     public var settingUp = false
+    public enum SetupPage: String, CaseIterable {
+        case sound = "Sound"
+        case keyboard = "Keyboard buttons and knobs"
+    }
+    /// What the panel for setting up shows.
+    public var setupPage = SetupPage.sound
     public var showsSongSettings = false
     /// The last thing that went wrong, for a few seconds.
     public private(set) var message: String?
@@ -166,7 +172,11 @@ public final class AppModel {
     public private(set) var learning: ControlTarget?
 
     // What the user set.
+    /// The device in use, which is another than the chosen one while that is away.
     public private(set) var deviceUID: String?
+    /// The device the user chose, perhaps joined with a mic.
+    private var chosenUID: String?
+    private var awayDismissed = false
     /// 0 is all band, 1 all me.
     public private(set) var balance = 0.5
     public private(set) var reverb = false
@@ -180,6 +190,8 @@ public final class AppModel {
     @ObservationIgnored public var ask: ((FileQuestion) -> Void)?
     /// Whether macOS lets the app use inputs; without, they are silent.
     @ObservationIgnored public var mayRecord: () -> Bool = { true }
+    /// What to play through while the chosen device is away, or none was chosen.
+    @ObservationIgnored public var standIn: ([AudioDevice]) -> AudioDevice? = { _ in nil }
     @ObservationIgnored private var file: SongFile?
     private var take: Take?
     private var lastTake: LastTake?
@@ -238,6 +250,12 @@ public final class AppModel {
     /// The rate the interface was opened at, once it is open.
     @ObservationIgnored private var openRate: UInt32?
     @ObservationIgnored private var labelsLoaded = false
+    /// They were read, or can't be.
+    @ObservationIgnored private var labelsAnswered = false
+    /// Labels the engine was sent and hasn't answered for, the latest last.
+    @ObservationIgnored private var sentLabels: [ChannelLabel] = []
+    /// A device came or went, and the engine hasn't been asked for the list yet.
+    @ObservationIgnored private var devicesDue = false
     @ObservationIgnored private var triedSavedDevice = false
     /// A level's slider is being dragged.
     @ObservationIgnored private var holdingLevel = false
@@ -249,6 +267,8 @@ public final class AppModel {
     /// The reverb's level when it is on.
     private static let reverbLevel: Float = 0.35
     private static let deviceKey = "audioDevice"
+    private static let deviceNameKey = "audioDeviceName"
+    private static let micsKey = "micOfEachOutput"
     private static let controlsKey = "keyboardControls"
     private static let songKey = "openSong"
     private static let sectionCuesKey = "sectionCues"
@@ -264,7 +284,8 @@ public final class AppModel {
         self.engine = engine
         self.settings = settings
         self.labelFile = labelFile
-        deviceUID = settings.string(forKey: Self.deviceKey)
+        chosenUID = settings.string(forKey: Self.deviceKey)
+        deviceUID = chosenUID
         recordInputs = savedRecordInputs
         let saved = settings.integer(forKey: Self.runUpKey)
         if Self.runUps.contains(saved) { runUp = saved }
@@ -286,6 +307,7 @@ public final class AppModel {
             // which is safe, but the file must not be written over.
             MainActor.assumeIsolated {
                 self?.labelsLoaded = outcome.isOK
+                self?.labelsAnswered = true
                 if !outcome.isOK { self?.say("Your names for inputs and outputs could not be read. \(outcome.text)") }
             }
         }
@@ -328,8 +350,7 @@ public final class AppModel {
             set(\.devices, engine.devices())
             set(\.labels, engine.labels())
         }
-        openSavedDevice()
-
+        if status.state == .faulted(.unplugged), state != status.state { devicesDue = true }
         transport = status.transport
         // Back from the last pass.
         if take == nil, let end = repeated?.upperBound, transport.frame < end { repeated = nil }
@@ -355,6 +376,11 @@ public final class AppModel {
         set(\.inputLevels, levels)
         // Relabelled channels count from the next open.
         if status.needsReopen, status.state == .open { reopen() }
+        if devicesDue, recording == .off {
+            devicesDue = false
+            engine.refreshDevices()
+        }
+        followDevices()
     }
 
     /// Observers are told of every assignment, so only make real ones.
@@ -692,12 +718,22 @@ public final class AppModel {
 
     /// Sings or plays into `mic` from now on, or into nothing.
     public func use(mic: AudioDevice?) {
-        guard let output, mic != self.mic else { return }
-        guard let mic else { return use(output) }
-        guard let pair = output.joined(with: mic) else {
-            return say("\(mic.name) can't be used with \(output.name): they have no sample rate in common.")
+        guard let output, mic != self.mic, !reopening, notRecording() else { return }
+        var uid = output.uid
+        if let mic {
+            guard let pair = output.joined(with: mic) else {
+                return say("\(mic.name) can't be used with \(output.name): they have no sample rate in common.")
+            }
+            uid = pair.uid
         }
-        use(pair)
+        var mics = micOfEachOutput
+        mics[output.uid] = mic?.uid
+        settings.set(mics, forKey: Self.micsKey)
+        choose(uid, name: output.name)
+    }
+
+    private var micOfEachOutput: [String: String] {
+        settings.dictionary(forKey: Self.micsKey) as? [String: String] ?? [:]
     }
 
     /// Such as the Mac's own speakers: it plays, and only notes can be kept.
@@ -710,7 +746,21 @@ public final class AppModel {
                 title: "Your latest changes aren't saved.",
                 detail: "Nothing more can be changed until they are. \(reason)", fix: .saveAgain)
         }
-        return deviceNotice ?? songNotice ?? unheard
+        return deviceNotice ?? songNotice ?? unheard ?? awayNotice
+    }
+
+    /// The chosen device isn't there, and another is used meanwhile.
+    private var awayNotice: Notice? {
+        guard !awayDismissed, isReady, let chosenUID, chosenUID != deviceUID, let output else { return nil }
+        if AudioDevice.outputUID(of: chosenUID) == output.uid {
+            return Notice(
+                title: "Your microphone isn't connected.",
+                detail: "You can play through \(output.name), but not record sound until the mic is back.", fix: .dismiss)
+        }
+        let name = settings.string(forKey: Self.deviceNameKey) ?? "What you usually play through"
+        return Notice(
+            title: "\(name) isn't connected.",
+            detail: "Playing through \(output.name) until it is back.", fix: .dismiss)
     }
 
     private var deviceNotice: Notice? {
@@ -741,32 +791,71 @@ public final class AppModel {
         case .setUp: setUp()
         case .saveAgain: save()
         case .dismiss:
-            if songNotice != nil { songNotice = nil } else { unheard = nil }
+            if songNotice != nil {
+                songNotice = nil
+            } else if unheard != nil {
+                unheard = nil
+            } else {
+                awayDismissed = true
+            }
         }
     }
 
-    public func setUp() {
+    public func setUp(_ page: SetupPage = .sound) {
         guard notRecording() else { return }
+        setupPage = page
         palette = nil
         settingUp = true
         engine?.refreshDevices()
     }
 
-    /// Uses `device` from now on.
+    /// Devices came or went. The engine is asked which, once no take is running.
+    public func devicesChanged() { devicesDue = true }
+
+    /// Uses `device` from now on, with the mic it was last used with.
     public func use(_ device: AudioDevice) {
         guard device.isUsable, !reopening, notRecording() else { return }
-        deviceUID = device.uid
-        recordInputs = savedRecordInputs
-        settings.set(device.uid, forKey: Self.deviceKey)
+        var uid = device.uid
+        if device.inputs == 0, let mic = micOfEachOutput[device.uid] {
+            uid = AudioDevice.pairUID(output: device.uid, mic: mic)
+        }
+        choose(uid, name: device.name)
+    }
+
+    private func choose(_ uid: String, name: String) {
+        chosenUID = uid
+        awayDismissed = false
+        settings.set(uid, forKey: Self.deviceKey)
+        settings.set(name, forKey: Self.deviceNameKey)
+        switchTo(bestDevice?.uid ?? uid)
         reopen()
     }
 
-    /// The interface used last time, once the engine has listed it. A label
-    /// file that is still loading would only make it open twice.
-    private func openSavedDevice() {
-        guard !triedSavedDevice, let device, state == .closed else { return }
-        triedSavedDevice = true
-        open(device)
+    private var bestDevice: AudioDevice? { AudioDevice.best(chosenUID, in: devices, standIn: standIn) }
+
+    private func switchTo(_ uid: String) {
+        deviceUID = uid
+        recordInputs = savedRecordInputs
+    }
+
+    /// Opens the chosen device once the engine has listed it, plays through
+    /// another while it is away, and goes back to it. Never while the song
+    /// plays or records. A label file that is still loading would only make it
+    /// open twice.
+    private func followDevices() {
+        guard labelsAnswered, !reopening, !playing, recording == .off, !keeping, let best = bestDevice
+        else { return }
+        if !triedSavedDevice {
+            guard state == .closed else { return }
+            triedSavedDevice = true
+            switchTo(best.uid)
+            open(best)
+        } else if best.uid != deviceUID {
+            awayDismissed = false
+            let kept = Kept(heard: [], transport: transport)
+            switchTo(best.uid)
+            reopen(keeping: kept)
+        }
     }
 
     /// `keeping` what the player set up, for a change that isn't about that.
@@ -799,6 +888,7 @@ public final class AppModel {
     private func open(_ device: AudioDevice, keeping kept: Kept? = nil) {
         reopening = true
         heard = []
+        labelWhatIsKnown(of: device)
         let rate = rate(for: device)
         engine?.open(device, rate: rate, recording: device.inputs > 0 ? recordInputs : []) { [weak self] outcome in
             MainActor.assumeIsolated {
@@ -812,7 +902,8 @@ public final class AppModel {
                 self.sendHeadphones()
                 if let kept {
                     kept.heard.forEach { self.setHeard(true, input: $0) }
-                    if kept.transport.sampleRate == Double(rate) { self.engine?.locate(kept.transport.frame) }
+                    let frame = Double(kept.transport.frame) * Double(rate) / kept.transport.sampleRate
+                    self.engine?.locate(UInt64(frame.rounded()))
                 }
                 self.followSongRate()
             }
@@ -868,21 +959,110 @@ public final class AppModel {
         labels.first { $0.deviceUID == deviceUID && $0.channel == channel && $0.isInput == input }
     }
 
-    public func setUse(_ use: ChannelUse, channel: Int) {
-        guard let engine, let deviceUID, notRecording() else { return }
+    public func setUse(_ use: ChannelUse, channel: Int) { setUse(use, channels: [channel]) }
+
+    /// What `channels` are for, such as both sides of a pair of headphones.
+    public func setUse(_ use: ChannelUse, channels: [Int]) {
+        guard let deviceUID else { return }
+        relabel(
+            channels.flatMap { channel in
+                var label = ChannelLabel(deviceUID: deviceUID, channel: channel, name: "", use: use)
+                label.name = latestLabel(channel, input: label.isInput)?.name ?? channelName(channel, input: label.isInput)
+                guard !label.isInput else { return [label] }
+                // The same headphones, alone or with another mic.
+                let same = labels.filter {
+                    !$0.isInput && $0.channel == channel && $0.deviceUID != deviceUID
+                        && AudioDevice.outputUID(of: $0.deviceUID) == AudioDevice.outputUID(of: deviceUID)
+                }
+                return [label] + same.map { ChannelLabel(deviceUID: $0.deviceUID, channel: channel, name: $0.name, use: use) }
+            })
+    }
+
+    /// The longest name for an input, which still has to fit beside others.
+    private static let longestName = 40
+
+    /// Calls an input `name` from now on, or by its number again if that is empty.
+    public func setName(_ name: String, input channel: Int) {
+        guard let deviceUID else { return }
+        let text = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.longestName))
+        let new = text.isEmpty ? "Input \(channel + 1)" : text
+        let now = latestLabel(channel, input: true)
+        guard new != now?.name ?? channelName(channel, input: true) else { return }
+        relabel([ChannelLabel(deviceUID: deviceUID, channel: channel, name: new, use: now?.use ?? .input(.unknown))])
+    }
+
+    /// Counts what was said a moment ago, so that one change doesn't undo another.
+    private func latestLabel(_ channel: Int, input: Bool) -> ChannelLabel? {
+        sentLabels.last { $0.deviceUID == deviceUID && $0.channel == channel && $0.isInput == input }
+            ?? label(channel, input: input)
+    }
+
+    private func relabel(_ new: [ChannelLabel]) {
+        guard engine != nil, notRecording() else { return }
         guard labelsLoaded else {
             return say("Not changed: your saved names for inputs and outputs could not be read.")
         }
-        var label = ChannelLabel(deviceUID: deviceUID, channel: channel, name: "", use: use)
-        label.name = channelName(channel, input: label.isInput)
-        engine.setLabel(label) { [weak self] outcome in
-            MainActor.assumeIsolated { self?.report(outcome, "That could not be changed.") }
+        save(new)
+    }
+
+    private func save(_ new: [ChannelLabel]) {
+        guard let engine, !new.isEmpty else { return }
+        for label in new {
+            sentLabels.append(label)
+            engine.setLabel(label) { [weak self] outcome in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if let first = self.sentLabels.firstIndex(of: label) { self.sentLabels.remove(at: first) }
+                    self.report(outcome, "That could not be changed.")
+                }
+            }
         }
         let folder = labelFile.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         engine.saveLabels(to: labelFile) { [weak self] outcome in
             MainActor.assumeIsolated { self?.report(outcome, "Your inputs and outputs could not be saved.") }
         }
+    }
+
+    /// Labels what needs no asking, where the user has said nothing.
+    private func labelWhatIsKnown(of device: AudioDevice) {
+        if labelsLoaded { save(device.knownLabels(besides: labels)) }
+    }
+
+    /// The outputs by stereo pair, or one by one where left and right differ.
+    public var outputGroups: [[Int]] {
+        let count = device?.outputs ?? 0
+        return stride(from: 0, to: count, by: 2).flatMap { first -> [[Int]] in
+            guard first + 1 < count else { return [[first]] }
+            return outputRole(first) == outputRole(first + 1) ? [[first, first + 1]] : [[first], [first + 1]]
+        }
+    }
+
+    public func name(ofOutputs channels: [Int]) -> String {
+        guard channels.count == 2 else { return channelName(channels[0], input: false) }
+        return "Outputs \(channels[0] + 1) and \(channels[1] + 1)"
+    }
+
+    /// Nobody has said yet what the only outputs there are feed.
+    public var asksWhatOutputsFeed: Bool {
+        isReady && device?.outputs == 2 && outputRole(0) == .unknown && outputRole(1) == .unknown
+    }
+
+    /// Everything known is a speaker, which a live mic silences.
+    public var hasOnlySpeakers: Bool {
+        guard let count = device?.outputs, count > 0 else { return false }
+        return (0..<count).allSatisfy { outputRole($0) == .speakers }
+    }
+
+    /// What is heard through a device in the list, if the user has said so.
+    public func whatItFeeds(_ device: AudioDevice) -> String? {
+        let roles = labels.compactMap { label -> OutputRole? in
+            guard case .output(let role) = label.use, AudioDevice.outputUID(of: label.deviceUID) == device.uid
+            else { return nil }
+            return role
+        }
+        let feeds = [OutputRole.speakers, .headphones].filter(roles.contains)
+        return feeds.isEmpty ? nil : feeds.map(\.title).joined(separator: " and ")
     }
 
     // MARK: Headphones
@@ -1996,6 +2176,7 @@ public final class AppModel {
         case .reverb: setReverb(!reverb)
         case .announce(let cues): setSectionCues(cues)
         case .setUp: setUp()
+        case .setUpKeyboard: setUp(.keyboard)
         case .foldTone:
             lens = .sculpt
             toneFolded.toggle()

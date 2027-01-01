@@ -85,6 +85,71 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.channelName(1, input: false), "Output 2")
     }
 
+    func testAStandInPlaysWhileTheChosenDeviceIsAway() async throws {
+        let settings = try XCTUnwrap(UserDefaults(suiteName: suite))
+        settings.set("gone", forKey: "audioDevice")
+        settings.set("Blue headphones", forKey: "audioDeviceName")
+        let model = try makeModel()
+        model.standIn = { $0.first(where: \.isSimulated) }
+        try await wait(model, "opened by itself") { model.isReady }
+        XCTAssertTrue(model.simulated)
+        XCTAssertEqual(model.notice?.title, "Blue headphones isn't connected.")
+        model.fix(.dismiss)
+        XCTAssertNil(model.notice)
+        XCTAssertEqual(settings.string(forKey: "audioDevice"), "gone", "it is still the chosen one")
+        // Chosen by hand, it is no stand-in any more.
+        try await openSimulated(model)
+        XCTAssertEqual(settings.string(forKey: "audioDevice"), Engine.simulatedUID)
+        XCTAssertNil(model.notice)
+    }
+
+    /// Opens this Mac's speakers, without a sound.
+    func testTheMacsOwnSpeakersStandIn() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["TONEWOOD_MAC_AUDIO"] == "1", "uses this Mac's speakers")
+        let settings = try XCTUnwrap(UserDefaults(suiteName: suite))
+        settings.set(AudioDevice.pairUID(output: "gone", mic: "BuiltInMicrophoneDevice"), forKey: "audioDevice")
+        let model = try makeModel()
+        model.standIn = AudioDevice.mac
+        try await wait(model, "opened by itself") { model.isReady }
+        XCTAssertEqual(model.output?.uid, "BuiltInSpeakerDevice")
+        try await wait(model, "labelled") { model.hasOnlySpeakers && model.isReady }
+        XCTAssertNil(model.mic)
+        XCTAssertEqual(model.notice?.title, "What you usually play through isn't connected.")
+        XCTAssertNil(model.message)
+    }
+
+    func testWithoutAChoiceTheStandInPlaysWithoutANotice() async throws {
+        let model = try makeModel()
+        model.standIn = { $0.first(where: \.isSimulated) }
+        try await wait(model, "opened by itself") { model.isReady }
+        XCTAssertNil(model.notice)
+        XCTAssertNil(UserDefaults(suiteName: suite)?.string(forKey: "audioDevice"))
+    }
+
+    func testOutputsAreSetInPairsAndInputsNamed() async throws {
+        let model = try makeModel()
+        try await openSimulated(model)
+        let outputs = try XCTUnwrap(model.device?.outputs)
+        XCTAssertEqual(model.outputGroups.first, [0, 1])
+        XCTAssertEqual(model.outputGroups.flatMap { $0 }, Array(0..<outputs))
+        model.setUse(.output(.headphones), channels: [0, 1])
+        try await wait(model, "both") { model.outputRole(0) == .headphones && model.outputRole(1) == .headphones }
+        XCTAssertEqual(model.outputGroups.first, [0, 1])
+        model.setUse(.output(.speakers), channel: 1)
+        try await wait(model, "apart") { model.outputGroups.prefix(2) == [[0], [1]] }
+        let simulated = try XCTUnwrap(model.output)
+        XCTAssertEqual(model.whatItFeeds(simulated), "Speakers and Headphones")
+
+        model.setUse(.input(.mic), channel: 0)
+        model.setName("  Vocal mic ", input: 0)
+        try await wait(model, "named") { model.channelName(0, input: true) == "Vocal mic" }
+        XCTAssertEqual(model.inputKind(0), .mic)
+        model.setName(" ", input: 0)
+        try await wait(model, "by number") { model.channelName(0, input: true) == "Input 1" }
+        try await wait(model, "ready") { model.isReady }
+        XCTAssertNil(model.message)
+    }
+
     func testSpeakersAreOnlyCalledOnOnceTheirOutputIsKnown() async throws {
         let model = try makeModel()
         try await openSimulated(model)
