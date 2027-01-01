@@ -11,7 +11,7 @@ use tonewood_dsp::{
     SampleRate, SynthPreset, SynthSettings, TimedKeyEvent, TimedOrganEvent,
 };
 use tonewood_playback::PlayerConfig;
-use tonewood_project::model::{ControlChange, TempoPoint};
+use tonewood_project::model::{ControlChange, Instrument, TempoPoint};
 use tonewood_project::InstrumentKind::{self, ElectricPiano, Organ, Synth};
 use tonewood_project::{EffectKind, Position};
 
@@ -551,4 +551,113 @@ fn clips_and_notes_add_up() {
     let untouched = both[0].iter().zip(&clip[0]).take(960 * 25 - 15);
     assert!(untouched.clone().all(|(x, y)| x == y));
     drop(clips);
+}
+
+/// How far the sharpest bend in it goes. A click is a jump, which bends the
+/// sound far more than a low, dull note does.
+fn sharpest(x: &[f32]) -> f32 {
+    let bends = x.windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs());
+    bends.fold(0.0, f32::max)
+}
+
+/// The left side of `blocks` blocks of a held low note, with `edit` told each block
+/// and saying whether it changed the instrument.
+fn held_note(
+    kind: InstrumentKind,
+    start: serde_json::Value,
+    [blocks, block_frames]: [usize; 2],
+    mut edit: impl FnMut(usize, &mut Option<Instrument>) -> bool,
+) -> Vec<f32> {
+    let mut rig = Rig::new("instrument_edit");
+    let part = rig.part(0);
+    rig.instrument(part, kind, start);
+    rig.notes(0, None, 0, 64 * 960, &[(0, 64 * 960, 36, 90)]);
+    let (mut player, mut audio) = rig.open(config());
+    audio.play();
+    let mut left = Vec::new();
+    for block in 0..blocks {
+        if edit(block, &mut rig.song.parts[0].instrument) {
+            player.update(&rig.song).unwrap();
+        }
+        left.extend(&step(&mut player, &mut audio, block_frames)[0]);
+    }
+    left
+}
+
+/// Dragging a drawbar or a slider: another setting every few blocks, in the
+/// middle of a note, both slower and faster than one fades over to the next.
+#[test]
+fn adjusting_an_instrument_while_it_sounds_does_not_click() {
+    let organ = json!({"upper": "800000000", "click": 0, "rotary": false});
+    let piano = json!({"bark": 0, "bell": 0});
+    let synth = json!({"cutoff_centi_hz": 20_000});
+    for (kind, start, setting, values) in [
+        (
+            Organ,
+            organ,
+            "upper",
+            json!(["700000000", "300000000", "000000000", "800000000"]),
+        ),
+        (
+            ElectricPiano,
+            piano,
+            "level_centi_db",
+            json!([-300, -900, -2400, 0]),
+        ),
+        (
+            Synth,
+            synth,
+            "cutoff_centi_hz",
+            json!([18_000, 14_000, 10_000, 20_000]),
+        ),
+    ] {
+        for (frames, every) in [(128, 5), (128, 1), (1000, 1)] {
+            let left = held_note(kind, start.clone(), [160, frames], |block, instrument| {
+                let edits = (100..140).contains(&block) && block % every == 0;
+                if edits {
+                    let settings = &mut instrument.as_mut().unwrap().settings;
+                    settings.insert(setting.into(), values[block / every % 4].clone());
+                }
+                edits
+            });
+            let steady = sharpest(&left[60 * frames..100 * frames]);
+            let edited = sharpest(&left[100 * frames..]);
+            assert!(
+                edited < steady * 3.0 + 2.0e-4,
+                "{kind:?}, every {every} of {frames}: {edited}, and {steady} by itself"
+            );
+        }
+    }
+}
+
+/// Taken away, given back and swapped for another in the middle of a note.
+#[test]
+fn choosing_an_instrument_while_it_sounds_does_not_click() {
+    let organ = json!({"upper": "800000000", "click": 0, "rotary": false});
+    let mut kept = None;
+    let left = held_note(Organ, organ, [600, 128], |block, instrument| {
+        match block {
+            200 => kept = instrument.take(),
+            300 => *instrument = kept.clone(),
+            400 => {
+                *instrument = Some(Instrument {
+                    kind: "synth".into(),
+                    settings: serde_json::from_value(json!({"cutoff_centi_hz": 20_000})).unwrap(),
+                    extra: Default::default(),
+                });
+            }
+            _ => return false,
+        }
+        true
+    });
+    let steady = sharpest(&left[100 * 128..200 * 128]);
+    let edited = sharpest(&left[200 * 128..]);
+    assert!(edited < steady * 3.0 + 2.0e-4, "{edited}, and {steady}");
+    let loudest = |blocks: std::ops::Range<usize>| {
+        let part = &left[blocks.start * 128..blocks.end * 128];
+        part.iter().fold(0.0_f32, |a, x| a.max(x.abs()))
+    };
+    // The fade is over within four blocks.
+    assert_eq!(loudest(205..300), 0.0);
+    assert!(loudest(305..400) > 0.05 && loudest(405..600) > 0.05);
 }

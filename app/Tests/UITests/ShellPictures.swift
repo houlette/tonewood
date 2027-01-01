@@ -195,6 +195,30 @@ final class ShellPictures: XCTestCase {
         for _ in 0..<5 { model.undo() }
         XCTAssertTrue(model.tone.allSatisfy { $0.value == 0 })
         XCTAssertFalse(model.parts.contains { $0.soloOrMute != nil || $0.level != 0 })
+        // Each instrument, and none, once the last message has gone.
+        try await wait { model.message == nil }
+        model.selectedPart = model.parts[3].id
+        XCTAssertEqual(model.editor, .instrument)
+        try save(RootView(model: model), "32-no-instrument", size: CGSize(width: 1280, height: 720))
+        for kind in InstrumentKind.allCases {
+            XCTAssertTrue(model.choose(instrument: kind))
+            if kind == .organ {
+                XCTAssertTrue(model.set(percussion: .third) && model.set(.slow, true) && model.set(vibrato: .c3))
+            }
+            for (name, size) in [
+                ("33-\(kind)", CGSize(width: 1710, height: 1040)), ("34-\(kind)-small", CGSize(width: 1280, height: 720)),
+                ("35-\(kind)-smallest", CGSize(width: 1100, height: 640)),
+            ] {
+                try save(RootView(model: model), name, size: size)
+            }
+        }
+        // With the Mac's keyboard as well, there is the least room.
+        model.toggleTypedKeys()
+        try save(RootView(model: model), "36-typed-keys-synth-smallest", size: CGSize(width: 1100, height: 640))
+        model.toggleTypedKeys()
+        // The organ had three more changes.
+        for _ in 0..<InstrumentKind.allCases.count + 3 { model.undo() }
+        XCTAssertNil(model.instrument)
         // The lanes of a part with takes, and bars to record.
         model.selectedPart = try XCTUnwrap(model.recordings.first { $0.problem == nil }).part
         XCTAssertFalse(model.takes.isEmpty)

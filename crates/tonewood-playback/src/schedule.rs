@@ -489,13 +489,15 @@ pub(crate) fn schedule(
                 part: part.id,
                 lane: lane.map(|i| part.lanes[i].id),
             };
-            let notes = note_clips.get(&key);
+            let note_clips = note_clips.get(&key);
             let library = libraries.get(&key.lane.unwrap_or(part.id));
-            let notes = notes.and_then(|clips| {
+            let notes = note_clips.and_then(|clips| {
                 notes::track(part, lane, clips, map, library.cloned(), &mut said)
             });
             let clips = clips.remove(&key).unwrap_or_default();
-            if clips.is_empty() && notes.is_none() {
+            // Notes that nothing plays are a silent source, so that what played
+            // them until an edit has something to fade over to.
+            if clips.is_empty() && note_clips.is_none() {
                 continue;
             }
             if let Some(notes) = &notes {

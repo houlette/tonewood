@@ -11,7 +11,7 @@ use crate::effects::Chain;
 use crate::looped::{place, Loop};
 use crate::mix::{blend_at, transport_gain};
 use crate::plan::{Control, Moving, Plan, PlanSource, STRIP};
-use crate::ring::{next_generation, Cursor, MAX_POSITION};
+use crate::ring::{next_generation, Cursor, Ring, MAX_POSITION};
 use crate::room::SharedRoom;
 
 #[derive(Default)]
@@ -41,6 +41,11 @@ pub(crate) struct Underruns {
 pub struct PlayerAudio {
     pub(crate) plan: Box<Plan>,
     pub(crate) swaps: SwapReceiver<Plan>,
+    /// The plan before, while instruments fade over from it. No other plan is
+    /// taken until then, so a fade always begins with what was heard.
+    pub(crate) leaving: Option<Box<Plan>>,
+    /// How far that is, from 0 up to `fade`.
+    pub(crate) crossed: usize,
     pub(crate) scheduler: ParallelScheduler,
     pub(crate) cursor: Arc<Cursor>,
     pub(crate) room: Arc<SharedRoom>,
@@ -100,6 +105,7 @@ impl PlayerAudio {
     /// from here on, so any fade-out must be over.
     #[nonblocking]
     fn jump(&mut self) {
+        self.end_crossing();
         self.moved = false;
         self.generation = next_generation(self.generation);
         self.cursor.store(self.generation, self.position);
@@ -121,6 +127,7 @@ impl PlayerAudio {
     pub(crate) fn play_unfaded(&mut self, frame: i64) {
         self.cut();
         self.locate(frame);
+        self.end_crossing();
         self.swaps.take_latest(&mut self.plan);
         self.snap();
         self.level = self.fade;
@@ -144,8 +151,36 @@ impl PlayerAudio {
     /// processed.
     #[nonblocking]
     pub fn is_primed(&mut self) -> bool {
-        self.swaps.take_latest(&mut self.plan);
+        self.take_plan();
         !self.moved && self.sources_ready()
+    }
+
+    /// Takes in the latest edit, unless the one before is still coming in.
+    #[nonblocking]
+    fn take_plan(&mut self) {
+        if self.level == 0 {
+            self.end_crossing();
+        }
+        if self.leaving.is_some() {
+            return;
+        }
+        let Some(old) = self.swaps.take_latest_keeping(&mut self.plan) else {
+            return;
+        };
+        let crosses = self.level > 0 && self.plan.sources.iter().any(|s| s.before(&old).is_some());
+        if crosses {
+            self.crossed = 0;
+            self.leaving = Some(old);
+        } else {
+            self.swaps.retire(old);
+        }
+    }
+
+    #[nonblocking]
+    fn end_crossing(&mut self) {
+        if let Some(old) = self.leaving.take() {
+            self.swaps.retire(old);
+        }
     }
 
     #[nonblocking]
@@ -167,7 +202,7 @@ impl PlayerAudio {
     /// channels are silenced.
     #[nonblocking]
     pub fn process(&mut self, outputs: &mut [&mut [f32]], frames: usize) {
-        self.swaps.take_latest(&mut self.plan);
+        self.take_plan();
         let frames = outputs.iter().fold(frames, |n, o| n.min(o.len()));
         for output in outputs.iter_mut() {
             output[..frames].fill(0.0);
@@ -401,6 +436,12 @@ impl PlayerAudio {
             let out = from + latency(part.chain.as_deref());
             // SAFETY: the one consumer, reading at the stored cursor or after.
             missing += unsafe { source.read(self.generation, out, left, right) };
+            if let Some(old) = self.leaving.as_deref().and_then(|old| source.before(old)) {
+                let start = out + latency(source.chain.as_deref());
+                let gain = |i| transport_gain(self.crossed + i, self.fade);
+                // SAFETY: as above; the disk side fills it while it is held.
+                unsafe { fade_from(&old.ring, self.generation, start, gain, left, right) };
+            }
             // With effects the graph applies the blend, after them.
             let ramp = source.chain.as_ref().and_then(|_| blends.next());
             if let Some(ramp) = ramp {
@@ -461,6 +502,12 @@ impl PlayerAudio {
             _ => {}
         }
         plan.inputs.clear();
+        if self.leaving.is_some() {
+            self.crossed += n;
+            if self.crossed >= self.fade {
+                self.end_crossing();
+            }
+        }
 
         if missing > 0 {
             self.underruns
@@ -477,9 +524,45 @@ fn latency(chain: Option<&Chain>) -> i64 {
     chain.map_or(0, |c| c.latency as i64)
 }
 
+/// Fades what is in `left` and `right` in over what `ring` has for the frames
+/// from `start` on. Where the two are the same, nothing changes at all.
+///
+/// # Safety
+/// As for [`Ring::read`].
+#[nonblocking]
+unsafe fn fade_from(
+    ring: &Ring,
+    generation: u32,
+    start: i64,
+    gain: impl Fn(usize) -> f32,
+    left: &mut [f32],
+    right: &mut [f32],
+) {
+    let (mut old_left, mut old_right) = ([0.0_f32; 64], [0.0_f32; 64]);
+    let chunks = left.chunks_mut(64).zip(right.chunks_mut(64));
+    for ((left, right), at) in chunks.zip((0..).step_by(64)) {
+        let (old_left, old_right) = (&mut old_left[..left.len()], &mut old_right[..right.len()]);
+        // SAFETY: as the caller promises.
+        unsafe { ring.read(generation, start + at as i64, old_left, old_right) };
+        for (new, old) in [(left, &*old_left), (right, &*old_right)] {
+            for (i, (x, &old)) in new.iter_mut().zip(old).enumerate() {
+                *x += (old - *x) * (1.0 - gain(at + i));
+            }
+        }
+    }
+}
+
 /// The audio thread's use of a source. None of it is safe from another thread,
 /// or for a frame before the cursor.
 impl PlanSource {
+    /// The same source in the plan before, if it has to be faded over from.
+    #[nonblocking]
+    fn before<'a>(&self, old: &'a Plan) -> Option<&'a Self> {
+        let old = old.sources.iter().find(|s| s.key == self.key)?;
+        let changed = !Arc::ptr_eq(&old.ring, &self.ring);
+        (changed && (old.notes || self.notes)).then_some(old)
+    }
+
     /// Reads what the source's effects need to give out the frames from `out`
     /// on, and tells them which those are. Returns how many were not ready.
     #[nonblocking]

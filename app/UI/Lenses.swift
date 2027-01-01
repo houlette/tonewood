@@ -129,10 +129,20 @@ struct SculptView: View {
     private static let headerWidth = 270.0
 
     var body: some View {
+        GeometryReader { panels(tight: $0.size.height < Self.roomForTone) }
+    }
+
+    /// With an instrument to adjust, less than this is too little for the Tone
+    /// Strip as well: the parts could not be read.
+    private static let roomForTone = 544.0
+
+    private func panels(tight: Bool) -> some View {
         VStack(spacing: 12) {
-            timeline.frame(minHeight: model.typedKeys == nil ? 260 : 260 - TypedKeysStrip.height).layoutPriority(1)
+            timeline.frame(minHeight: timelineHeight).layoutPriority(1)
             Panel(title: model.part.name) {
-                if !model.takes.isEmpty {
+                if model.editor == .instrument {
+                    InstrumentChoice(model: model)
+                } else if !model.takes.isEmpty {
                     Text(model.takesFolded ? model.takeCount : "Drag across a take to use it there")
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.faint)
@@ -141,8 +151,11 @@ struct SculptView: View {
                         .help(model.takesFolded ? "Show the takes" : "Hide the takes")
                         .accessibilityLabel(model.takesFolded ? "Unfold takes" : "Fold takes")
                 }
+                EditorChoice(model: model)
             } content: {
-                if takesHidden {
+                if model.editor == .instrument {
+                    InstrumentEditor(model: model)
+                } else if takesHidden {
                     EmptyView()
                 } else if model.takes.isEmpty {
                     NotBuiltYet(text: "Nothing is recorded for \(model.part.name) yet. Its takes will be here.")
@@ -150,13 +163,26 @@ struct SculptView: View {
                     TakeLanes(model: model, headerWidth: Self.headerWidth)
                 }
             }
-            .frame(minHeight: takesHidden ? 45 : 110, maxHeight: takesHidden ? 45 : 230)
-            ToneStrip(model: model)
+            .frame(minHeight: panelHeights.lowerBound, maxHeight: panelHeights.upperBound)
+            if !tight || model.editor != .instrument { ToneStrip(model: model) }
         }
         .padding(12)
     }
 
-    private var takesHidden: Bool { model.takesFolded && !model.takes.isEmpty }
+    private var takesHidden: Bool { model.editor == .takes && model.takesFolded && !model.takes.isEmpty }
+
+    /// The least it needs. The keys at the bottom of the window take their room
+    /// from it, unless the Tone Strip makes way.
+    private var timelineHeight: CGFloat {
+        if model.editor == .instrument { return 186 }
+        return model.typedKeys == nil ? 260 : 260 - TypedKeysStrip.height
+    }
+
+    private var panelHeights: ClosedRange<CGFloat> {
+        // With the timeline at its least, the smallest window has room for this.
+        if model.editor == .instrument { return 160...160 }
+        return takesHidden ? 45...45 : 110...230
+    }
 
     private var timeline: some View {
         VStack(spacing: 0) {

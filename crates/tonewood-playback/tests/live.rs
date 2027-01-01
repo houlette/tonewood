@@ -464,6 +464,127 @@ fn the_parts_controls_glide_while_a_key_is_held() {
     assert!(next(&mut live) < 1.0e-5);
 }
 
+/// A control of the instrument that is dragged to and fro.
+fn dragged(kind: InstrumentKind, switches: bool, turn: usize) -> (&'static str, serde_json::Value) {
+    match kind {
+        // Ends with all of them as they were.
+        Organ if switches => [
+            ("vibrato", "c3".into()),
+            ("percussion", true.into()),
+            ("percussion_harmonic", "third".into()),
+            ("percussion_soft", true.into()),
+            ("vibrato", "v1".into()),
+            ("percussion_slow", true.into()),
+            ("percussion", false.into()),
+            ("percussion_harmonic", "second".into()),
+            ("percussion_soft", false.into()),
+            ("percussion_slow", false.into()),
+            ("vibrato", "c1".into()),
+            ("vibrato", "off".into()),
+        ][turn % 12]
+            .clone(),
+        Organ => (
+            "upper",
+            ["800000000", "500000000", "300000000", "600000000"][turn % 4].into(),
+        ),
+        ElectricPiano => ("level_centi_db", [0, -300, -900, -600][turn % 4].into()),
+        _ => (
+            "cutoff_centi_hz",
+            [20_000, 16_000, 12_000, 18_000][turn % 4].into(),
+        ),
+    }
+}
+
+fn adjust(rig: &mut Rig, (name, value): (&str, serde_json::Value)) {
+    let instrument = rig.song.parts[0].instrument.as_mut().expect("one");
+    instrument.settings.insert(name.into(), value);
+}
+
+/// Pulling a drawbar under a held key: the note goes on, without a click, ends
+/// up as if it had always been set so, and still lets go.
+#[test]
+fn an_instrument_is_adjusted_under_held_keys() {
+    // A click bends the sound far more than a low, dull note does.
+    let sharpest = |audio: &[Vec<f32>; 2]| {
+        let bends = audio.iter().flat_map(|side| side.windows(3));
+        bends.fold(0.0_f32, |m, w| m.max((w[0] - 2.0 * w[1] + w[2]).abs()))
+    };
+    let organ = json!({"upper": "800000000", "click": 0, "rotary": false});
+    for (kind, switches, start) in [
+        (Organ, false, organ.clone()),
+        (Organ, true, organ),
+        (ElectricPiano, false, json!({"bark": 0, "bell": 0})),
+        (Synth, false, json!({"cutoff_centi_hz": 20_000})),
+    ] {
+        let mut rig = Rig::new("live_adjust");
+        let part = rig.part(0);
+        rig.instrument(part, kind, start);
+        let mut live = Live::new(&rig, part);
+        let strike = [(0, 0, on(36, 90))];
+        let steady = live.play(&strike, 24_000, 64);
+        let limit = 3.0 * sharpest(&tail(&steady, 9_600)) + 2.0e-4;
+        for turn in 0..120 {
+            adjust(&mut rig, dragged(kind, switches, turn));
+            live.set(&rig, part);
+            let got = live.play(&[], live.at + [64, 480][turn % 2], 64);
+            let edge = sharpest(&got);
+            assert!(edge < limit, "{kind:?}, {turn}: {edge}, limit {limit}");
+            assert!(peak(&got) > 1.0e-3, "{kind:?}, {turn}: silent");
+        }
+        let now = live.play(&[], live.at + 24_000, 64);
+        // The same key held as long, with the last settings all along.
+        let mut other = Live::new(&rig, part);
+        let want = other.play(&strike, live.at, 64);
+        let ratio = peak(&tail(&now, 9_600)) / peak(&tail(&want, 9_600));
+        assert!((ratio - 1.0).abs() < 0.03, "{kind:?}: {ratio}");
+        let until = live.at + 240_000;
+        let after = live.play(&[(live.at, 0, off(36))], until, 64);
+        assert_eq!(peak(&tail(&after, 480)), 0.0, "{kind:?} hangs");
+    }
+}
+
+/// A speed chosen for the speaker holds until the pedal or wheel moves again.
+#[test]
+fn the_speaker_is_turned_by_its_setting_too() {
+    let mut rig = Rig::new("live_speaker");
+    let part = rig.part(0);
+    rig.instrument(part, Organ, json!({"rotary_speed": "slow"}));
+    let mut live = Live::new(&rig, part);
+    live.play(&[(0, 0, on(60, 100))], 24_000, 64);
+    adjust(&mut rig, ("rotary_speed", "fast".into()));
+    live.set(&rig, part);
+    // Both have had time to get up to speed.
+    let got = live.play(&[], live.at + 480_000, 64);
+    let swings = |audio: &[Vec<f32>; 2]| {
+        let side = &tail(audio, 96_000)[0];
+        let loud: Vec<f32> = side
+            .chunks(960)
+            .map(|c| c.iter().fold(0.0_f32, |p, x| p.max(x.abs())))
+            .collect();
+        let mean = loud.iter().sum::<f32>() / loud.len() as f32;
+        loud.windows(2)
+            .filter(|w| w[0] < mean && w[1] >= mean)
+            .count()
+    };
+    let fast = swings(&got);
+    let slow = swings(&live.play(&[(live.at, 0, control(WHEEL, 0))], live.at + 960_000, 64));
+    assert!(fast > slow + 4, "{fast} and {slow} turns in two seconds");
+}
+
+/// What it is made of cannot glide: tines for reeds let go of the keys.
+#[test]
+fn another_kind_of_piano_lets_go() {
+    let mut rig = Rig::new("live_reeds");
+    let part = rig.part(0);
+    rig.instrument(part, ElectricPiano, json!({}));
+    let mut live = Live::new(&rig, part);
+    live.play(&[(0, 0, on(60, 100))], 9_600, 64);
+    adjust(&mut rig, ("model", "reed".into()));
+    live.set(&rig, part);
+    let got = live.play(&[], live.at + 9_600, 64);
+    assert_eq!(peak(&tail(&got, 480)), 0.0);
+}
+
 /// What the song changes over time applies where the song stands, and a jump
 /// glides.
 #[test]
@@ -540,6 +661,9 @@ fn playing_never_allocates() {
         for turn in 0..300_usize {
             let part = rig.part(usize::from(turn % 40 > 30));
             rig.song.parts[0].level_centi_db = -(turn as i32 % 600);
+            let (name, value) = dragged(kind, false, turn / 3);
+            let instrument = rig.song.parts[0].lanes[0].instrument.as_mut();
+            instrument.expect("one").settings.insert(name.into(), value);
             let looped = Loop::new(400, 2_900).filter(|_| turn % 90 > 60);
             keys.set(Some(&rig.song), plays(part), looped).expect("set");
             let n = [1, 32, 64, 700][turn % 4];

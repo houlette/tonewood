@@ -21,6 +21,7 @@ use crate::envelope::Envelope;
 use crate::looped::Loop;
 use crate::ring::Ring;
 use crate::room::SharedRoom;
+use crate::schedule::SourceKey;
 
 /// Something that changes over the song, with a number no other edit's has.
 /// Kept as long as an edit leaves it alone.
@@ -155,7 +156,11 @@ impl<T> Moving<T> {
 }
 
 pub(crate) struct PlanSource {
+    pub key: SourceKey,
     pub ring: Arc<Ring>,
+    /// Whether an instrument plays in it. If so it is faded over to what an
+    /// edit makes of it, as a change of its sound can come in mid-note.
+    pub notes: bool,
     /// The lane's blend; `None` for clips without a lane.
     pub blend: Option<Arc<Control>>,
     /// Set if the blend changes over the song.

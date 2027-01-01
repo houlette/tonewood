@@ -474,6 +474,50 @@ impl Machine {
         }
     }
 
+    /// Whether [`Self::set`] can turn `from` into `to` under held keys.
+    pub fn adjusts(from: &Sound, to: &Sound) -> bool {
+        match (from, to) {
+            (
+                Sound::Organ { manual, rotary, .. },
+                Sound::Organ {
+                    manual: to_manual,
+                    rotary: to_rotary,
+                    ..
+                },
+            ) => manual == to_manual && rotary.is_some() == to_rotary.is_some(),
+            (Sound::ElectricPiano(from), Sound::ElectricPiano(to)) => from.kind == to.kind,
+            (Sound::Synth(_), Sound::Synth(_)) => true,
+            _ => from == to,
+        }
+    }
+
+    /// Glides to the settings of `sound`, which it [`adjusts`](Self::adjusts)
+    /// to. What is held goes on.
+    #[nonblocking]
+    pub fn set(&mut self, sound: &Sound) {
+        match (self, sound) {
+            (
+                Self::Organ { organ, rotary, .. },
+                Sound::Organ {
+                    settings,
+                    rotary: to,
+                    ..
+                },
+            ) => {
+                organ.set(*settings);
+                if let (Some((speaker, start)), Some(to)) = (rotary, *to) {
+                    if *start != to {
+                        *start = to;
+                        speaker.set_speed(to);
+                    }
+                }
+            }
+            (Self::ElectricPiano(piano), Sound::ElectricPiano(settings)) => piano.set(*settings),
+            (Self::Synth(synth), Sound::Synth(settings)) => synth.set(*settings),
+            _ => {}
+        }
+    }
+
     #[nonblocking]
     pub fn tell(&mut self, what: What) {
         let key_event = match what {

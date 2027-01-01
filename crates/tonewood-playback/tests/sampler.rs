@@ -14,7 +14,7 @@ use tonewood_kernel::{
     assert_zero_allocations, BlockMidiEvent, CountingAllocator, MidiMessage, PortId,
 };
 use tonewood_playback::{LiveKeys, LiveKeysAudio, LivePart, Player, ProblemKind};
-use tonewood_project::InstrumentKind;
+use tonewood_project::{EffectKind, InstrumentKind};
 use tonewood_sampler::{render as render_sampler, Instrument, LoadOptions, Sampler, SamplerConfig};
 
 #[global_allocator]
@@ -258,13 +258,18 @@ fn played_live_it_sounds_as_the_same_notes_in_the_song() {
     live.wait(&rig);
     let got = live.play(&by_hand(), want[0].len());
     assert_same(&got, &want, "live");
-    // An edit that needs another sampler leaves this one playing until then.
-    live.play(&[(0, on(64, 100))], 4_800);
+    // Its own level can be moved while a key is held.
+    let before = live.play(&[(0, on(64, 100))], 9_600);
     rig.instrument(
         rig.part(0),
         InstrumentKind::Sampler,
         json!({ "library": path, "level_centi_db": -300 }),
     );
+    live.set(&rig);
+    let after = live.play(&[], 9_600);
+    assert!(peak(&after) > 0.01 && peak(&after) < peak(&before));
+    // An edit that needs another sampler leaves this one playing until then.
+    rig.effect(rig.part(0), EffectKind::Gain, &[]);
     live.set(&rig);
     assert!(peak(&live.play(&[], 4_800)) > 0.01);
     live.wait(&rig);

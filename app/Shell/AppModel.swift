@@ -71,6 +71,7 @@ public final class AppModel {
     public var selectedPart = BandPart.ofNewSong[0].id {
         didSet {
             guard selectedPart != oldValue else { return }
+            askedEditor = nil
             showTakes()
             readOutlines()
             playSelectedPart()
@@ -78,6 +79,8 @@ public final class AppModel {
     }
     public var toneFolded = false
     public var takesFolded = false
+    /// What to show below the timeline, whatever the part is. See `editor`.
+    public var askedEditor: Editor?
     public var palette: Palette?
     public var settingUp = false
     public var showsSongSettings = false
@@ -949,7 +952,7 @@ public final class AppModel {
         edit(.solo(part, on))
     }
 
-    /// While a slider is held, of a level or of the tone, everything it does is
+    /// While a slider is held, of a level, the tone or an instrument, everything it does is
     /// one undo step.
     public func holdLevel(_ held: Bool) {
         // Taken hold of again soon after the arrow keys moved it.
@@ -963,7 +966,7 @@ public final class AppModel {
     }
 
     /// Where a slider at `old` is after it was moved to `new`.
-    private func moved(_ old: Double, to new: Double, in range: ClosedRange<Double>, by step: Double) -> Double {
+    func moved(_ old: Double, to new: Double, in range: ClosedRange<Double>, by step: Double) -> Double {
         var to = (new / step).rounded() * step
         // An arrow key may move a slider by less than a step.
         let shown = min(max(old, range.lowerBound), range.upperBound)
@@ -1998,7 +2001,11 @@ public final class AppModel {
             toneFolded.toggle()
         case .foldTakes:
             lens = .sculpt
-            takesFolded.toggle()
+            if editor == .takes { takesFolded.toggle() } else { (askedEditor, takesFolded) = (.takes, false) }
+        case .showInstrument:
+            lens = .sculpt
+            askedEditor = .instrument
+        case .instrument(let change): run(change)
         case .edit(let part):
             selectedPart = part
             lens = .sculpt
