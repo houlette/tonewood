@@ -1238,10 +1238,13 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.song?.parts.first { $0.id == keys.id }?.instrument?.kind, "electric_piano")
         let block = try XCTUnwrap(model.playedNotes.first)
         XCTAssertEqual(block.part, keys.id)
+        XCTAssertTrue(model.hasRecordings(keys), "notes are something recorded")
+        XCTAssertFalse(model.hasRecordings(model.parts[0]))
         XCTAssertEqual(block.notes.map(\.key), [60, 67])
         XCTAssertGreaterThan(block.notes[0].to, block.notes[0].from)
         model.undo()
         XCTAssertEqual(model.playedNotes, [])
+        XCTAssertFalse(model.hasRecordings(keys))
         // It has an instrument no more, but still the name.
         XCTAssertEqual(model.partForNotes, keys.id)
         XCTAssertNil(model.song?.parts.first { $0.id == keys.id }?.instrument)
