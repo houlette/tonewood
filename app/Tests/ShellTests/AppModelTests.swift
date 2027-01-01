@@ -1634,7 +1634,8 @@ final class AppModelTests: XCTestCase {
         model.newSong(at: try songURL("Played"))
         try await wait(model, "a song") { model.song != nil }
         func play(_ key: UInt8, _ sounds: Bool, _ what: String) async throws {
-            try await wait(model, "quiet before \(what)") { model.level.lit == 0 }
+            // Until the engine has the part, a key plays the one before it.
+            try await wait(model, "quiet before \(what)") { engine.hasAnswered && model.level.lit == 0 }
             XCTAssertTrue(engine.simulateMIDI([0x90, key, 100]))
             if sounds {
                 try await wait(model, what) { model.level.lit > 0 }
