@@ -1218,9 +1218,11 @@ public final class AppModel {
         return file.toneCurve(of: part.id, count: count)
     }
 
-    /// Whether anything is recorded for a part.
+    /// Whether anything is recorded for a part, as sound or as notes.
     public func hasRecordings(_ part: BandPart) -> Bool {
-        song?.clips.contains { $0.part == part.id } ?? false
+        guard let song else { return false }
+        return song.clips.contains { $0.part == part.id }
+            || (song.noteClips ?? []).contains { $0.part == part.id }
     }
 
     /// Opens the song that was open when the app was last used.

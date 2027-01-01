@@ -55,6 +55,8 @@ struct HeadphonesView: View {
         .font(.system(size: 13))
         .padding(16)
         .frame(width: 320)
+        // The top bar it opens from has one line only, and hands that down.
+        .lineLimit(nil)
     }
 }
 
@@ -146,6 +148,8 @@ struct RecordView: View {
         .font(.system(size: 13))
         .padding(16)
         .frame(width: 320)
+        // The top bar it opens from has one line only, and hands that down.
+        .lineLimit(nil)
     }
 }
 

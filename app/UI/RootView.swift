@@ -108,6 +108,7 @@ struct TopBar: View {
             VStack(spacing: 2) {
                 Text(model.position.description)
                     .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                    .help("Where the playhead is: bar \(model.position.bar), beat \(model.position.beat)")
                     .accessibilityLabel("Bar \(model.position.bar), beat \(model.position.beat)")
                 // Below it, as a narrow window has no room beside it. Track has
                 // bars of its own, to be read from afar.

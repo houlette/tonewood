@@ -87,6 +87,11 @@ final class ShellPictures: XCTestCase {
         try save(RootView(model: model), "5-commands")
         model.palette = nil
         try save(HeadphonesView(model: model) {}, "6-headphones", size: nil)
+        // They open from the top bar, whose own text has one line only.
+        XCTAssertEqual(height(HeadphonesView(model: model) {}.lineLimit(1)), height(HeadphonesView(model: model) {}))
+        XCTAssertEqual(height(RecordView(model: model).lineLimit(1)), height(RecordView(model: model)))
+        try save(HeadphonesView(model: model) {}.lineLimit(1), "42-headphones-from-the-bar", size: nil)
+        try save(RecordView(model: model).lineLimit(1), "43-record-from-the-bar", size: nil)
         try save(SetupView(model: model), "7-setup", size: nil)
         try save(WhatOutputsFeed(model: model).padding(16).frame(width: 320), "29-headphones-or-speakers", size: nil)
         model.setupPage = .keyboard
@@ -348,6 +353,8 @@ final class ShellPictures: XCTestCase {
             &bytes, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
         return Pixels(bytes: bytes, width: width, height: height)
     }
+
+    private func height(_ view: some View) -> CGFloat { NSHostingView(rootView: view).fittingSize.height }
 
     /// Without a `size`, the view takes what it needs.
     private func save(
