@@ -2,7 +2,7 @@
 
 Use this guide to design a screen and to review a pull request that changes one. Rules are numbered so that a review can cite them, for example "breaks 4.3".
 
-Three files govern the UI. When they disagree, the first one wins:
+Three files govern the UI. When they disagree, the first one wins, unless a rule here says that it replaces the prototype:
 
 1. [`.antigravity/rules.md`](.antigravity/rules.md) holds the hard bans and the tooltip rule.
 2. [`daw_prototype.html`](daw_prototype.html) holds the layout of each lens and how it behaves.
@@ -110,11 +110,11 @@ The palette is dark and warm, like a wooden room at night. Neutrals have a sligh
 1. **Saturated color always means something.** It marks selection, warning, recording, a chord, or which part something belongs to. Chrome has none.
 2. **Red means recording and nothing else.** Deleting, clipping and errors are never red. Use red as a fill with white text (6.0:1) or as a frame. Red text on our dark surfaces is only about 2.7:1, which is too low to read.
 3. **Amber is a warning, and always has a symbol and words.** Selection orange and warning amber are close: 1.3:1 in contrast and 8 degrees apart in hue. So their shapes must differ. Selection is an outline with a soft fill. A warning is `▲` or `⚠` with text, and never a plain outlined pill.
-4. **Orange marks where you are.** Use it for the current lens, part, section or item. For settings that are merely on, such as Mute, Solo or the organ's Chorale, use a light fill with dark text. A panel with six orange outlines has no focal point.
+4. **Orange marks where you are.** Use it for the current lens, part, section or item. For settings that are merely on, such as Mute, Solo or the organ's Chorale, use a light fill with dark text. A panel with six orange outlines has no focal point. The prototype still uses orange for both, and this rule replaces that.
 5. **Part colors belong to parts.** Use them for dots, waveforms, notes and stage markers. Never use one for a button or a state.
 6. **Color is never the only signal.** With red-green color blindness, Acoustic Guitars and Drums look almost the same, as do Keys / Organ and Drums. Always show the part's name on or beside its color.
 7. **Contrast.** Text is at least 4.5:1 on its own background. The part of a control that shows its state, such as a slider's thumb, is at least 3:1. `text`, `secondary` and `faint` all pass on every surface above. Check again if you add opacity.
-8. **Dark only, for now.** Recording rooms are often dim, and one theme done well beats two. Support Increase Contrast by using `borderStrong` for `border` and `secondary` for `faint`. TODO: decide whether a light theme is ever wanted. It would suit Write in daylight, but would mean a second set of part colors.
+8. **Dark only, for now.** Recording rooms are often dim, and one theme done well beats two. Support Increase Contrast by using `borderStrong` for `border` and `secondary` for `faint`. A light theme would need a second set of part colors, so do not add one without asking Ryan.
 
 ## 5. Type and numbers
 
