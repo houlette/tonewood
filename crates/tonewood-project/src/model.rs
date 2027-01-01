@@ -504,6 +504,21 @@ pub struct NoteClip {
     /// In the order of their ticks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub controls: Vec<ControlChange>,
+    /// Which part of a clip that was cut this is. Absent on a whole one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub piece: Option<Piece>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// What a piece of a note clip was cut from. Pieces that lie as they did before
+/// the cut play as if it had never been made.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Piece {
+    /// The id of the clip that was whole. It need not exist any more.
+    pub of: Id,
+    /// Where in that one this piece starts.
+    pub tick: i64,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -518,6 +533,10 @@ pub struct Note {
     pub key: u8,
     /// How hard, 1 to 127.
     pub velocity: u8,
+    /// Whether it is the rest of a note that was cut, held on from the piece
+    /// before. Where that piece does not come before it, it is struck anew.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub tied: bool,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -529,8 +548,29 @@ impl Note {
             length_ticks,
             key,
             velocity,
+            tied: false,
             extra: Extra::new(),
         }
+    }
+}
+
+impl NoteClip {
+    /// Where in the clip a note that starts at `tick` ends, at the latest with
+    /// the clip.
+    pub fn end_of(&self, note: &Note) -> i64 {
+        let end = note.tick.saturating_add(note.length_ticks);
+        end.min(self.length_ticks)
+    }
+
+    /// Whether it goes on from `before`, which lies `ticks` earlier, as it did
+    /// when they were one clip.
+    pub fn continues(&self, before: &Self, ticks: i64) -> bool {
+        let (Some(a), Some(b)) = (&before.piece, &self.piece) else {
+            return false;
+        };
+        (before.part, before.lane, a.of) == (self.part, self.lane, b.of)
+            && b.tick - a.tick == ticks
+            && before.length_ticks == ticks
     }
 }
 

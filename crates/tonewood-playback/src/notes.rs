@@ -16,7 +16,7 @@ use tonewood_dsp::{
 };
 use tonewood_kernel::MidiMessage;
 use tonewood_project::instruments::Sound;
-use tonewood_project::model::{NoteClip, Part, MODULATION_WHEEL, SUSTAIN_PEDAL};
+use tonewood_project::model::{Note, NoteClip, Part, MODULATION_WHEEL, SUSTAIN_PEDAL};
 use tonewood_project::Song;
 use tonewood_sampler::{SampleStreamer, Sampler};
 
@@ -144,9 +144,48 @@ impl NoteTrack {
                 ..
             }
         );
-        for (number, (clip, at)) in clips.iter().enumerate() {
+        // The piece each goes on from, and the one after it.
+        let before = |&(b, at): &(&NoteClip, i64)| {
+            clips
+                .iter()
+                .position(|(a, start)| b.continues(a, at - start))
+        };
+        let befores: Vec<Option<usize>> = clips.iter().map(before).collect();
+        // From the first piece on, so that what one holds is known to the next.
+        let mut order: Vec<usize> = (0..clips.len()).collect();
+        order.sort_by_key(|&i| clips[i].1);
+        // Pieces that meet are one clip: this is its number, where it ends, and
+        // the keys still held where the piece itself does.
+        let mut whole: Vec<usize> = (0..clips.len()).collect();
+        let mut ends: Vec<i64> = clips.iter().map(|(c, at)| at + c.length_ticks).collect();
+        let mut held: Vec<BTreeSet<u8>> = vec![BTreeSet::new(); clips.len()];
+        for &i in &order {
+            let (clip, _) = clips[i];
+            if let Some(b) = befores[i] {
+                whole[i] = whole[b];
+            }
+            let on = |n: &&Note| n.tick.saturating_add(n.length_ticks) > clip.length_ticks;
+            let sounding = clip.notes.iter().filter(on).filter(|n| {
+                n.tick < clip.length_ticks
+                    && (!n.tied || befores[i].map_or(true, |b| held[b].contains(&n.key)))
+            });
+            held[i] = sounding.map(|n| n.key).collect();
+        }
+        for &i in order.iter().rev() {
+            if let Some(b) = befores[i] {
+                ends[b] = ends[i];
+            }
+        }
+        for &i in &order {
+            let (clip, at) = clips[i];
+            let number = whole[i];
             let frame = |tick: i64| map.sample_of(at + tick);
+            let last = ends[i] - at;
             for note in clip.notes.iter().filter(|n| n.tick < clip.length_ticks) {
+                // The piece before holds it all along.
+                if note.tied && befores[i].is_some_and(|b| held[b].contains(&note.key)) {
+                    continue;
+                }
                 let key = note.key;
                 if !(low..=high).contains(&key) {
                     unplayed.notes += 1;
@@ -156,7 +195,7 @@ impl NoteTrack {
                 let start = frame(note.tick);
                 let end = note.tick.saturating_add(note.length_ticks);
                 // However short, it is struck before it is let go.
-                let end = frame(end.min(clip.length_ticks)).max(start + 1);
+                let end = frame(end.min(last)).max(start + 1);
                 asked.push((start, number, Asked::Strike { key, velocity }));
                 asked.push((end, number, Asked::LetGo(key)));
             }
@@ -174,7 +213,9 @@ impl NoteTrack {
                     unplayed.controllers.insert(controller);
                 }
             }
-            asked.push((frame(clip.length_ticks), number, Asked::ClipEnd));
+            if last == clip.length_ticks {
+                asked.push((frame(last), number, Asked::ClipEnd));
+            }
         }
         // Stable, and strikes from the lowest key up, softest first.
         asked.sort_by_key(|&(frame, _, asked)| {

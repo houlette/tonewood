@@ -223,7 +223,7 @@ Ticks: "Tried by hand, and heard"
 2. In Write, drag the chorus before the verse. Play across the joins.
 3. Open a section's menu and choose Duplicate. Undo both changes.
 
-Expect: the recordings move with their section, and the joins have no click. After undo the song plays exactly as before. Known gap: MIDI notes that cross a section's edge are not cut yet.
+Expect: the recordings move with their section, and the joins have no click. After undo the song plays exactly as before.
 
 Result: not tried
 
@@ -257,6 +257,18 @@ Ticks: "Read from eight feet"
 2. Stand eight feet away with your instrument.
 
 Expect: you can read the words, the next phrase, and the chord of the moment without leaning in. You can tell from there whether it is recording and whether the level is good.
+
+Result: not tried
+
+### 7-5 Moving a section with notes from a keyboard
+
+Ticks: "MIDI notes that cross a section's edge", with "Tried by hand, and heard"
+
+1. Play a part on a MIDI keyboard, or on the Mac's, from the verse into the chorus. Hold one chord across the bar line for at least two beats, and come in a little early on the chorus.
+2. In Write, drag the chorus before the verse. Play both sections.
+3. Drag the chorus back. Play across the join.
+
+Expect: each section has the notes you played in it, and your early chord goes with the chorus. In step 2 the chord you held stops at the end of the verse and is struck again at the start of the chorus. After step 3 it is held through, as you played it.
 
 Result: not tried
 

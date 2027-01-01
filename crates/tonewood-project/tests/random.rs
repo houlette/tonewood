@@ -40,7 +40,12 @@ fn random_op(rng: &mut Rng, song: &Song) -> Option<Op> {
         Some(s) if rng.below(4) > 0 => Position::in_section(s, tick),
         _ => Position::in_song(tick),
     };
-    Some(match rng.below(63) {
+    Some(match rng.below(64) {
+        63 => Op::SplitNoteClip {
+            note_clip: note_clip?,
+            tick: 1 + i64::from(n),
+            at,
+        },
         57 => Op::SplitClip {
             clip: clip?,
             length_frames: n as u64,

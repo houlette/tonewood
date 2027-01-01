@@ -5,7 +5,8 @@ mod common;
 
 use common::*;
 use tonewood_dsp::{write_bwf_wav, SampleRate, WavBitDepth, WavSpec};
-use tonewood_project::{homes_of, Id, Op, Project, Song, Stretch, Timeline, PPQ};
+use tonewood_project::model::{ControlChange, Note, SUSTAIN_PEDAL};
+use tonewood_project::{homes_of, Id, Op, Position, Project, Song, Stretch, Timeline, PPQ};
 
 /// 10 ms at 48 kHz.
 const FADE: i64 = 480;
@@ -314,4 +315,229 @@ fn a_shorter_or_longer_section_moves_what_follows() {
     set(&mut p, ids[2], 8);
     set(&mut p, ids[2], 2);
     assert_eq!(p.song().clips.len(), clips);
+}
+
+fn arrange_one(p: &mut Project, edit: Op) -> Vec<Id> {
+    p.arrange("Changed", &[edit]).expect("arranged").created
+}
+
+/// A song of these sections, in bars, with one note clip over all of it: what
+/// is played, and the pedal.
+fn played(t: &Temp, bars: &[i64], notes: &[Note], pedal: &[(i64, u8)]) -> (Project, Vec<Id>) {
+    let mut p = Project::create(t.song(), "x").expect("create");
+    let edit = Op::AddNoteClip {
+        part: p.song().parts[3].id,
+        lane: None,
+        at: Position::in_song(0),
+        length_ticks: bars.iter().sum::<i64>() * BAR,
+        notes: notes.to_vec(),
+        controls: (pedal.iter())
+            .map(|&(tick, value)| ControlChange::new(tick, SUSTAIN_PEDAL, value))
+            .collect(),
+    };
+    p.apply("Notes", &[edit]).expect("notes");
+    let ids = (bars.iter().enumerate())
+        .map(|(index, bars)| {
+            let edit = Op::AddSection {
+                arrangement: arrangement(&p),
+                index,
+                name: format!("S{index}"),
+                length_ticks: bars * BAR,
+                time_signature: None,
+            };
+            arrange_one(&mut p, edit)[0]
+        })
+        .collect();
+    assert_eq!(p.song().note_clips.len(), 1, "naming bars cuts nothing");
+    (p, ids)
+}
+
+/// Each note as its tick in `section`, its length, its key and whether it is
+/// the rest of one.
+fn notes_in(p: &Project, section: Id) -> Vec<(i64, i64, u8, bool)> {
+    let clips = (p.song().note_clips.iter()).filter(|c| c.at.section == Some(section));
+    let notes = clips.flat_map(|c| {
+        let note = |n: &Note| (c.at.tick + n.tick, n.length_ticks, n.key, n.tied);
+        c.notes.iter().map(note).collect::<Vec<_>>()
+    });
+    let mut notes: Vec<_> = notes.collect();
+    notes.sort_unstable();
+    notes
+}
+
+#[test]
+fn notes_go_with_the_section_they_are_struck_in() {
+    let t = Temp::new("cut-notes");
+    let notes = [
+        Note::new(0, PPQ, 60, 90),
+        // Held for long into the next section, and only just.
+        Note::new(4 * BAR - 2 * PPQ, 4 * PPQ, 61, 91),
+        Note::new(4 * BAR - PPQ, PPQ + 30, 62, 92),
+        // Meant for the beat, and before it on purpose.
+        Note::new(4 * BAR - 20, PPQ, 63, 93),
+        Note::new(4 * BAR - PPQ / 4, 200, 64, 94),
+        Note::new(5 * BAR, PPQ, 65, 95),
+        Note::new(8 * BAR, PPQ, 66, 96),
+    ];
+    let pedal = [(0, 127), (4 * BAR + 100, 0), (5 * BAR, 100)];
+    let (mut p, ids) = played(&t, &[4, 4, 4], &notes, &pedal);
+    let before = p.song().clone();
+    let swap = Op::MoveSection {
+        arrangement: arrangement(&p),
+        section: ids[1],
+        to_index: 0,
+    };
+    arrange_one(&mut p, swap);
+    assert_eq!(
+        notes_in(&p, ids[0]),
+        [
+            (0, PPQ, 60, false),
+            (4 * BAR - 2 * PPQ, 4 * PPQ, 61, false),
+            (4 * BAR - PPQ, PPQ + 30, 62, false),
+            (4 * BAR - PPQ / 4, 200, 64, false),
+        ]
+    );
+    assert_eq!(
+        notes_in(&p, ids[1]),
+        [
+            (-20, PPQ, 63, false),
+            (-20, 2 * PPQ + 20, 61, true),
+            (BAR, PPQ, 65, false),
+        ]
+    );
+    assert_eq!(notes_in(&p, ids[2]), [(0, PPQ, 66, false)]);
+    let clip = |section| {
+        let mut clips = p.song().note_clips.iter();
+        clips.find(|c| c.at.section == Some(section)).expect("one")
+    };
+    // What sounded there ends with the section, just before the early note.
+    assert_eq!(clip(ids[0]).length_ticks, 4 * BAR - 20);
+    let pedal: Vec<_> = (clip(ids[1]).controls.iter())
+        .map(|c| (c.tick, c.value))
+        .collect();
+    assert_eq!(pedal, [(0, 127), (120, 0), (BAR + 20, 100)]);
+    assert_eq!(clip(ids[2]).controls[0].value, 100, "still down");
+    p.undo().expect("undone");
+    assert_eq!(*p.song(), before);
+}
+
+#[test]
+fn notes_that_only_ring_past_a_bar_line_are_not_cut() {
+    let t = Temp::new("ring-notes");
+    let notes = [Note::new(4 * BAR - PPQ, PPQ + 200, 60, 90)];
+    // The clip goes on in silence.
+    let (mut p, ids) = played(&t, &[4, 4], &notes, &[]);
+    let edit = Op::MoveSection {
+        arrangement: arrangement(&p),
+        section: ids[1],
+        to_index: 0,
+    };
+    arrange_one(&mut p, edit);
+    let clips = &p.song().note_clips;
+    assert_eq!(clips.len(), 1);
+    assert_eq!(
+        (clips[0].at.section, &clips[0].piece),
+        (Some(ids[0]), &None)
+    );
+}
+
+#[test]
+fn a_shorter_section_loses_its_last_notes_only() {
+    let t = Temp::new("shorter-notes");
+    let notes = [0, 2 * BAR - 20, 3 * BAR, 4 * BAR].map(|tick| Note::new(tick, PPQ, 60, 90));
+    let (mut p, ids) = played(&t, &[4, 4], &notes, &[]);
+    let edit = Op::SetSectionLength {
+        section: ids[0],
+        length_ticks: 2 * BAR,
+    };
+    arrange_one(&mut p, edit);
+    assert_eq!(notes_in(&p, ids[0]), [(0, PPQ, 60, false)]);
+    assert_eq!(notes_in(&p, ids[1]), [(0, PPQ, 60, false)]);
+}
+
+#[test]
+fn any_order_of_edits_keeps_each_sections_notes() {
+    for seed in 1..=12 {
+        let t = Temp::new("any-notes");
+        let mut rng = Rng(seed * 104_729);
+        // No key twice, so that each is known again.
+        let notes: Vec<Note> = (0..60)
+            .map(|key| {
+                let tick = rng.below((17 * BAR - 200) as usize) as i64;
+                Note::new(tick, 1 + rng.below(3 * BAR as usize) as i64, key, 90)
+            })
+            .collect();
+        let (mut p, ids) = played(&t, &[4, 2, 8, 3], &notes, &[]);
+        let first = arrangement(&p);
+        let copy_of = first;
+        let name = "B".to_string();
+        let edit = Op::AddArrangement { name, copy_of };
+        let other = p.apply("B", &[edit]).expect("added").created[0];
+        let mut was: Vec<(Id, i64, i64)> = (starts(&p).iter().zip([4, 2, 8, 3]))
+            .map(|(&(id, start), bars)| (id, start, start + bars * BAR))
+            .collect();
+        assert_eq!(was.len(), ids.len());
+        for step in 0..14 {
+            let order = order(&p);
+            let section = rng.pick(&order).expect("one");
+            let arrangement = arrangement(&p);
+            let edit = match rng.below(6) {
+                0 if order.len() < 9 => Op::DuplicateSection {
+                    arrangement,
+                    section,
+                },
+                1 if order.len() > 2 => Op::DeleteSection {
+                    arrangement,
+                    section,
+                },
+                2 => Op::SetActiveArrangement {
+                    arrangement: if arrangement == first { other } else { first },
+                },
+                _ => Op::MoveSection {
+                    arrangement,
+                    section,
+                    to_index: rng.below(order.len()),
+                },
+            };
+            let what = format!("seed {seed}, step {step}, {edit:?}");
+            arrange_one(&mut p, edit.clone());
+            if let Op::DuplicateSection { section, .. } = edit {
+                let now = self::order(&p);
+                let copy = now[now.iter().position(|&s| s == section).expect("it") + 1];
+                let from = *was.iter().find(|w| w.0 == section).expect("known");
+                was.push((copy, from.1, from.2));
+            }
+            // Every note is struck once in each copy of its bars.
+            let now = timeline(p.song());
+            let mut found: Vec<(i64, u8)> = Vec::new();
+            for clip in &p.song().note_clips {
+                let Some(start) = now.tick_of(&clip.at) else {
+                    continue;
+                };
+                let struck = clip.notes.iter().filter(|n| !n.tied);
+                found.extend(struck.map(|n| (start + n.tick, n.key)));
+            }
+            found.sort_unstable();
+            let mut wanted: Vec<(i64, u8)> = Vec::new();
+            for placed in now.sections() {
+                let (_, from, to) = was.iter().find(|w| w.0 == placed.section).expect("known");
+                // One just before a bar line may be early for the next section,
+                // or stay with its own where that line was never cut.
+                let inside = notes.iter().filter(|n| (*from..*to).contains(&n.tick));
+                let inside = inside.filter(|n| to - n.tick > PPQ / 8);
+                wanted.extend(inside.map(|n| (placed.start_tick + n.tick - from, n.key)));
+            }
+            wanted.sort_unstable();
+            for want in &wanted {
+                let times = |all: &[(i64, u8)]| all.iter().filter(|f| *f == want).count();
+                assert_eq!(times(&found), times(&wanted), "{what}: {want:?}");
+            }
+            let early = found.len() - wanted.len();
+            let most = (notes.iter())
+                .filter(|n| (was.iter()).any(|w| (1..=PPQ / 8).contains(&(w.2 - n.tick))));
+            assert!(early <= most.count() * now.sections().len(), "{what}");
+        }
+        while p.undo().expect("undo").is_some() {}
+        assert!(p.song().note_clips.is_empty());
+    }
 }
