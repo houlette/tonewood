@@ -9,6 +9,8 @@ public struct TakeLane: Equatable, Identifiable {
     public var heard: [ClosedRange<Double>]
     /// Whether it is heard anywhere in the song.
     public var isUsed: Bool
+    /// What the lane of the part is called that it is in, if it is in one.
+    public var inLane: String?
 
     /// The latest first, as those are what is being decided about.
     static func all(
@@ -20,6 +22,8 @@ public struct TakeLane: Equatable, Identifiable {
         return song.takes.reversed().compactMap { take in
             guard let places = places[take.id] else { return nil }
             let used = song.clips.filter { $0.take == take.id && $0.part == part }.compactMap { clips[$0.id] }
+            let lane = song.clips.first { $0.take == take.id && $0.part == part && $0.lane != nil }?.lane
+            let lanes = song.parts.first { $0.id == part }?.lanes ?? []
             let shown = places.filter { Double($0.start) < page.end && $0.end > page.start }
             return TakeLane(
                 id: take.id, name: take.name,
@@ -31,7 +35,7 @@ public struct TakeLane: Equatable, Identifiable {
                 heard: used.filter { Double($0.start) < page.end && $0.end > page.start }
                     .map { page.bar(ofFrame: Double($0.start))...page.bar(ofFrame: $0.end) }
                     .sorted { $0.lowerBound < $1.lowerBound },
-                isUsed: !used.isEmpty)
+                isUsed: !used.isEmpty, inLane: lanes.first { $0.id == lane }?.name)
         }
     }
 }

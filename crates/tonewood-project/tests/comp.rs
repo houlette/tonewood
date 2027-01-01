@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use common::*;
 use tonewood_dsp::{write_bwf_wav, SampleRate, WavBitDepth, WavSpec};
 use tonewood_project::{
-    homes_of, without, Id, Op, Project, ProjectError, Song, Stretch, Timeline, PPQ,
+    homes_of, without, Id, Op, Position, Project, ProjectError, Song, Stretch, Timeline, PPQ,
 };
 
 /// 10 ms at 48 kHz.
@@ -337,4 +337,26 @@ fn every_pass_of_a_loop_is_a_take() {
     p.close(WAIT).expect("close");
     let p = Project::open(t.song()).expect("open");
     assert_eq!(p.song(), &song);
+}
+
+/// One from before its place was kept is found by its clip, in a lane too.
+#[test]
+fn a_take_that_was_moved_to_a_lane_still_has_its_place() {
+    let t = Temp::new("lane-home");
+    let mut p = Project::create(t.song(), "x").expect("create");
+    fill(&mut p, &t.0);
+    let mut song = p.song().clone();
+    let clip = song.clips[0].clone();
+    let lane = song.parts[0].lanes[0].id;
+    song.takes.iter_mut().for_each(|t| t.home = None);
+    song.clips.retain(|c| c.id == clip.id);
+    (song.clips[0].part, song.clips[0].lane) = (song.parts[0].id, Some(lane));
+    let homes = homes_of(&song, clip.take);
+    assert_eq!(homes.len(), 1);
+    assert_eq!(homes[0].at, clip.at);
+    // Where it is in no lane counts first.
+    let mut loose = song.clips[0].clone();
+    (loose.id, loose.lane, loose.at) = (9_999, None, Position::in_song(77));
+    song.clips.push(loose);
+    assert_eq!(homes_of(&song, clip.take)[0].at.tick, 77);
 }

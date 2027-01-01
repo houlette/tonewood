@@ -79,6 +79,7 @@ public struct RecordingBlock: Equatable, Identifiable {
         /// How long it fades, in the layout's.
         var fadeIn = 0.0
         var fadeOut = 0.0
+        var lane: UInt64?
 
         var gain: Float { Float(pow(10, Double(centiDb) / 2000)) }
 
@@ -102,6 +103,11 @@ public struct RecordingBlock: Equatable, Identifiable {
     /// Why some of it cannot be played.
     public var problem: String?
     var clips: [Clip]
+    /// The row of a lane it is drawn in; nil for its part's.
+    var inLane: TimelineRow.ID?
+
+    var row: TimelineRow.ID { inLane ?? .part(part) }
+    public var isInLane: Bool { inLane != nil }
 
     var start: Double { clips.map(\.start).min() ?? 0 }
     var end: Double { clips.map(\.end).max() ?? 0 }
@@ -133,8 +139,10 @@ public struct RecordingBlock: Equatable, Identifiable {
     }
 
     /// Those of the song that are on `page`, part by part and from the left.
+    /// What is in an `open` part shows again in each of its lanes, after those.
     static func all(
-        song: Song, layout: SongFile.Layout, page: TimelinePage, waveforms: [UInt64: Waveform]
+        song: Song, layout: SongFile.Layout, page: TimelinePage, waveforms: [UInt64: Waveform],
+        open: Set<UInt64> = []
     ) -> [RecordingBlock] {
         let takes = Dictionary(song.takes.map { ($0.id, $0) }) { first, _ in first }
         let places = Dictionary(layout.clips.map { ($0.id, $0) }) { first, _ in first }
@@ -148,16 +156,18 @@ public struct RecordingBlock: Equatable, Identifiable {
                     speed: Double(take.sampleRate) / SongFile.layoutRate,
                     centiDb: Int(clip.gainCentiDb), frames: Double(take.frames),
                     fadeIn: Double(clip.fadeInFrames) * SongFile.layoutRate / Double(take.sampleRate),
-                    fadeOut: Double(clip.fadeOutFrames) * SongFile.layoutRate / Double(take.sampleRate)))
+                    fadeOut: Double(clip.fadeOutFrames) * SongFile.layoutRate / Double(take.sampleRate),
+                    lane: clip.lane))
         }
-        return song.parts.flatMap { part -> [RecordingBlock] in
+        let laid = { (clips: [Clip], part: UInt64, row: TimelineRow.ID?) -> [RecordingBlock] in
             var blocks: [RecordingBlock] = []
-            for clip in (clips[part.id] ?? []).sorted(by: { ($0.start, $0.id) < ($1.start, $1.id) }) {
+            for clip in clips.sorted(by: { ($0.start, $0.id) < ($1.start, $1.id) }) {
                 if let last = blocks.last, last.belongs(clip) {
                     blocks[blocks.count - 1].clips.append(clip)
                 } else {
                     blocks.append(
-                        RecordingBlock(id: clip.id, part: part.id, from: 0, to: 0, title: "", clips: [clip]))
+                        RecordingBlock(
+                            id: clip.id, part: part, from: 0, to: 0, title: "", clips: [clip], inLane: row))
                 }
             }
             return blocks.compactMap { block in
@@ -169,6 +179,15 @@ public struct RecordingBlock: Equatable, Identifiable {
                 return block
             }
         }
+        var blocks: [RecordingBlock] = []
+        for part in song.parts { blocks += laid(clips[part.id] ?? [], part.id, nil) }
+        for part in song.parts where open.contains(part.id) {
+            let inLanes = Dictionary(grouping: clips[part.id] ?? []) { $0.lane ?? 0 }
+            for (lane, clips) in inLanes.sorted(by: { $0.key < $1.key }) {
+                blocks += laid(clips, part.id, lane == 0 ? .loose(part.id) : .lane(lane))
+            }
+        }
+        return blocks
     }
 
     private mutating func name(takes: [UInt64: Song.Take], waveforms: [UInt64: Waveform]) {
@@ -224,11 +243,19 @@ public struct NoteBlock: Equatable, Identifiable {
     /// The lowest and highest key of all of them, so that they stay at their
     /// height while the timeline moves.
     var keys: ClosedRange<Int>
+    /// The row of a lane it is drawn in; nil for its part's.
+    var inLane: TimelineRow.ID?
 
-    /// Those that are on `page`.
-    static func all(_ clips: [SongFile.Layout.NoteClip], page: TimelinePage) -> [NoteBlock] {
+    var row: TimelineRow.ID { inLane ?? .part(part) }
+    public var isInLane: Bool { inLane != nil }
+
+    /// Those that are on `page`. What is in an `open` part shows again in its
+    /// lanes, after those.
+    static func all(
+        _ clips: [SongFile.Layout.NoteClip], page: TimelinePage, open: Set<UInt64> = []
+    ) -> [NoteBlock] {
         let shows = { (from: Int64, to: Int64) in Double(to) > page.start && Double(from) < page.end }
-        return clips.filter { shows($0.start, $0.end) }.map { clip in
+        let laid = { (clip: SongFile.Layout.NoteClip, row: TimelineRow.ID?) -> NoteBlock in 
             let notes = clip.notes.filter { $0.count == 3 }
             let keys = notes.map { Int($0[2]) }
             return NoteBlock(
@@ -237,7 +264,12 @@ public struct NoteBlock: Equatable, Identifiable {
                 notes: notes.filter { shows($0[0], $0[1]) }.map {
                     Note(from: page.bar(ofFrame: Double($0[0])), to: page.bar(ofFrame: Double($0[1])), key: Int($0[2]))
                 },
-                keys: (keys.min() ?? 60)...(keys.max() ?? 60))
+                keys: (keys.min() ?? 60)...(keys.max() ?? 60), inLane: row)
         }
+        let shown = clips.filter { shows($0.start, $0.end) }
+        return shown.map { laid($0, nil) }
+            + shown.filter { open.contains($0.part) }.map { clip in
+                laid(clip, clip.lane.map { .lane($0) } ?? .loose(clip.part))
+            }
     }
 }

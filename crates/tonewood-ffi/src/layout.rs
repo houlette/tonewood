@@ -24,6 +24,13 @@ struct Layout<'a> {
     clips: Vec<LaidClip>,
     note_clips: Vec<LaidNotes>,
     takes: Vec<LaidTake>,
+    lanes: Vec<LaidLane>,
+}
+
+#[derive(Serialize)]
+struct LaidLane {
+    id: u64,
+    pan: i32,
 }
 
 #[derive(Serialize)]
@@ -59,6 +66,7 @@ struct LaidClip {
 struct LaidNotes {
     id: u64,
     part: u64,
+    lane: Option<u64>,
     start: i64,
     end: i64,
     /// Start, end and key.
@@ -146,6 +154,7 @@ fn layout(song: &Song) -> Option<Layout<'_>> {
             Some(LaidNotes {
                 id: clip.id,
                 part: clip.part,
+                lane: clip.lane,
                 start: frame(0),
                 end: frame(clip.length_ticks),
                 notes: heard
@@ -181,6 +190,9 @@ fn layout(song: &Song) -> Option<Layout<'_>> {
         clips,
         note_clips,
         takes,
+        lanes: (song.parts.iter().flat_map(|p| p.lane_pans()))
+            .map(|(id, pan)| LaidLane { id, pan })
+            .collect(),
     })
 }
 
@@ -191,12 +203,13 @@ fn layout(song: &Song) -> Option<Layout<'_>> {
 /// `cells`: some `words`, the `chord` over them, and `at`, how many bars into
 /// the song they come, in parts of a bar; `clips`, those that play, with `id`, `start` and `end` in frames
 /// at `TONEWOOD_LAYOUT_RATE`, whatever rate the song plays at; `note_clips`
-/// likewise, with their `part` and `notes`, each a list of its start, its end
-/// and its key, 60 being middle C; and `takes`,
+/// likewise, with their `part`, their `lane` or null, and `notes`, each a list of its start, its end
+/// and its key, 60 being middle C; `takes`,
 /// where each recording was played as a whole, heard there or not, in several
 /// pieces if its sections were moved apart: `id`, `part`,
-/// `start`, `end` and `source_offset_frames`, its frame at `start`. Does not
-/// wait for the disk.
+/// `start`, `end` and `source_offset_frames`, its frame at `start`; and
+/// `lanes`, each with its `id` and `pan`, where its voice or the user put it
+/// within its part. Does not wait for the disk.
 ///
 /// # Safety
 /// `song` must be null or an open song.

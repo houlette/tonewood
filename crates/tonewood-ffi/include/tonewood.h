@@ -823,12 +823,13 @@ int32_t tonewood_alias_at(const struct TonewoodBridge *bridge,
 // `cells`: some `words`, the `chord` over them, and `at`, how many bars into
 // the song they come, in parts of a bar; `clips`, those that play, with `id`, `start` and `end` in frames
 // at `TONEWOOD_LAYOUT_RATE`, whatever rate the song plays at; `note_clips`
-// likewise, with their `part` and `notes`, each a list of its start, its end
-// and its key, 60 being middle C; and `takes`,
+// likewise, with their `part`, their `lane` or null, and `notes`, each a list of its start, its end
+// and its key, 60 being middle C; `takes`,
 // where each recording was played as a whole, heard there or not, in several
 // pieces if its sections were moved apart: `id`, `part`,
-// `start`, `end` and `source_offset_frames`, its frame at `start`. Does not
-// wait for the disk.
+// `start`, `end` and `source_offset_frames`, its frame at `start`; and
+// `lanes`, each with its `id` and `pan`, where its voice or the user put it
+// within its part. Does not wait for the disk.
 //
 // # Safety
 // `song` must be null or an open song.

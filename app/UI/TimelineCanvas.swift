@@ -19,7 +19,9 @@ struct TimelineCanvas: NSViewRepresentable {
             playing: model.playing,
             behind: Behind(
                 selected: model.selectedPart, parts: model.parts, beatsInBars: model.beatsInBars,
-                start: model.viewStart, recordings: model.recordings, notes: model.playedNotes, outlinesRead: model.outlinesRead))
+                start: model.viewStart, recordings: model.recordings, notes: model.playedNotes,
+                outlinesRead: model.outlinesRead, lanes: model.parts.map { model.showsLanes(of: $0) ? model.lanes(of: $0) : [] },
+                open: model.openParts))
     }
 }
 
@@ -32,6 +34,8 @@ struct Behind: Equatable {
     var recordings: [RecordingBlock]
     var notes: [NoteBlock]
     var outlinesRead: Int
+    var lanes: [[PartLane]]
+    var open: Set<BandPart.ID>
 }
 
 final class TimelineCanvasView: NSView, CAMetalDisplayLinkDelegate {
@@ -106,7 +110,8 @@ final class TimelineCanvasView: NSView, CAMetalDisplayLinkDelegate {
         guard let window, event.window === window, window.attachedSheet == nil, model.palette == nil else {
             return false
         }
-        var area = bounds
+        // All of it may be taller than what shows.
+        var area = visibleRect
         area.size.height += Self.ruler
         guard area.contains(convert(event.locationInWindow, from: nil)) else { return false }
         let (x, y) = (event.scrollingDeltaX, event.scrollingDeltaY)

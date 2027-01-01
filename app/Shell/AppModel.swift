@@ -79,6 +79,10 @@ public final class AppModel {
     }
     public var toneFolded = false
     public var takesFolded = false
+    /// The parts whose lanes show under them.
+    public internal(set) var openParts: Set<BandPart.ID> = []
+    /// The lane whose name is being typed.
+    public var renamingLane: PartLane.ID?
     /// What to show below the timeline, whatever the part is. See `editor`.
     public var askedEditor: Editor?
     public var palette: Palette?
@@ -212,7 +216,7 @@ public final class AppModel {
     @ObservationIgnored private var missingRecordings = 0
     /// What the engine repeats. Its frames count on past the end of it.
     @ObservationIgnored private var repeated: Range<UInt64>?
-    @ObservationIgnored private var layout = SongFile.Layout(sections: [], clips: [])
+    @ObservationIgnored private(set) var layout = SongFile.Layout(sections: [], clips: [])
     @ObservationIgnored private var page: TimelinePage?
     /// A recording being dragged on the timeline.
     var shaping: Shaping?
@@ -529,7 +533,7 @@ public final class AppModel {
 
     func blocks(on page: TimelinePage) -> [RecordingBlock] {
         guard let song else { return [] }
-        return RecordingBlock.all(song: song, layout: layout, page: page, waveforms: waveforms)
+        return RecordingBlock.all(song: song, layout: layout, page: page, waveforms: waveforms, open: openParts)
     }
 
     /// What a drag did from now on is undone apart from what it did before.
@@ -537,12 +541,14 @@ public final class AppModel {
 
     func showRecordings() {
         showTakes()
-        set(\.playedNotes, page.map { NoteBlock.all(layout.noteClips, page: $0) } ?? [])
+        set(\.playedNotes, page.map { NoteBlock.all(layout.noteClips, page: $0, open: openParts) } ?? [])
         guard let page else { return set(\.recordings, []) }
         var shown = blocks(on: page)
         // As it would be if it were let go of now.
         if let shaping, !shaping.givenUp, let shape = shaping.shape,
-            let index = shown.firstIndex(where: { $0.id == shaping.grip.block.id })
+            let index = shown.firstIndex(where: {
+                $0.id == shaping.grip.block.id && $0.row == shaping.grip.block.row
+            })
         {
             // Over what it would replace.
             shown.append(shown.remove(at: index).shaped(shape, on: page))
@@ -629,6 +635,10 @@ public final class AppModel {
     /// Between frames of the layout.
     private func choose(_ id: TakeLane.ID, fromFrame from: Double, toFrame to: Double) {
         guard let take = song?.takes.first(where: { $0.id == id }) else { return }
+        // It would be heard twice, there and in the part.
+        if let lane = laneOf(take: id) {
+            return tell("\(take.name) is in the lane \(lane.name). Take it out of the lane to use bits of it.")
+        }
         let speed = Double(take.sampleRate) / SongFile.layoutRate
         let frames = UInt64((max(0, from) * speed).rounded())..<UInt64((max(0, from, to) * speed).rounded())
         change { $0.choose(take, in: frames) }
@@ -638,7 +648,7 @@ public final class AppModel {
     public func background(of timeline: Timeline) -> [Quad] {
         timeline.background(
             beatsInBars: beatsInBars, parts: parts, selected: selectedPart, page: page, blocks: recordings,
-            notes: playedNotes, waveforms: waveforms)
+            notes: playedNotes, waveforms: waveforms, open: openLanes)
     }
 
     /// Peaks read at a time: some 20 seconds of sound.
@@ -1302,6 +1312,7 @@ public final class AppModel {
         (viewStart, following) = (0, true)
         stretch = nil
         showsSongSettings = false
+        (openParts, renamingLane) = ([], nil)
         songNotice = nil
         let found = refreshSong()
         selectedPart = parts[0].id
@@ -2091,7 +2102,8 @@ public final class AppModel {
     public func togglePalette() {
         guard !settingUp else { return }
         palette = palette == nil
-            ? Palette(parts: parts, sections: sections, arrangements: arrangements.count) : nil
+            ? Palette(
+                parts: parts, sections: sections, arrangements: arrangements.count, lanes: lanes(of: part)) : nil
     }
 
     /// Handles a key wherever the focus is, and returns whether it did.
@@ -2167,6 +2179,10 @@ public final class AppModel {
             setSlowing(slowing(of: section) == nil ? 2 : nil, of: section)
         case .newArrangement: addArrangement()
         case .nudge(let how): nudge(how)
+        case .toLane(let lane): moveRecordingHere(to: lane)
+        case .lanes(let id):
+            lens = .sculpt
+            parts.first { $0.id == id }.map(toggleLanes)
         case .nextArrangement: useNextArrangement()
         case .nextSection: goToNextSection()
         case .previousSection: goToPreviousSection()

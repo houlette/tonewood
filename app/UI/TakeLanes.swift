@@ -32,7 +32,7 @@ struct TakeLanes: View {
                 if let problem = lane.blocks.first?.problem {
                     Text("▲ Can't be played").foregroundStyle(Theme.amber).help(problem)
                 } else {
-                    Text(lane.isUsed ? "In the song" : "Set aside").foregroundStyle(Theme.faint)
+                    Text(lane.inLane.map { "In \($0)" } ?? (lane.isUsed ? "In the song" : "Set aside")).foregroundStyle(Theme.faint)
                 }
             }
             .font(.system(size: 12))
@@ -40,9 +40,10 @@ struct TakeLanes: View {
             Spacer(minLength: 0)
             Button(model.stretch == nil ? "Use all" : "Use here") { model.choose(take: lane.id) }
                 .buttonStyle(ShellButtonStyle())
-                .disabled(model.recording != .off)
+                .disabled(model.recording != .off || lane.inLane != nil)
                 .help(
-                    model.unlessRecording(
+                    lane.inLane.map { "\(lane.name) is in the lane \($0). Take it out of the lane to use bits of it." }
+                        ?? model.unlessRecording(
                         "Hear \(lane.name) \(model.stretchName.map { "in \($0)" } ?? "wherever it was played")"))
                 .accessibilityLabel("Use \(lane.name) \(model.stretchName.map { "in \($0)" } ?? "")")
         }

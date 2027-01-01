@@ -72,7 +72,7 @@ fn clips_and_sections_lie_where_they_play() {
     assert_eq!(
         layout(&song),
         json!({"sections": [], "clips": [{"id": first, "start": 0, "end": 48_000.0}],
-            "note_clips": [],
+            "note_clips": [], "lanes": [],
             "takes": [{"id": take, "part": part, "start": 0, "end": 48_000.0, "source_offset_frames": 0}]})
     );
 
@@ -120,6 +120,27 @@ fn clips_and_sections_lie_where_they_play() {
         notes["notes"],
         json!([[2 * beat, 3 * beat, 60], [4 * beat, 6 * beat, 64]])
     );
+
+    // Lanes stand where their voice puts them, or the user.
+    let lanes = json!([
+        {"add_lane": {"part": 1, "name": "Double"}}, {"add_lane": {"part": 1, "name": "Double 2"}},
+        {"add_lane": {"part": 1, "name": "Lead"}},
+    ]);
+    song.edit("Lanes", &lanes.to_string()).expect("lanes");
+    let ids: Vec<_> = (0..3)
+        .map(|i| song.json()["song"]["parts"][0]["lanes"][i]["id"].clone())
+        .collect();
+    let voices = json!([
+        {"set_lane_voice": {"lane": ids[0], "voice": "double"}},
+        {"set_lane_voice": {"lane": ids[1], "voice": "double"}},
+        {"set_lane_pan": {"lane": ids[2], "pan": 125}},
+    ]);
+    song.edit("Voices", &voices.to_string()).expect("voices");
+    assert_eq!(
+        layout(&song)["lanes"],
+        json!([{"id": ids[0], "pan": -800}, {"id": ids[1], "pan": 800}, {"id": ids[2], "pan": 125}])
+    );
+    assert_eq!(layout(&song)["note_clips"][0]["lane"], Value::Null);
 
     // The grid follows the tempo too.
     assert_eq!(

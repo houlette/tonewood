@@ -292,7 +292,7 @@ Result: not tried
 
 Ticks: "Phase-coherence check tried with real microphones"
 
-There is nothing in the app for this yet. It needs a song whose part has a lane for each of two mics that recorded the same performance.
+The check itself is not in the app yet. Record one performance with two mics, then give each its own lane as in 6-4. Close the song before you run the commands.
 
 1. Run `cargo run --release -p daw-cli -- project phase "My Song.songproj"`.
 2. If it suggests a change, apply it to the lane with the command it is paired with in the README, under "Do two microphones add up?".
@@ -305,9 +305,35 @@ Result: not tried
 
 Ticks: "Checked by ear: the widths and the 9 dB"
 
-1. Give a song lanes with voices, as the README shows under "Vocal stack", and render it with `project render`.
+1. In Sculpt, open the lanes of Vocals with the triangle beside its name. Add a lead, two doubles and two harmonies with "+ Add a lane".
+2. Right-click each recording and move it to its lane. Play the song on headphones.
 
 Expect: doubles sit wide, harmonies a little closer, and the lead in the middle. Note any width you would change.
+
+Result: not tried
+
+### 6-4 Lanes under a part
+
+Ticks: "In the app: recordings in the parts (#80), and lanes that open inline"
+
+1. Record two takes on a part over the same bars. Click the triangle beside the part's name, then "+ Add a lane" twice.
+2. Right-click the recording on the part. Move each take to a lane of its own.
+3. Trim or move one of them in its lane. Point at a lane's name and change its blend while playing.
+4. Open the lanes of a second part in a small window, and scroll up and down.
+5. Point at a lane's name, choose Rename in the "⋯" menu, type a name and press Return.
+
+Expect: the lanes open right under their part, in line with the bars. Each take shows in its lane, and the part shows them together. Step 3 changes only that lane, and you hear the blend as you drag. In step 4 the names and the recordings scroll together, and a sideways scroll still moves along the song. In step 5 you can type at once, and the new name stays.
+
+Result: not tried
+
+### 6-5 Blending two microphones
+
+Ticks: "In the app", the last one under Vocal Stack and Multi-Source
+
+1. Open the lanes of Acoustic Guitars. Add a neck mic and a body mic, and move a recording to each.
+2. While playing, drag the slider below the lanes from one end to the other. Press `Cmd+Z`.
+
+Expect: at each end you hear only that mic, and in the middle both as they were recorded, without crackling. One undo takes back the whole drag.
 
 Result: not tried
 
