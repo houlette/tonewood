@@ -154,6 +154,9 @@ public final class Engine {
 
     // MARK: Requests
 
+    /// Whether `poll` has answered all that was asked.
+    var hasAnswered: Bool { waiting.isEmpty }
+
     /// Calls `done` from `poll` once the engine has answered `request`, or at
     /// once if it was not accepted.
     private func expect(_ request: UInt64, _ done: Completion?) {
