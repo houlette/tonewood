@@ -384,6 +384,28 @@ impl RetrospectiveReader {
         self.shared.audio.done().min(self.longest())
     }
 
+    /// Frames since the tap began, for [`Self::take_midi`].
+    pub fn now(&self) -> u64 {
+        self.shared.audio.done()
+    }
+
+    /// Copies only the MIDI, from frame `since` on, counted as by
+    /// [`Self::now`]: it is kept for far longer than the audio. Allocates.
+    pub fn take_midi(&self, since: u64) -> Retrospective {
+        let end = self.now();
+        let start = since.min(end);
+        let (midi, midi_cut_short) = self.midi(start, end);
+        Retrospective {
+            sample_rate: self.sample_rate(),
+            channels: 0,
+            frames: (end - start) as usize,
+            audio: Vec::new(),
+            spans: self.spans(start, end),
+            midi,
+            midi_cut_short,
+        }
+    }
+
     fn longest(&self) -> u64 {
         u64::from(self.shared.config.seconds) * u64::from(self.sample_rate().as_hz())
     }
@@ -397,16 +419,7 @@ impl RetrospectiveReader {
         let end = shared.audio.done();
         let wanted = end - frames.min(self.longest()).min(end);
         let (start, words) = shared.audio.read(wanted, end);
-        let (first_event, events) = shared.midi.read(0, shared.midi.done());
-        let events: Vec<Kept> = events
-            .chunks_exact(EVENT_WORDS)
-            .filter_map(|w| {
-                let late = (w[3] >> 8).checked_sub(1).map(|late| late as usize);
-                Some((whole(w[0], w[1]), PortId(w[3] as u8), unpack(w[2])?, late))
-            })
-            .collect();
-        let midi_cut_short =
-            first_event > 0 && events.first().map_or(true, |&(frame, ..)| frame >= start);
+        let (midi, midi_cut_short) = self.midi(start, end);
         let frames = (end - start) as usize;
         Retrospective {
             sample_rate: self.sample_rate(),
@@ -414,9 +427,26 @@ impl RetrospectiveReader {
             frames,
             audio: words.into_iter().map(f32::from_bits).collect(),
             spans: self.spans(start, end),
-            midi: cut_midi(&events, start, end),
+            midi,
             midi_cut_short,
         }
+    }
+
+    /// What was played from frame `start` to `end`, and whether the start of it
+    /// is gone.
+    fn midi(&self, start: u64, end: u64) -> (Vec<CapturedMidi>, bool) {
+        let midi = &self.shared.midi;
+        let (first_event, events) = midi.read(0, midi.done());
+        let events: Vec<Kept> = events
+            .chunks_exact(EVENT_WORDS)
+            .filter_map(|w| {
+                let late = (w[3] >> 8).checked_sub(1).map(|late| late as usize);
+                Some((whole(w[0], w[1]), PortId(w[3] as u8), unpack(w[2])?, late))
+            })
+            .collect();
+        let cut_short =
+            first_event > 0 && events.first().map_or(true, |&(frame, ..)| frame >= start);
+        (cut_midi(&events, start, end), cut_short)
     }
 
     fn spans(&self, start: u64, end: u64) -> Vec<Span> {

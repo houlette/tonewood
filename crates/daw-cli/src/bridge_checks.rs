@@ -527,6 +527,81 @@ fn keys_in(dir: &std::path::Path) -> Result<String, String> {
     )
 }
 
+/// A key played after a count-in with nothing armed, then another over it in
+/// one second only.
+fn notes() -> Result<String, String> {
+    in_folder(notes_in)
+}
+
+fn notes_in(dir: &std::path::Path) -> Result<String, String> {
+    let studio = studio(dir)?;
+    let bridge = &studio.bridge;
+    let b = bridge.0;
+    let play = |bytes: &[u8]| {
+        // SAFETY: live bridge and bytes.
+        match unsafe { tonewood_play_midi(b, bytes.as_ptr(), bytes.len() as u32) } {
+            TONEWOOD_OK => Ok(()),
+            code => Err(format!("the keys answered {code}")),
+        }
+    };
+    let second = 48_000;
+    // Strikes `key` in the middle of each of the first three seconds, and puts
+    // what falls `within` on the keys part.
+    let pass = |key: u8, within: std::ops::Range<u64>| {
+        // SAFETY: live bridge and song, and zero is a valid result.
+        bridge.done("locate", unsafe { tonewood_locate(b, 0) })?;
+        bridge.done("start", unsafe { tonewood_start_notes(b, 2) })?;
+        for n in 0..3 {
+            studio.wait("there", &|s| s.transport_frame > n * second + 20_000)?;
+            play(&[0x90, key, 100])?;
+            studio.wait("held", &|s| s.transport_frame > n * second + 32_000)?;
+            play(&[0x80, key, 0])?;
+        }
+        studio.wait("over", &|s| s.transport_frame > 3 * second)?;
+        let got = bridge.done("end", unsafe { tonewood_end_notes(b) })?;
+        bridge.done("stop", unsafe { tonewood_stop(b) })?;
+        let latency = bridge.status()?.latency_frames;
+        let mut result: TonewoodSongResult = unsafe { std::mem::zeroed() };
+        unsafe {
+            tonewood_song_add_notes(
+                studio.song,
+                b,
+                4,
+                c"Notes".as_ptr(),
+                latency,
+                got.value2,
+                got.value0,
+                got.value1,
+                within.start,
+                within.end,
+                &mut result,
+            );
+            if result.code == TONEWOOD_SONG_OK {
+                tonewood_song_save(studio.song, &mut result);
+            }
+        }
+        match result.code {
+            TONEWOOD_SONG_OK => Ok(()),
+            code => Err(format!("the song answered {code}")),
+        }
+    };
+    pass(60, 0..u64::MAX)?;
+    pass(72, second..2 * second)?;
+    let saved = tonewood_project::inspect(dir.join("Play.songproj")).map_err(|e| e.to_string())?;
+    let song = &saved.document.song;
+    let clips = song.note_clips.iter();
+    let mut kept: Vec<_> = clips
+        .flat_map(|c| c.notes.iter().map(|n| (c.at.tick + n.tick, n.key)))
+        .collect();
+    kept.sort_unstable();
+    // Two beats to the second.
+    let seconds: Vec<_> = kept.iter().map(|k| (k.0 / (2 * PPQ), k.1)).collect();
+    if seconds != [(0, 60), (1, 72), (2, 60)] || song.takes.len() != 1 {
+        return Err(format!("kept {kept:?} and {} takes", song.takes.len()));
+    }
+    Ok("counted in with nothing armed, and only the chosen second played anew".into())
+}
+
 /// A verse and a chorus, played through with the click off.
 fn cues() -> Result<String, String> {
     in_folder(cues_in)
@@ -681,6 +756,7 @@ pub fn run_bridge_checks() -> Vec<GraphCheck> {
         check("bridge_take_in_song", take()),
         check("bridge_keep_what_was_played", keep()),
         check("bridge_keep_played_keys", keys()),
+        check("bridge_record_notes", notes()),
         check("bridge_section_cues", cues()),
     ]
 }

@@ -67,7 +67,12 @@ struct RecordView: View {
 
     private var explanation: String {
         guard let bars = model.stretchName else {
-            return "The take starts at the bar the playhead is in, after counting one bar in."
+            return model.recordsNotes
+                ? "It starts at the bar the playhead is in, after counting one bar in. The notes there give way to the new ones, as far as you play."
+                : "The take starts at the bar the playhead is in, after counting one bar in."
+        }
+        if model.recordsNotes {
+            return "You play along before and after \(bars), and only the notes in \(bars) will change. It stops by itself."
         }
         if model.repeats {
             return
@@ -83,7 +88,18 @@ struct RecordView: View {
                 ForEach(model.parts) { Text($0.name).tag($0.id) }
             }
             .help("The part of the band that the next take is for")
-            if model.device == nil {
+            if model.canTakeNotes(model.part) {
+                Picker("Take", selection: Binding { model.recordsNotes } set: { model.setRecordsNotes($0) }) {
+                    Text("The notes you play").tag(true)
+                    Text("Sound from an input").tag(false)
+                }
+                .help("Notes from a MIDI keyboard or the Mac's own, for \(model.part.name)'s instrument, or sound, as of a real piano")
+            }
+            if model.recordsNotes {
+                Text("Play a MIDI keyboard, or press ⇧⌘K to play with the Mac's own. No mic is needed.")
+                    .foregroundStyle(Theme.faint)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if model.device == nil {
                 Text("Connect your interface to choose an input.").foregroundStyle(Theme.faint)
             } else if model.hasNoInputs {
                 Text("Choose a microphone under Set up inputs and outputs. Without one, only notes can be kept.")
@@ -132,8 +148,11 @@ struct RecordView: View {
                 Toggle(
                     "Repeat until I stop", isOn: Binding { model.repeats } set: { model.setRepeats($0) }
                 )
+                .disabled(model.recordsNotes)
                 .help(
-                    model.repeats
+                    model.recordsNotes
+                        ? "Only for sound so far: notes are recorded once through"
+                        : model.repeats
                         ? "Record the chosen bars only once"
                         : "Record the chosen bars again and again, each time as a take of its own")
                 Picker("Play along for", selection: Binding { model.runUp } set: { model.setRunUp($0) }) {

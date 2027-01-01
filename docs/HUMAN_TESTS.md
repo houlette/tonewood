@@ -21,8 +21,8 @@ Which to do first:
 | Session | Where | Tests |
 | --- | --- | --- |
 | A. Getting around | MacBook, any headphones | 128-1 to 128-5, 81, 80, 85 |
-| B. Recording | MacBook, wired headphones | 128-6, 8-1 to 8-5, 9, 7, 6 |
-| C. Studio | MOTU, speakers, headphones, mic | 78, then 79, 128-7, 113, 8-6, 4 |
+| B. Recording | MacBook, wired headphones | 128-6, 8-1 to 8-5, 135-1 to 135-3, 9, 7, 6 |
+| C. Studio | MOTU, speakers, headphones, mic | 78, then 79, 128-7, 113, 135-4, 8-6, 4 |
 | D. Listening | Good headphones or speakers | 82, 22 |
 
 ## Before you start
@@ -264,7 +264,7 @@ Result: not tried
 
 Ticks: "MIDI notes that cross a section's edge", with "Tried by hand, and heard"
 
-1. Play a part on a MIDI keyboard, or on the Mac's, from the verse into the chorus. Hold one chord across the bar line for at least two beats, and come in a little early on the chorus.
+1. Record a part on a MIDI keyboard, or on the Mac's (select Keys / Organ and press Record), from the verse into the chorus. Hold one chord across the bar line for at least two beats, and come in a little early on the chorus.
 2. In Write, drag the chorus before the verse. Play both sections.
 3. Drag the chorus back. Play across the join.
 
@@ -423,6 +423,55 @@ Ticks: each "On hardware" box of #8
 3. Right-click a slider in the Tone strip, choose "Turn a Knob to Control This", and turn a knob.
 
 Expect: as in 8-1 to 8-4. The buttons do what they say without any setup. The knob takes hold once it passes the slider's value, so nothing jumps.
+
+Result: not tried
+
+## #135 Recording notes
+
+[Issue #135](https://github.com/houlette/tonewood/issues/135). The Mac's keyboard is enough for 135-1 to 135-3: press `Shift+Cmd+K` and play with the letters. No mic is needed.
+
+### 135-1 Record what you play on the keys
+
+Ticks: "Tried by hand, with the Mac's keyboard and a real one", with 135-4
+
+1. In Sculpt, select Keys / Organ and press `Shift+Cmd+K`. Rest the pointer on Record.
+2. Press Record. After the count-in, play four bars along with the click. Press Record again to stop.
+3. Go back to the start and press Space.
+
+Expect: before you press it, Record's tooltip says that it records the notes you play. You hear the notes as you play them. Afterwards they are on the timeline, and play back as you played them and in time with the click.
+
+Result: not tried
+
+### 135-2 Play some bars again
+
+Ticks: "Tried by hand, with the Mac's keyboard and a real one", with 135-4
+
+1. After 135-1, open the menu beside Record, tick "Only some bars" and choose bars 2 to 3.
+2. Press Record and play something else throughout. Let it stop by itself.
+3. Play it back. Then press Undo.
+
+Expect: while you record, you don't hear your old notes in bars 2 and 3. Only those bars have changed afterwards, without a hung or cut-off note at the edges that bothers you. One Undo brings the old notes back.
+
+Result: not tried
+
+### 135-3 Try again
+
+Ticks: "Tried by hand, with the Mac's keyboard and a real one", with 135-4
+
+1. Untick "Only some bars". Record a few notes, make a mistake, and press `Shift+R` while it records.
+2. Play it again, and stop.
+
+Expect: it counts in again from the same bar. Only the second try is in the song.
+
+Result: not tried
+
+### 135-4 With a real keyboard
+
+Ticks: "Tried by hand, with the Mac's keyboard and a real one", with 135-1 to 135-3
+
+1. Connect a MIDI keyboard and do 135-1 with it. Hold some chords with the sustain pedal.
+
+Expect: as in 135-1. The timing is as you played it, and the pedal holds the same notes as it did then.
 
 Result: not tried
 

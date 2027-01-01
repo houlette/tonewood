@@ -1271,12 +1271,164 @@ final class AppModelTests: XCTestCase {
         model.undo()
         XCTAssertEqual(model.recordings, [])
         XCTAssertEqual(model.playedNotes, [])
-        // On the keyboard's own part its sound is enough.
+        // On the keyboard's own part the notes are enough, whatever the mic
+        // heard of them, or its sound if that is what is wanted there.
+        let kept = try files(of: model)
         model.selectedPart = keys.id
+        model.keepWhatIPlayed()
+        try await wait(model, "its notes in the song") { !model.keeping }
+        XCTAssertEqual(model.recordings, [])
+        XCTAssertEqual(model.playedNotes.map { $0.part }, [keys.id])
+        XCTAssertEqual(try files(of: model), kept, "the sound was left behind")
+        model.undo()
+        model.setRecordsNotes(false)
         model.keepWhatIPlayed()
         try await wait(model, "in the song again") { !model.keeping }
         XCTAssertEqual(model.recordings.map { $0.part }, [keys.id])
         XCTAssertEqual(model.playedNotes, [])
+    }
+
+    // MARK: Recording notes
+
+    /// A song at 240 bpm with its keys selected, and what plays them.
+    private func keysStudio(_ name: String) async throws -> (model: AppModel, engine: Engine, part: BandPart) {
+        let engine = try XCTUnwrap(Engine(simulated: true, loopback: true))
+        let model = try await studio(name, engine)
+        let keys = try XCTUnwrap(model.parts.first { $0.name == "Keys / Organ" })
+        model.selectedPart = keys.id
+        // No mic is asked for.
+        model.mayRecord = { false }
+        return (model, engine, keys)
+    }
+
+    /// Records a key from beat 2 to 3 of each of `bars`, and stops in the bar after.
+    private func play(_ key: UInt8, inBars bars: ClosedRange<Int>, _ model: AppModel, _ engine: Engine) async throws {
+        for bar in bars {
+            try await wait(model, "bar \(bar)") {
+                model.recording == .on && model.position.bar == bar && model.position.beat == 2
+            }
+            XCTAssertTrue(engine.simulateMIDI([0x90, key, 100]))
+            try await wait(model, "beat 3") { model.position.beat == 3 }
+            XCTAssertTrue(engine.simulateMIDI([0x80, key, 0]))
+        }
+        try await wait(model, "the bar after") { model.position.bar == bars.upperBound + 1 }
+    }
+
+    /// Bars with notes on the timeline, from 1, and their keys.
+    private func notes(_ model: AppModel) -> [String] {
+        model.playedNotes.flatMap { block in
+            block.notes.map { (at: $0.from, key: $0.key) }
+        }.sorted { $0.at < $1.at }.map { "\(Int($0.at) + 1): \($0.key)" }
+    }
+
+    func testRecordTakesTheNotesYouPlayOnAnInstrument() async throws {
+        let (model, engine, keys) = try await keysStudio("Record notes")
+        XCTAssertTrue(model.recordsNotes)
+        XCTAssertEqual(model.takeName, "Notes on Keys / Organ")
+        model.recordOrStop()
+        XCTAssertNil(model.message)
+        XCTAssertEqual(model.recording, .countIn(0))
+        try await play(60, inBars: 1...3, model, engine)
+        XCTAssertFalse(model.speakersMuted, "no mic hears them")
+        model.recordOrStop()
+        try await wait(model, "in the song") { model.recording == .off }
+        XCTAssertEqual(
+            model.message, "Your notes are on Keys / Organ. Play to hear them, or undo to take them out.")
+        XCTAssertNil(model.notice)
+        XCTAssertEqual(notes(model), ["1: 60", "2: 60", "3: 60"])
+        XCTAssertEqual(model.song?.takes, [])
+        XCTAssertEqual(try files(of: model), [])
+        XCTAssertEqual(model.undoLabel, "Recorded notes on Keys / Organ")
+        let first = model.song
+
+        // Over the second bar only. It stops by itself.
+        model.choose(bars: 2, to: 2)
+        model.setRepeats(true)
+        model.recordOrStop()
+        XCTAssertEqual(
+            model.message, "Notes are recorded once through: repeating is only for sound so far.")
+        try await play(72, inBars: 1...2, model, engine)
+        try await wait(model, "punched in") { model.recording == .off }
+        XCTAssertEqual(notes(model), ["1: 60", "2: 72", "3: 60"])
+        model.undo()
+        XCTAssertEqual(model.song, first)
+        model.forgetBars()
+
+        // From the start again, but only as far as it is played.
+        model.go(toBar: 1)
+        try await wait(model, "bar 1") { model.position.bar == 1 }
+        model.recordOrStop()
+        try await play(64, inBars: 1...1, model, engine)
+        model.recordOrStop()
+        try await wait(model, "over it") { model.recording == .off }
+        XCTAssertEqual(notes(model), ["1: 64", "2: 60", "3: 60"])
+
+        // A pass without notes leaves all as it is.
+        let before = model.song
+        model.go(toBar: 1)
+        model.recordOrStop()
+        try await wait(model, "silence") { model.recording == .on && model.position.beat == 3 }
+        model.recordOrStop()
+        try await wait(model, "nothing") { model.recording == .off }
+        XCTAssertEqual(model.message, "You played no notes, so the song has not changed.")
+        XCTAssertEqual(model.song, before)
+
+        // Or its sound, if that is chosen. Then the mic counts again.
+        model.setRecordsNotes(false)
+        XCTAssertEqual(model.takeName, "Keys / Organ 1")
+        model.recordOrStop()
+        XCTAssertEqual(model.recording, .off)
+        XCTAssertTrue(model.message?.contains("System Settings") == true, model.message ?? "nothing said")
+        model.selectedPart = model.parts[0].id
+        XCTAssertFalse(model.recordsNotes)
+        model.setRecordsNotes(true)
+        XCTAssertFalse(model.recordsNotes, "vocals have no instrument")
+        XCTAssertNotEqual(keys.id, model.part.id)
+    }
+
+    func testNotesAreTriedAgain() async throws {
+        let (model, engine, _) = try await keysStudio("Again notes")
+        XCTAssertFalse(model.canRetake)
+        model.recordOrStop()
+        try await play(60, inBars: 1...1, model, engine)
+        // While it is on its way: that pass is taken out, and can be had back.
+        model.retake()
+        try await wait(model, "counting in again") { if case .countIn = model.recording { true } else { false } }
+        XCTAssertEqual(model.message, "Your last notes are taken out. Undo brings them back.")
+        XCTAssertEqual(notes(model), [])
+        try await play(62, inBars: 1...1, model, engine)
+        model.recordOrStop()
+        try await wait(model, "in the song") { model.recording == .off }
+        XCTAssertEqual(notes(model), ["1: 62"])
+        XCTAssertTrue(model.canRetake)
+
+        // Without a note the one before it is not touched any more.
+        model.retake()
+        try await wait(model, "recording") { model.recording == .on }
+        XCTAssertEqual(notes(model), [])
+        model.retake()
+        try await wait(model, "once more") { if case .countIn = model.recording { true } else { false } }
+        model.recordOrStop()
+        try await wait(model, "called off") { model.recording == .off }
+        XCTAssertEqual(model.message, "Count-in cancelled. Nothing was recorded.")
+        XCTAssertEqual(model.undoLabel, "Took out the last notes of Keys / Organ")
+        model.undo()
+        XCTAssertEqual(notes(model), ["1: 62"])
+        model.undo()
+        model.undo()
+        XCTAssertEqual(notes(model), ["1: 60"])
+    }
+
+    func testNotesPlayedBeforeTheInterfaceStoppedAreKept() async throws {
+        let (model, engine, _) = try await keysStudio("Stopped notes")
+        model.recordOrStop()
+        try await play(60, inBars: 1...1, model, engine)
+        engine.close()
+        try await wait(model, "in the song") { model.recording == .off }
+        XCTAssertEqual(notes(model), ["1: 60"])
+        model.use(try XCTUnwrap(model.device))
+        try await wait(model, "connected") { model.isReady }
+        XCTAssertEqual(model.notice?.title, "Your notes end early, because the interface stopped.")
     }
 
     func testWhyNothingWasKept() async throws {

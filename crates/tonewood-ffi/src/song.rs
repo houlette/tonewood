@@ -704,6 +704,66 @@ pub unsafe extern "C" fn tonewood_song_add_played(
     }
 }
 
+/// Puts what was played on keys between `tonewood_start_notes` and
+/// `tonewood_end_notes` of `bridge` on `part`, as one undo step called `label`.
+/// The three numbers `tonewood_end_notes` answered are `first_frame`, `frames`
+/// and `at_frame`; `latency_frames` is `TonewoodStatus.latency_frames`. Only
+/// what was played from transport frame `from_frame` up to `to_frame` counts,
+/// or to its end if that is sooner, and it takes the place of the notes that
+/// the part, without its lanes, has there. A key struck up to a 32nd note early
+/// counts as on time. The part gets an electric piano if it has no instrument.
+/// Refused, and nothing changes, if no key was played there. Waits for the
+/// disk.
+///
+/// # Safety
+/// `song` must be null or an open song, `bridge` null or live, `label` null or a
+/// C string, and `result` null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_song_add_notes(
+    song: *const TonewoodSong,
+    bridge: *const TonewoodBridge,
+    part: u64,
+    label: *const c_char,
+    latency_frames: u32,
+    at_frame: u64,
+    first_frame: u64,
+    frames: u64,
+    from_frame: u64,
+    to_frame: u64,
+    result: *mut TonewoodSongResult,
+) {
+    // SAFETY: per the caller.
+    unsafe {
+        report(result, || {
+            let song = song.as_ref().ok_or_else(|| bad("no song"))?;
+            let bridge = bridge.as_ref().ok_or_else(|| bad("no bridge"))?;
+            let label = input(label, TONEWOOD_NAME_MAX).ok_or_else(|| bad("bad label"))?;
+            // It was played to what was heard, which is this much late.
+            let late = u64::from(latency_frames).min(frames);
+            let first = first_frame.saturating_add(late);
+            let (keys, lead) = {
+                let kept = bridge.shared.recorded.lock();
+                let kept = kept.unwrap_or_else(PoisonError::into_inner);
+                let kept = kept.as_ref();
+                let kept =
+                    kept.ok_or_else(|| (TONEWOOD_SONG_REFUSED, "no key was played".into()))?;
+                let lead = first.min(kept.lead());
+                let frames = frames - late + lead;
+                (kept.placed(part, at_frame, first - lead, frames), lead)
+            };
+            let stretch = Stretch {
+                from: from_frame,
+                to: to_frame,
+            };
+            song.change(|project| {
+                project
+                    .record_keys(&label, &keys, lead, stretch, DISK_WAIT)
+                    .map(|()| Some(()))
+            })
+        });
+    }
+}
+
 /// As `tonewood_song_add_take`, for a take that was only meant for the stretch
 /// from transport frame `from_frame` up to `to_frame` and was played along to
 /// before and after it. What the part had there gives way, with a crossfade on
@@ -1020,6 +1080,41 @@ pub unsafe extern "C" fn tonewood_set_song_without(
             [from_frame, to_frame],
             false,
         )
+    }
+}
+
+/// As `tonewood_set_song_without`, but without `part`'s own notes there instead
+/// of its recordings: for `tonewood_start_notes`. `to_frame` may be past the end
+/// of the song.
+///
+/// # Safety
+/// As for `tonewood_set_song_without`.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_set_song_without_notes(
+    bridge: *const TonewoodBridge,
+    song: *const TonewoodSong,
+    part: u64,
+    sample_rate_hz: u32,
+    from_frame: u64,
+    to_frame: u64,
+) -> u64 {
+    // SAFETY: per the caller.
+    unsafe {
+        command(bridge, || {
+            let song = song.as_ref()?;
+            let rate = SampleRate::try_from_hz(sample_rate_hz).ok()?;
+            let stretch = Stretch {
+                from: from_frame,
+                to: to_frame,
+            };
+            let left = tonewood_project::without_notes(&song.shown(), part, rate, stretch).ok()?;
+            Some(Command::Song(Some(SongRef {
+                id: song.id,
+                bundle: song.bundle.clone(),
+                song: Arc::new(left),
+                looped: None,
+            })))
+        })
     }
 }
 

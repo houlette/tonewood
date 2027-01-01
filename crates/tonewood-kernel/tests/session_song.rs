@@ -371,6 +371,27 @@ fn a_take_and_the_transport_start_together_after_the_count_in() {
     }
 }
 
+/// For what is played on keys, which needs no input and no muting.
+#[test]
+fn the_transport_starts_after_a_count_in_without_a_take() {
+    let mut rig = rig(true);
+    rig.ctl.set_tempo_map(Some(waltz())).expect("map");
+    let (song, _, _) = Script::new(true);
+    give(&mut rig, song);
+    rig.silence(64);
+    rig.ctl.start_counted(36_000, 640).expect("start");
+    rig.silence(320);
+    assert!(rig.ctl.status().playing && !rig.ctl.settled());
+    assert_eq!(rig.ctl.count_in_frames(), 320);
+    assert!(rig.ctl.start_counted(0, 0).is_err(), "it is starting");
+    let heard = counted(&mut rig, 960);
+    assert!(heard[0][..320].iter().all(|&s| s == 0.0));
+    assert_eq!(heard[0][320], sound(36_000));
+    let status = rig.ctl.status();
+    assert!(rig.ctl.settled() && status.playing && !status.recording);
+    assert_eq!((status.position, status.refused_punch_ins), (36_640, 0));
+}
+
 #[test]
 fn a_take_that_waits_for_the_song_starts_as_it_moves() {
     let mut rig = rig(false);

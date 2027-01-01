@@ -624,6 +624,26 @@ uint64_t tonewood_punch_in(const struct TonewoodBridge *bridge);
 // `bridge` must be null or live.
 uint64_t tonewood_start_take(const struct TonewoodBridge *bridge, uint32_t count_in_beats);
 
+// As `tonewood_start_take`, to record what is played on MIDI keyboards, or with
+// `tonewood_play_midi`, instead of an input: nothing is armed, no speaker is
+// muted and there is no file. `tonewood_end_notes` ends it, and answers this
+// with `TONEWOOD_CODE_CANCELLED` if it comes before the start.
+//
+// # Safety
+// `bridge` must be null or live.
+uint64_t tonewood_start_notes(const struct TonewoodBridge *bridge, uint32_t count_in_beats);
+
+// Ends what `tonewood_start_notes` began, and leaves the transport as it is,
+// unless that has yet to start. Answered with what `tonewood_song_add_notes`
+// needs: `value1` frames from frame `value0` on, which the transport was at
+// frame `value2` for; no frames if it had not started. Keys still down are let
+// go. Also works after a fault, or once the device was closed. Answers
+// `TONEWOOD_CODE_NOT_ARMED` if nothing was begun.
+//
+// # Safety
+// `bridge` must be null or live.
+uint64_t tonewood_end_notes(const struct TonewoodBridge *bridge);
+
 // Ends the take. Answered once its file is finalized, with `value0` frames
 // starting at frame `value1`; no frames if it had not started, which leaves it
 // armed.
@@ -1069,6 +1089,32 @@ void tonewood_song_add_played(const struct TonewoodSong *song,
                               uint64_t frames,
                               struct TonewoodSongResult *result);
 
+// Puts what was played on keys between `tonewood_start_notes` and
+// `tonewood_end_notes` of `bridge` on `part`, as one undo step called `label`.
+// The three numbers `tonewood_end_notes` answered are `first_frame`, `frames`
+// and `at_frame`; `latency_frames` is `TonewoodStatus.latency_frames`. Only
+// what was played from transport frame `from_frame` up to `to_frame` counts,
+// or to its end if that is sooner, and it takes the place of the notes that
+// the part, without its lanes, has there. A key struck up to a 32nd note early
+// counts as on time. The part gets an electric piano if it has no instrument.
+// Refused, and nothing changes, if no key was played there. Waits for the
+// disk.
+//
+// # Safety
+// `song` must be null or an open song, `bridge` null or live, `label` null or a
+// C string, and `result` null or writable.
+void tonewood_song_add_notes(const struct TonewoodSong *song,
+                             const struct TonewoodBridge *bridge,
+                             uint64_t part,
+                             const char *label,
+                             uint32_t latency_frames,
+                             uint64_t at_frame,
+                             uint64_t first_frame,
+                             uint64_t frames,
+                             uint64_t from_frame,
+                             uint64_t to_frame,
+                             struct TonewoodSongResult *result);
+
 // As `tonewood_song_add_take`, for a take that was only meant for the stretch
 // from transport frame `from_frame` up to `to_frame` and was played along to
 // before and after it. What the part had there gives way, with a crossfade on
@@ -1201,6 +1247,19 @@ uint64_t tonewood_set_song_without(const struct TonewoodBridge *bridge,
                                    uint32_t sample_rate_hz,
                                    uint64_t from_frame,
                                    uint64_t to_frame);
+
+// As `tonewood_set_song_without`, but without `part`'s own notes there instead
+// of its recordings: for `tonewood_start_notes`. `to_frame` may be past the end
+// of the song.
+//
+// # Safety
+// As for `tonewood_set_song_without`.
+uint64_t tonewood_set_song_without_notes(const struct TonewoodBridge *bridge,
+                                         const struct TonewoodSong *song,
+                                         uint64_t part,
+                                         uint32_t sample_rate_hz,
+                                         uint64_t from_frame,
+                                         uint64_t to_frame);
 
 // As `tonewood_set_song_without`, and with those frames repeated without a gap
 // once they are reached. The transport position goes on counting: at `to_frame`

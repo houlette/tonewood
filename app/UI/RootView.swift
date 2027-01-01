@@ -112,7 +112,7 @@ struct TopBar: View {
                     .accessibilityLabel("Bar \(model.position.bar), beat \(model.position.beat)")
                 // Below it, as a narrow window has no room beside it. Track has
                 // bars of its own, to be read from afar.
-                if model.isReady, !model.hasNoInputs, model.lens != .track { RecordingMeter(model: model) }
+                if model.isReady, !model.hasNoInputs, !model.recordsNotes, model.lens != .track { RecordingMeter(model: model) }
             }
             .padding(.horizontal, 6)
             .frame(minWidth: 72, minHeight: 28)
@@ -161,6 +161,8 @@ struct TopBar: View {
 
     private var recordHelp: String {
         switch model.recording {
+        case .off where model.recordsNotes:
+            "Record the notes you play on \(model.part.name)\(model.stretchName.map { " in \($0) only" } ?? "") (R)"
         case .off: "Record \(model.takeName)\(model.stretchName.map { " in \($0) only" } ?? "") (R)"
         case .countIn: "Stop before the take begins (R)"
         case .on: "Stop recording and keep the take (R)"
@@ -169,6 +171,7 @@ struct TopBar: View {
     }
 
     private var retakeHelp: String {
+        if model.canRetake, model.recordsNotes { return "Try again: take these notes out and record them anew (⇧R)" }
         if model.canRetake { return "Try again: set this take aside and record it anew (⇧R)" }
         return model.recording == .finishing
             ? "Wait until the take is saved" : "Nothing to try again: record \(model.part.name) first"

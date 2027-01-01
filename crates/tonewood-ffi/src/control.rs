@@ -273,6 +273,8 @@ struct Punch {
     /// Beats to count before starting the transport with the take; `None`
     /// leaves the transport alone.
     count_in: Option<u32>,
+    /// It is for what is played on keys, and nothing is armed.
+    notes: bool,
 }
 
 /// Where a take starts, and the beats counted before it.
@@ -371,6 +373,12 @@ pub(crate) struct KeptKeys {
 }
 
 impl KeptKeys {
+    /// How long before something begins a key may have been struck for it, and
+    /// more: a 32nd note at any tempo.
+    pub(crate) fn lead(&self) -> u64 {
+        u64::from(self.rate.as_hz())
+    }
+
     fn of(all: &Retrospective, played: &Played, latency: Latency) -> Option<Self> {
         let within = played.start..played.start + played.frames;
         let struck = all.keys();
@@ -481,6 +489,9 @@ struct Open {
     /// The audio thread was seen recording this take.
     recording_seen: bool,
     punch: Option<Punch>,
+    /// The frame, as the inputs are kept, at which recording what is played on
+    /// keys was asked for.
+    notes_since: Option<u64>,
     /// Of the take that starts with the transport: see [`CountIn::ends`].
     count_in_ends: Vec<u64>,
     latency: Latency,
@@ -525,6 +536,9 @@ pub(crate) struct Control {
     lists: Lists,
     sequence: u64,
     keeping: Option<Keeping>,
+    /// What [`Command::EndNotes`] is to answer: the first frame, how many, and
+    /// the transport's.
+    notes: Option<[u64; 3]>,
 }
 
 /// Buttons, knobs and sliders moved since the last look: the port, the channel
@@ -577,6 +591,7 @@ impl Control {
             lists: Lists::default(),
             sequence: 0,
             keeping: None,
+            notes: None,
         }
     }
 
@@ -692,11 +707,19 @@ impl Control {
                 ok()
             }
             Command::Arm(path) => self.arm(path),
-            Command::PunchIn => match self.punch_in(id, None) {
+            Command::PunchIn => match self.punch_in(id, None, false) {
                 Some(outcome) => outcome,
                 None => return,
             },
-            Command::StartTake(beats) => match self.punch_in(id, Some(beats)) {
+            Command::StartTake(beats) => match self.punch_in(id, Some(beats), false) {
+                Some(outcome) => outcome,
+                None => return,
+            },
+            Command::StartNotes(beats) => match self.punch_in(id, Some(beats), true) {
+                Some(outcome) => outcome,
+                None => return,
+            },
+            Command::EndNotes => match self.end_notes(id) {
                 Some(outcome) => outcome,
                 None => return,
             },
@@ -1067,6 +1090,7 @@ impl Control {
             take_path: None,
             recording_seen: false,
             punch: None,
+            notes_since: None,
             count_in_ends: Vec::new(),
             latency: device_latency,
             finished: None,
@@ -1104,6 +1128,7 @@ impl Control {
             }
         }
         self.end_audio();
+        self.keep_notes();
         self.set_typed(None);
         let had_midi = self.open.take().is_some_and(|o| o.midi.is_some());
         if had_midi {
@@ -1238,7 +1263,7 @@ impl Control {
     }
 
     /// `None` when the answer will come later.
-    fn punch_in(&mut self, id: u64, count_in: Option<u32>) -> Option<Outcome> {
+    fn punch_in(&mut self, id: u64, count_in: Option<u32>, notes: bool) -> Option<Outcome> {
         if self.aliases_pending() {
             return Some(reopen_first());
         }
@@ -1252,7 +1277,19 @@ impl Control {
         if open.punch.is_some() {
             return Some(refused(TONEWOOD_CODE_BUSY, "a punch-in is already waiting"));
         }
+        if open.notes_since.is_some() {
+            return Some(refused(TONEWOOD_CODE_BUSY, "still recording notes"));
+        }
+        if notes {
+            self.notes = None;
+            if open.take_path.is_some() {
+                return Some(refused(TONEWOOD_CODE_BUSY, "a take is armed"));
+            }
+            let kept = open.device.controller().retrospective();
+            open.notes_since = kept.map(RetrospectiveReader::now);
+        }
         open.punch = Some(Punch {
+            notes,
             id,
             deadline: Instant::now() + PUNCH_WAIT,
             sent: false,
@@ -1307,7 +1344,13 @@ impl Control {
                         }
                         Err(e) => return self.answer_punch(refused(TONEWOOD_CODE_SONG_ERROR, e)),
                     };
-                    controller.start_take(start.from, start.frames).map(|()| {
+                    let started = if punch.notes {
+                        let started = controller.start_counted(start.from, start.frames);
+                        started.map_err(|_| RecordError::NotApplied)
+                    } else {
+                        controller.start_take(start.from, start.frames)
+                    };
+                    started.map(|()| {
                         let seconds = start.frames as f64 / f64::from(open.rate_hz);
                         punch.deadline += Duration::from_secs_f64(seconds);
                         open.count_in_ends = start.ends;
@@ -1322,12 +1365,18 @@ impl Control {
                 Err(RecordError::NotApplied | RecordError::NotMuted) if !late => None,
                 Err(e) => Some(record_error(&e)),
             }
-        } else if controller.status().recording {
+        } else if punch.notes && controller.settled() && controller.status().playing {
+            Some(ok())
+        } else if !punch.notes && controller.status().recording {
             open.recording_seen = true;
             Some(ok())
         } else if late {
             // Withdraw it, so it cannot start unannounced.
-            let _ = controller.punch_out();
+            if punch.notes {
+                let _ = controller.stop();
+            } else {
+                let _ = controller.punch_out();
+            }
             Some(refused(
                 TONEWOOD_CODE_TIMEOUT,
                 "the audio thread did not start the take",
@@ -1336,6 +1385,9 @@ impl Control {
             None
         };
         if let Some(outcome) = outcome {
+            if punch.notes && outcome.code != TONEWOOD_CODE_OK {
+                open.notes_since = None;
+            }
             self.answer_punch(outcome);
         }
     }
@@ -1353,9 +1405,78 @@ impl Control {
     fn cancel_punch_in(&mut self, code: i32, why: &str) -> Option<bool> {
         let open = self.open.as_mut()?;
         let punch = open.punch.take()?;
-        let withdrawn = punch.sent && open.device.controller().punch_out().is_ok();
+        let controller = open.device.controller();
+        if punch.notes {
+            open.notes_since = None;
+            if punch.sent {
+                let _ = controller.stop();
+            }
+            self.reply(punch.id, refused(code, why));
+            return Some(false);
+        }
+        let withdrawn = punch.sent && controller.punch_out().is_ok();
         self.reply(punch.id, refused(code, why));
         Some(withdrawn)
+    }
+
+    /// `None` when it has answered by itself.
+    fn end_notes(&mut self, id: u64) -> Option<Outcome> {
+        let waiting = self.open.as_ref().and_then(|o| o.punch.as_ref());
+        if waiting.is_some_and(|p| p.notes) {
+            self.cancel_punch_in(TONEWOOD_CODE_CANCELLED, "ended before it began");
+            return Some(ok());
+        }
+        self.keep_notes();
+        let Some([first, frames, at]) = self.notes.take() else {
+            return Some(match self.open {
+                None => not_open(),
+                Some(_) => refused(TONEWOOD_CODE_NOT_ARMED, "no notes are being recorded"),
+            });
+        };
+        // So that the status is current when the app sees the answer.
+        self.publish();
+        self.shared.events.push(TonewoodEvent {
+            value2: at,
+            ..event(
+                TONEWOOD_EVENT_RESULT,
+                id,
+                TONEWOOD_CODE_OK,
+                [first, frames],
+                "",
+            )
+        });
+        None
+    }
+
+    /// Takes what was played on keys since [`Command::StartNotes`], if they are
+    /// being recorded, before it is gone with the device.
+    fn keep_notes(&mut self) {
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        let latency = open.latency;
+        let Some(since) = open.notes_since.take() else {
+            return;
+        };
+        let Some(kept) = open.device.controller().retrospective() else {
+            return;
+        };
+        let all = kept.take_midi(since);
+        let played = Played {
+            start: 0,
+            frames: all.frames,
+            position: None,
+        };
+        let keys = KeptKeys::of(&all, &played, latency);
+        *(self.shared.recorded.lock()).unwrap_or_else(PoisonError::into_inner) = keys;
+        // From where the transport began to move.
+        let mut moving = all.spans.iter().filter(|s| s.position.is_some());
+        self.notes = Some([0; 3]);
+        if let Some((first, at)) = moving.next().and_then(|s| Some((*s, s.position?))) {
+            let last = moving.next_back().unwrap_or(&first);
+            let frames = last.start + last.frames - first.start;
+            self.notes = Some([first.start as u64, frames as u64, at]);
+        }
     }
 
     fn punch_out(&mut self) -> Outcome {

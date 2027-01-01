@@ -80,6 +80,10 @@ fn the_session_callback_does_not_allocate() {
             416 => assert!(ctl.count_in_frames() > 0),
             430 => assert!(ctl.status().recording),
             440 => ctl.punch_out().expect("punch out again"),
+            // As for notes: counted in, without a take.
+            442 => ctl.stop().expect("stop once more"),
+            444 => ctl.start_counted(20_000, 3_000).expect("start notes"),
+            445 => assert!(ctl.count_in_frames() > 0),
             450 => ctl.faults().overload(),
             500 => ctl.faults().raise(Fault::IoStopped),
             _ => {}
