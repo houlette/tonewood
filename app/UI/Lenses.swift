@@ -218,22 +218,64 @@ struct SculptView: View {
             }
             .frame(height: 24)
             Theme.border.frame(height: 1)
-            HStack(spacing: 0) {
-                VStack(spacing: 0) {
-                    ForEach(model.parts) { part in
-                        PartHeader(part: part, model: model)
-                    }
-                }
-                .frame(width: Self.headerWidth)
-                TimelineCanvas(model: model)
-                    .overlay { ChosenBars(model: model) }
-                    .overlay { RecordingNames(model: model) }
-                    .overlay { SmartCursor(model: model) }
+            GeometryReader { space in
+                rows(available: Double(space.size.height))
             }
         }
         .background(Theme.surface)
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.border))
+    }
+}
+
+extension SculptView {
+    /// The parts, and under those that are open their lanes. They scroll once
+    /// they are too many to show.
+    private func rows(available: Double) -> some View {
+        let rows = model.rows(available: available)
+        let height = model.height(available: available)
+        return ScrollViewReader { scroll in
+            ScrollView(.vertical) {
+                HStack(spacing: 0) {
+                    VStack(spacing: 0) {
+                        ForEach(rows) { row in
+                            header(of: row).frame(height: row.height)
+                        }
+                    }
+                    .frame(width: Self.headerWidth)
+                    TimelineCanvas(model: model)
+                        .overlay { ChosenBars(model: model) }
+                        .overlay { RecordingNames(model: model, rows: rows) }
+                        .overlay { SmartCursor(model: model, rows: rows) }
+                        .overlay(alignment: .topLeading) {
+                            ForEach(rows.filter { $0.id == .tools($0.part.id) }) { row in
+                                PairBlend(part: row.part, model: model)
+                                    .frame(height: row.height)
+                                    .offset(y: row.top)
+                            }
+                        }
+                }
+                .frame(height: height)
+            }
+            // One that takes up room would put the bars out of line.
+            .scrollIndicators(.hidden)
+            .scrollDisabled(height <= available)
+            .onChange(of: model.openParts) { old, new in
+                // All of what was opened, or as much as there is room for.
+                guard let part = new.subtracting(old).first else { return }
+                withAnimation { scroll.scrollTo(TimelineRow.ID.tools(part)) }
+            }
+        }
+    }
+
+    @ViewBuilder private func header(of row: TimelineRow) -> some View {
+        switch row.id {
+        case .part: PartHeader(part: row.part, model: model)
+        case .lane:
+            if let lane = row.lane { LaneHeader(lane: lane, part: row.part, model: model) }
+        case .loose: LooseHeader(part: row.part)
+        case .tools: LaneAdder(part: row.part, model: model)
+        }
     }
 }
 
@@ -343,14 +385,21 @@ private struct Ruler: View {
 /// The words on the timeline: Metal draws only rectangles.
 private struct RecordingNames: View {
     var model: AppModel
+    var rows: [TimelineRow]
+
+    private var parts: [TimelineRow] { rows.filter { $0.id == .part($0.part.id) } }
+
+    /// The lanes of open parts have no names on them, only beside them.
+    private func inPart(_ block: RecordingBlock, _ row: TimelineRow) -> Bool {
+        block.part == row.part.id && !block.isInLane
+    }
 
     var body: some View {
         GeometryReader { space in
-            let lane = Double(space.size.height) / Double(max(1, model.parts.count))
             let timeline = Timeline(width: Double(space.size.width), height: 0, start: model.viewStart)
             ZStack(alignment: .topLeading) {
-                ForEach(Array(model.parts.enumerated()), id: \.element.id) { index, part in
-                    let top = lane * Double(index)
+                ForEach(parts) { row in
+                    let (part, top, lane) = (row.part, row.top, row.height)
                     if model.song != nil, !model.hasRecordings(part) {
                         Text("Nothing recorded yet")
                             .font(.system(size: 12))
@@ -374,7 +423,7 @@ private struct RecordingNames: View {
                             .accessibilityLabel("\(part.name): \(state)")
                             .zIndex(1)
                     }
-                    ForEach(model.recordings.filter { $0.part == part.id }) { block in
+                    ForEach(model.recordings.filter { inPart($0, row) }) { block in
                         // The name stays in view as its block goes out of it.
                         let left = max(0, timeline.x(ofBar: block.from))
                         let right = min(timeline.width, timeline.x(ofBar: block.to))
@@ -383,7 +432,7 @@ private struct RecordingNames: View {
                                 .offset(x: left, y: top + Timeline.blockInset)
                         }
                     }
-                    ForEach(model.playedNotes.filter { $0.part == part.id }) { block in
+                    ForEach(model.playedNotes.filter { $0.part == part.id && !$0.isInLane }) { block in
                         let left = max(0, timeline.x(ofBar: block.from))
                         let right = min(timeline.width, timeline.x(ofBar: block.to))
                         if left < right {
@@ -456,7 +505,10 @@ private struct PartHeader: View {
                 .accessibilityLabel(part.name)
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 layout {
-                    name.allowsHitTesting(false).accessibilityHidden(true)
+                    HStack(spacing: 6) {
+                        name.allowsHitTesting(false).accessibilityHidden(true)
+                        if model.song != nil { lanes }
+                    }
                     if model.song != nil {
                         // Only unseen, so that the keyboard and VoiceOver get to them.
                         controls(withLevel: twoLines).opacity(showsControls ? 1 : 0)
@@ -480,6 +532,24 @@ private struct PartHeader: View {
             Text(part.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
             Spacer(minLength: 0)
         }
+    }
+
+    private var lanes: some View {
+        let (open, count) = (model.showsLanes(of: part), model.lanes(of: part).count)
+        return Button("\(open ? "▾" : "▸")\(count > 0 ? " \(count)" : "")") { model.toggleLanes(of: part) }
+            .buttonStyle(.plain)
+            .font(.system(size: 12))
+            .monospacedDigit()
+            .foregroundStyle(Theme.faint)
+            .frame(minWidth: 22, minHeight: 17, alignment: .trailing)
+            .contentShape(Rectangle())
+            .help(
+                open
+                    ? "Hide the lanes of \(part.name)"
+                    : count > 0
+                        ? "Show the \(count) lane\(count == 1 ? "" : "s") of \(part.name)"
+                        : "Give \(part.name) lanes, for its voices or microphones")
+            .accessibilityLabel("\(open ? "Hide" : "Show") the lanes of \(part.name)")
     }
 
     private func controls(withLevel: Bool) -> some View {

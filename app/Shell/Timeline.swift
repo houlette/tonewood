@@ -56,16 +56,22 @@ public struct Timeline: Equatable {
     /// the first bar that shows, and `page` has all that do.
     func background(
         beatsInBars: [Int], parts: [BandPart], selected: BandPart.ID, page: TimelinePage? = nil,
-        blocks: [RecordingBlock] = [], notes: [NoteBlock] = [], waveforms: [UInt64: Waveform] = [:]
+        blocks: [RecordingBlock] = [], notes: [NoteBlock] = [], waveforms: [UInt64: Waveform] = [:],
+        open: [BandPart.ID: OpenLanes] = [:]
     ) -> [Quad] {
-        let lane = height / Double(max(1, parts.count))
+        let rows = TimelineRow.all(parts, open: open, height: height)
         var quads: [Quad] = []
-        for (index, part) in parts.enumerated() {
-            let y = lane * Double(index)
-            if part.id == selected {
-                quads.append(Quad(x: 0, y: y, width: width, height: lane, color: rgba(part.color, 0.08)))
+        for row in rows {
+            if case .part = row.id {
+            } else {
+                quads.append(Quad(x: 0, y: row.top, width: width, height: row.height, color: rgba(0x0D0B09, 0.5)))
             }
-            quads.append(Quad(x: 0, y: y + lane - 1, width: width, height: 1, color: rgba(0xFFF4E6, 0.1)))
+            if row.part.id == selected {
+                quads.append(
+                    Quad(x: 0, y: row.top, width: width, height: row.height, color: rgba(row.part.color, 0.08)))
+            }
+            quads.append(
+                Quad(x: 0, y: row.top + row.height - 1, width: width, height: 1, color: rgba(0xFFF4E6, 0.1)))
         }
         for (index, beats) in beatsInBars.enumerated() {
             for beat in 0..<max(1, beats) {
@@ -78,12 +84,12 @@ public struct Timeline: Equatable {
         }
         guard let page else { return quads }
         for block in blocks {
-            guard let index = parts.firstIndex(where: { $0.id == block.part }) else { continue }
-            draw(block, of: parts[index], top: lane * Double(index), lane: lane, page, waveforms, &quads)
+            guard let row = rows.first(where: { $0.id == block.row }) else { continue }
+            draw(block, of: row.part, top: row.top, lane: row.height, page, waveforms, &quads)
         }
         for block in notes {
-            guard let index = parts.firstIndex(where: { $0.id == block.part }) else { continue }
-            draw(block, of: parts[index], top: lane * Double(index), lane: lane, &quads)
+            guard let row = rows.first(where: { $0.id == block.row }) else { continue }
+            draw(block, of: row.part, top: row.top, lane: row.height, &quads)
         }
         return quads
     }
@@ -127,7 +133,8 @@ public struct Timeline: Equatable {
         let outerRight = to <= width && block.end <= page.end ? right : width + beyond
         let (y, wide) = (top + Self.blockInset, outerRight - outerLeft)
         let tall = max(0, lane - 2 * Self.blockInset - 1)
-        let name = block.title.isEmpty ? 0 : min(tall, Self.nameHeight)
+        // A lane's own name is beside it.
+        let name = block.title.isEmpty || block.inLane != nil ? 0 : min(tall, Self.nameHeight)
         // Amber warns, like everywhere.
         let edge = rgba(block.problem == nil ? color : 0xF7BD27, 1)
         let radius = min(Self.blockRadius, wide / 2, tall / 2)

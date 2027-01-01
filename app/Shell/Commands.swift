@@ -10,7 +10,8 @@ public struct Command: Equatable, Identifiable {
         case announce(SectionCues)
         case words(SongSection.ID), slow(SongSection.ID), newArrangement, nextArrangement
         /// To the recording at the playhead.
-        case nudge(AppModel.Nudge)
+        case nudge(AppModel.Nudge), toLane(PartLane.ID)
+        case lanes(BandPart.ID)
         /// Of the part being edited.
         case showInstrument, instrument(InstrumentChange)
     }
@@ -28,7 +29,10 @@ public struct Command: Equatable, Identifiable {
     public var id: String { "\(title) \(action)" }
 
     /// Those for a song with these parts and sections.
-    public static func all(parts: [BandPart], sections: [SongSection] = [], arrangements: Int = 1) -> [Command] {
+    /// `lanes` are those of the part being edited.
+    public static func all(
+        parts: [BandPart], sections: [SongSection] = [], arrangements: Int = 1, lanes: [PartLane] = []
+    ) -> [Command] {
         let edits = parts.map {
             Command(title: "Edit \($0.name)", words: "open select", action: .edit($0.id), isCommon: false)
         }
@@ -44,6 +48,7 @@ public struct Command: Equatable, Identifiable {
                 ("Move \(part.name) to the right", "pan stage", .step(part.id, .right)),
                 ("Move \(part.name) closer", "front forward dry distance stage", .step(part.id, .closer)),
                 ("Move \(part.name) further back", "room reverb wet distance stage", .step(part.id, .back)),
+                ("Show or hide the lanes of \(part.name)", "open layers voices mics stack", .lanes(part.id)),
             ].map { Command(title: $0, words: $1, action: $2, isCommon: false) }
         }
         let jumps = sections.map { section in
@@ -90,7 +95,12 @@ public struct Command: Equatable, Identifiable {
                     title: "Switch to the next arrangement", words: "compare a b version", action: .nextArrangement,
                     isCommon: false)
             ] : []
-        return fixed + recording + InstrumentChange.commands + kinds + rooms + others + jumps + changes + punches + edits + mixes
+        let moves = lanes.map {
+            Command(
+                title: "Move the recording to \($0.name)", words: "lane take clip voice mic", action: .toLane($0.id),
+                isCommon: false)
+        }
+        return fixed + recording + moves + InstrumentChange.commands + kinds + rooms + others + jumps + changes + punches + edits + mixes
     }
 
     /// Of the part being edited, at the playhead.
@@ -194,8 +204,10 @@ public struct Palette: Equatable {
     public private(set) var index = 0
     private let commands: [Command]
 
-    public init(parts: [BandPart], sections: [SongSection] = [], arrangements: Int = 1) {
-        commands = Command.all(parts: parts, sections: sections, arrangements: arrangements)
+    public init(
+        parts: [BandPart], sections: [SongSection] = [], arrangements: Int = 1, lanes: [PartLane] = []
+    ) {
+        commands = Command.all(parts: parts, sections: sections, arrangements: arrangements, lanes: lanes)
     }
 
     public var found: [Command] { Command.matching(query, in: commands) }

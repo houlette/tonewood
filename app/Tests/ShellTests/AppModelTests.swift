@@ -2183,6 +2183,110 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.recordings.map(\.from), [0])
     }
 
+    func testRecordingsAreSortedIntoLanes() async throws {
+        let model = try makeModel()
+        model.openSong(at: try await recordedSong("Stacked", rates: [48_000]))
+        try await wait(model, "opened") { model.song != nil }
+        let vocals = model.parts[0]
+        let lanes = { model.lanes(of: vocals) }
+        let clip = { try XCTUnwrap(model.song?.clips.first) }
+        let block = { (row: TimelineRow.ID) in try XCTUnwrap(model.recordings.first { $0.row == row }) }
+        XCTAssertEqual(model.laneIdeas(for: vocals).first?.voice, .lead)
+        XCTAssertEqual(lanes(), [])
+        let before = model.song
+
+        // Two doubles go to the sides by themselves.
+        for _ in 0..<2 { model.addLane("Double", voice: .double, to: vocals) }
+        XCTAssertNil(model.message)
+        XCTAssertTrue(model.showsLanes(of: vocals))
+        XCTAssertEqual(lanes().map(\.name), ["Double", "Double 2"])
+        XCTAssertEqual(lanes().map(\.placeText), ["80% left", "80% right"])
+        XCTAssertNil(model.pair(in: vocals), "voices have a slider each")
+        model.setVoice(nil, of: lanes()[1])
+        XCTAssertEqual(lanes().map(\.placeText), ["Middle", "Middle"])
+        model.undo()
+        model.rename(lanes()[0], to: " Low double ")
+        XCTAssertEqual(lanes()[0].name, "Low double")
+
+        // The recording moves over, stays where it was in time, and back.
+        let at = try clip().at
+        XCTAssertNotNil(at)
+        let move = try XCTUnwrap(model.laneMoves(of: try block(.loose(vocals.id))).first)
+        model.move(move, to: lanes()[1])
+        XCTAssertEqual(try clip().lane, lanes()[1].id)
+        XCTAssertEqual(try clip().at, at)
+        XCTAssertEqual(model.undoLabel, "Moved Take 3000 to Double 2")
+        XCTAssertEqual(lanes().map(\.isEmpty), [true, false])
+        XCTAssertNil(model.recordings.first { $0.row == .loose(vocals.id) })
+        XCTAssertEqual(try block(.lane(lanes()[1].id)).from, try block(.part(vocals.id)).from)
+
+        // It is not put into the part a second time.
+        XCTAssertEqual(model.takes.first?.inLane, "Double 2")
+        let song = model.song
+        model.choose(take: try clip().take)
+        XCTAssertEqual(model.song, song)
+        XCTAssertTrue(model.message?.contains("Double 2") == true, model.message ?? "nothing said")
+
+        // A slider's way is one step to undo.
+        model.holdLevel(true)
+        for share in [110.0, 131, 149] { model.moveShare(of: lanes()[1], to: share) }
+        model.holdLevel(false)
+        XCTAssertEqual(lanes()[1].shareText, "150%")
+        model.undo()
+        XCTAssertEqual(lanes()[1].share, 100)
+
+        // With the cursor in its lane it is trimmed there.
+        let timeline = Timeline(width: 1200, height: model.height(available: 600))
+        let row = try XCTUnwrap(model.rows(available: 600).first { $0.id == .lane(lanes()[1].id) })
+        let grip = try XCTUnwrap(model.grip(atX: 97, y: row.top + 20, on: timeline))
+        XCTAssertEqual(grip.handle, .end)
+        model.drag(grip, from: (97, row.top + 20), to: (72, row.top + 20), on: timeline)
+        XCTAssertTrue(model.held?.block.isInLane == true)
+        model.letGo()
+        XCTAssertEqual(try block(.lane(lanes()[1].id)).to, 0.75, accuracy: 1e-6)
+        XCTAssertEqual(try clip().lane, lanes()[1].id)
+        model.undo()
+
+        // A lane goes without what is in it.
+        model.remove(lanes()[1])
+        XCTAssertEqual(lanes().count, 1)
+        XCTAssertNil(try clip().lane)
+        XCTAssertEqual(try clip().at, at)
+        model.undo()
+        XCTAssertEqual(try clip().lane, lanes()[1].id)
+
+        // From Cmd+K, and to a lane made for it.
+        model.run(.toLane(lanes()[0].id))
+        XCTAssertEqual(try clip().lane, lanes()[0].id)
+        let there = try XCTUnwrap(model.laneMoves(of: try block(.part(vocals.id))).first)
+        model.moveToNewLane(there)
+        XCTAssertEqual(lanes().last?.name, "Take 3000")
+        XCTAssertEqual(try clip().lane, lanes().last?.id)
+        model.run(.lanes(vocals.id))
+        XCTAssertFalse(model.recordings.contains(where: \.isInLane))
+        while model.undoLabel != nil, model.song != before { model.undo() }
+        XCTAssertEqual(model.song, before)
+    }
+
+    func testTwoMicrophonesAreBlendedWithOneSlider() async throws {
+        let model = try makeModel()
+        model.newSong(at: try songURL("Blend"))
+        try await wait(model, "made") { model.song != nil }
+        let guitar = model.parts[1]
+        for idea in model.laneIdeas(for: guitar).prefix(2) { model.addLane(idea.name, to: guitar) }
+        let pair = try XCTUnwrap(model.pair(in: guitar))
+        XCTAssertEqual([pair.one.name, pair.other.name], ["Neck mic", "Body mic"])
+        XCTAssertEqual(model.balance(of: guitar), 50)
+        model.holdLevel(true)
+        for value in [60.0, 75, 80.4] { model.moveBalance(of: guitar, to: value) }
+        model.holdLevel(false)
+        XCTAssertEqual(model.balance(of: guitar), 80, accuracy: 1e-9)
+        XCTAssertEqual(model.lanes(of: guitar).map(\.share), [40, 160])
+        model.undo()
+        XCTAssertEqual(model.balance(of: guitar), 50)
+        XCTAssertEqual(model.lanes(of: guitar).count, 2)
+    }
+
     func testTheRecordingAtThePlayheadIsChangedFromTheKeyboard() async throws {
         let model = try makeModel()
         model.nudge(.split)

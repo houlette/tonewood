@@ -20,9 +20,13 @@ public struct Song: Decodable, Equatable {
         public var description: String { "\(beats)/\(unit)" }
     }
 
-    public struct Named: Decodable, Equatable {
+    public struct Lane: Decodable, Equatable {
         public var id: UInt64
         public var name: String
+        /// In thousandths of twice as much as was recorded.
+        public var blend = 500
+        /// Left out if it is none.
+        public var voice: String?
     }
 
     public struct Part: Decodable, Equatable {
@@ -38,7 +42,7 @@ public struct Song: Decodable, Equatable {
         /// Left out while empty, as is `makeRoom`.
         public var effects: [Effect]?
         public var makeRoom: [MakeRoom]?
-        public var lanes: [Named]?
+        public var lanes: [Lane]?
         /// What plays its notes; left out if there is none.
         public var instrument: Instrument?
     }
@@ -93,6 +97,22 @@ public struct Song: Decodable, Equatable {
         public var gainCentiDb: Int
         public var fadeInFrames: Int64
         public var fadeOutFrames: Int64
+        /// Left out in none.
+        public var lane: UInt64?
+        public var at: Place?
+    }
+
+    /// Ticks from the start of a section, or without one of the song.
+    public struct Place: Decodable, Equatable {
+        public var section: UInt64?
+        public var tick: Int
+    }
+
+    /// Of notes played on a keyboard, what the app uses.
+    public struct NoteClip: Decodable, Equatable {
+        public var id: UInt64
+        public var part: UInt64
+        public var lane: UInt64?
     }
 
     /// A recording.
@@ -164,6 +184,8 @@ public struct Song: Decodable, Equatable {
     public var studioRoom: String?
     public var clips: [Clip]
     public var takes: [Take]
+    /// Left out while empty.
+    public var noteClips: [NoteClip]?
 
     /// Quarter notes a minute, without needless decimals.
     public var tempo: String { Self.tempo(tempoMilliBpm) }
@@ -328,6 +350,7 @@ public final class SongFile: @unchecked Sendable {
         struct NoteClip: Decodable, Equatable {
             var id: UInt64
             var part: UInt64
+            var lane: UInt64?
             var start: Int64
             var end: Int64
             /// Each its start, its end and its key; 60 is middle C.
@@ -338,6 +361,13 @@ public final class SongFile: @unchecked Sendable {
         var clips: [Clip]
         var noteClips: [NoteClip] = []
         var takes: [Take] = []
+        var lanes: [Lane] = []
+
+        /// Where a lane is within its part, in thousandths.
+        struct Lane: Decodable, Equatable {
+            var id: UInt64
+            var pan: Int
+        }
     }
 
     static let layoutRate = Double(TONEWOOD_LAYOUT_RATE)
@@ -395,17 +425,23 @@ public final class SongFile: @unchecked Sendable {
         self.edit(edit, edit.operations)
     }
 
+    func edit(_ edit: LaneEdit) -> Problem? { apply(edit.operations, edit.label, edit.gesture) }
+
     /// `edit` as other `operations`, which do more than its own.
     func edit(_ edit: SongEdit, _ operations: [[String: Any]]) -> Problem? {
+        apply(operations, edit.label, edit.gesture)
+    }
+
+    private func apply(_ operations: [[String: Any]], _ label: String, _ gesture: String?) -> Problem? {
         guard let data = try? JSONSerialization.data(withJSONObject: operations) else {
             return Problem(code: TONEWOOD_SONG_BAD_ARGUMENT, text: "")
         }
         let operations = String(decoding: data, as: UTF8.self)
         return Self.problem {
-            if let gesture = edit.gesture {
-                tonewood_song_drag(handle, gesture, edit.label, operations, $0)
+            if let gesture {
+                tonewood_song_drag(handle, gesture, label, operations, $0)
             } else {
-                tonewood_song_edit(handle, edit.label, operations, $0)
+                tonewood_song_edit(handle, label, operations, $0)
             }
         }
     }

@@ -337,8 +337,9 @@ pub fn homes_of(song: &Song, take: Id) -> Vec<Home> {
     if take.home.is_some() {
         return take.homes().cloned().collect();
     }
-    let mut clips = song.clips.iter();
-    let clip = clips.find(|c| c.take == take.id && c.lane.is_none());
+    // In a lane only if it is nowhere else.
+    let clips = song.clips.iter().filter(|c| c.take == take.id);
+    let clip = clips.min_by_key(|c| c.lane.is_some());
     let home = clip.map(|clip| Home {
         part: clip.part,
         at: clip.at.clone(),

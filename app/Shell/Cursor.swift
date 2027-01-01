@@ -78,21 +78,25 @@ extension Timeline {
 
     /// What there is to take hold of at a point, over lanes as `background`
     /// draws them.
-    func grip(atX x: Double, y: Double, parts: [BandPart], blocks: [RecordingBlock], page: TimelinePage) -> Grip? {
-        let lane = height / Double(max(1, parts.count))
-        guard x >= 0, x < width, y >= 0, y < height, lane > 0 else { return nil }
-        let part = parts[min(parts.count - 1, Int(y / lane))]
-        let (top, tall) = (y - Double(Int(y / lane)) * lane - Self.blockInset, lane - 2 * Self.blockInset)
+    func grip(
+        atX x: Double, y: Double, parts: [BandPart], blocks: [RecordingBlock], page: TimelinePage,
+        open: [BandPart.ID: OpenLanes] = [:]
+    ) -> Grip? {
+        guard x >= 0, x < width, y >= 0, y < height,
+            let row = TimelineRow.all(parts, open: open, height: height).last(where: { $0.top <= y })
+        else { return nil }
+        let (top, tall) = (y - row.top - Self.blockInset, row.height - 2 * Self.blockInset)
         guard top >= 0, top < tall else { return nil }
         // The last lies on top.
         let under = blocks.last { block in
-            block.part == part.id && x >= self.x(ofBar: block.from) && x < self.x(ofBar: block.to)
+            block.row == row.id && x >= self.x(ofBar: block.from) && x < self.x(ofBar: block.to)
         }
         guard let block = under else { return nil }
         let (left, right) = (self.x(ofBar: block.from), self.x(ofBar: block.to))
         // Some of a short one is left to move it by.
         let edge = min(Self.edge, (right - left) / 4)
-        let corner = top < Self.nameHeight
+        // A lane is too low for it to be as tall as in a part.
+        let corner = top < (block.inLane == nil ? Self.nameHeight : tall / 2)
         let handle: Grip.Handle =
             if x < left + edge, block.start >= page.start {
                 corner ? .fadeIn : .start
@@ -109,20 +113,22 @@ extension Timeline {
 
 extension Timeline {
     /// Where to show what `grip` has hold of: left, top, width and height.
-    public func mark(of grip: Grip, parts: [BandPart]) -> (x: Double, y: Double, width: Double, height: Double)? {
-        guard let index = parts.firstIndex(where: { $0.id == grip.block.part }) else { return nil }
-        let lane = height / Double(parts.count)
-        let (top, tall) = (lane * Double(index) + Self.blockInset, max(0, lane - 2 * Self.blockInset - 1))
+    public func mark(
+        of grip: Grip, in rows: [TimelineRow]
+    ) -> (x: Double, y: Double, width: Double, height: Double)? {
+        guard let row = rows.first(where: { $0.id == grip.block.row }) else { return nil }
+        let (top, tall) = (row.top + Self.blockInset, max(0, row.height - 2 * Self.blockInset - 1))
         let (left, right) = (x(ofBar: grip.block.from), x(ofBar: grip.block.to))
         let (from, to) = (max(0, left), min(width, right))
         guard from < to else { return nil }
         let edge = min(Self.edge, (right - left) / 4)
+        let corner = grip.block.inLane == nil ? min(tall, Self.nameHeight) : tall / 2
         return switch grip.handle {
         case .move: nil
         case .start: (from, top, 3, tall)
         case .end: (to - 3, top, 3, tall)
-        case .fadeIn: (from, top, edge, min(tall, Self.nameHeight))
-        case .fadeOut: (to - edge, top, edge, min(tall, Self.nameHeight))
+        case .fadeIn: (from, top, edge, corner)
+        case .fadeOut: (to - edge, top, edge, corner)
         case .level: (from, top + Self.middle(ofBlock: tall) - 1, to - from, 2)
         }
     }
@@ -168,7 +174,7 @@ extension AppModel {
     /// What the cursor would take hold of there. None while recording.
     public func grip(atX x: Double, y: Double, on timeline: Timeline) -> Grip? {
         guard recording == .off, let page = shownPage else { return nil }
-        return timeline.grip(atX: x, y: y, parts: parts, blocks: recordings, page: page)
+        return timeline.grip(atX: x, y: y, parts: parts, blocks: recordings, page: page, open: openLanes)
     }
 
     /// The button is held and the cursor has gone from one point to another.
@@ -259,7 +265,9 @@ extension AppModel {
     /// What a drag has hold of, as it looks now.
     public var held: Grip? {
         guard let shaping, !shaping.givenUp else { return nil }
-        let block = recordings.first { $0.id == shaping.grip.block.id }
+        let block = recordings.first {
+            $0.id == shaping.grip.block.id && $0.row == shaping.grip.block.row
+        }
         return Grip(handle: shaping.grip.handle, block: block ?? shaping.grip.block)
     }
 
@@ -273,7 +281,7 @@ extension AppModel {
         let frame = page.frame(atBar: playhead)
         // The first frame of one that begins just there is in it.
         let block = blocks(on: page).last { block in
-            block.part == part.id && block.start <= frame + 2 && block.end > frame + 2
+            block.row == .part(part.id) && block.start <= frame + 2 && block.end > frame + 2
         }
         return block.map { ($0, page, playhead) }
     }

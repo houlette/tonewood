@@ -15,7 +15,7 @@ final class LogicTests: XCTestCase {
             [
                 "Edit Drums", "Mute Drums", "Unmute Drums", "Solo Drums", "Stop soloing Drums", "Turn up Drums",
                 "Turn down Drums", "Move Drums to the left", "Move Drums to the right", "Move Drums closer",
-                "Move Drums further back",
+                "Move Drums further back", "Show or hide the lanes of Drums",
             ])
         XCTAssertEqual(titles("vocal plate"), ["Use the warm vocal plate"])
         XCTAssertEqual(titles("pan the bass left"), ["Move Bass to the left"])
@@ -261,6 +261,75 @@ final class LogicTests: XCTestCase {
             song: song, layout: .init(sections: [], clips: [.init(id: 20, start: 0, end: 1e9)]),
             page: slowingPage(from: 96_000), waveforms: [:])
         XCTAssertEqual(later.map { [$0.from, $0.to] }, [[0, 12]])
+    }
+
+    func testRowsShareTheHeightUntilLanesNeedIt() {
+        let parts = BandPart.ofNewSong
+        let lane = { (id: UInt64) in
+            PartLane(id: id, part: parts[1].id, name: "\(id)", share: 100, pan: 0, isEmpty: true)
+        }
+        XCTAssertEqual(TimelineRow.height(of: parts, open: [:], available: 130), 130, "parts always fit")
+        XCTAssertEqual(TimelineRow.all(parts, open: [:], height: 600).map(\.top), [0, 100, 200, 300, 400, 500])
+        let open = [parts[1].id: OpenLanes(lanes: [lane(50), lane(51)], hasLoose: true)]
+        // Room for all of them, then for parts at their least, then for less.
+        for available in [900.0, 400, 216, 130] {
+            let height = TimelineRow.height(of: parts, open: open, available: available)
+            let rows = TimelineRow.all(parts, open: open, height: height)
+            XCTAssertEqual(
+                rows.map(\.id),
+                [
+                    .part(1), .part(2), .lane(50), .lane(51), .loose(2), .tools(2), .part(3), .part(4), .part(5),
+                    .part(6),
+                ])
+            for (row, next) in zip(rows, rows.dropFirst()) {
+                XCTAssertEqual(row.top + row.height, next.top, accuracy: 1e-9)
+            }
+            XCTAssertEqual(rows.last.map { $0.top + $0.height } ?? 0, height, accuracy: 1e-9)
+            XCTAssertGreaterThanOrEqual(rows[0].height, min(36, available / 6) - 1e-9)
+        }
+        XCTAssertEqual(TimelineRow.height(of: parts, open: open, available: 900), 900)
+        XCTAssertEqual(TimelineRow.height(of: parts, open: open, available: 300), 336)
+    }
+
+    func testAnOpenPartShowsItsRecordingsAgainInTheirLanes() throws {
+        var clips = [clip(20, take: 10), clip(21, take: 11), clip(22, take: 12)]
+        (clips[0].lane, clips[1].lane) = (50, 51)
+        let song = recordedSong(clips)
+        let layout = SongFile.Layout(
+            sections: [], clips: (20..<23).map { .init(id: $0, start: 96_000, end: 192_000) })
+        let closed = RecordingBlock.all(song: song, layout: layout, page: slowingPage(), waveforms: [:])
+        XCTAssertEqual(closed.map(\.title), ["Take 10 and 2 more"])
+        let blocks = RecordingBlock.all(song: song, layout: layout, page: slowingPage(), waveforms: [:], open: [1])
+        XCTAssertEqual(blocks.map(\.row), [.part(1), .loose(1), .lane(50), .lane(51)])
+        XCTAssertEqual(blocks.map(\.title), ["Take 10 and 2 more", "Take 12", "Take 10", "Take 11"])
+
+        // The cursor takes hold of all of them in the part, and of one in its lane.
+        let parts = BandPart.all(in: song.parts)
+        let lanes = [50, 51].map { PartLane(id: $0, part: 1, name: "", share: 100, pan: 0, isEmpty: false) }
+        let open = [UInt64(1): OpenLanes(lanes: lanes, hasLoose: true)]
+        let timeline = Timeline(width: 1200, height: 320)
+        let grip = { (x: Double, y: Double) in
+            timeline.grip(atX: x, y: y, parts: parts, blocks: blocks, page: self.slowingPage(), open: open)
+        }
+        XCTAssertEqual(grip(150, 90)?.block.clips.count, 3)
+        XCTAssertEqual(grip(150, 115)?.block.clips.map(\.id), [20])
+        XCTAssertEqual(grip(150, 145)?.block.clips.map(\.id), [21])
+        XCTAssertEqual(grip(150, 175)?.block.clips.map(\.id), [22])
+        XCTAssertNil(grip(150, 205), "where lanes are added")
+        XCTAssertEqual(grip(102, 107)?.handle, .fadeIn)
+        XCTAssertEqual(grip(102, 122)?.handle, .start)
+        // Each is drawn inside its own row.
+        let beats = Array(repeating: 4, count: 12)
+        for (index, top) in [(1, 160.0), (2, 100), (3, 130)] {
+            let empty = timeline.background(beatsInBars: beats, parts: parts, selected: 9, page: slowingPage(), open: open)
+            let drawn = timeline.background(
+                beatsInBars: beats, parts: parts, selected: 9, page: slowingPage(), blocks: [blocks[index]], open: open)
+            XCTAssertGreaterThan(drawn.count, empty.count)
+            for quad in drawn[empty.count...] {
+                XCTAssertGreaterThanOrEqual(Double(quad.frame.y), top)
+                XCTAssertLessThanOrEqual(Double(quad.frame.y + quad.frame.w), top + 30)
+            }
+        }
     }
 
     func testNotesAreDrawnInTheirLaneByHeight() throws {

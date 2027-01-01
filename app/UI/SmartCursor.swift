@@ -7,6 +7,7 @@ import TonewoodShell
 /// the rest moves.
 struct SmartCursor: View {
     var model: AppModel
+    var rows: [TimelineRow]
     /// Where the cursor is, and what is under it.
     @State private var place: CGPoint?
     @State private var under: Grip?
@@ -24,7 +25,7 @@ struct SmartCursor: View {
                 width: Double(space.size.width), height: Double(space.size.height), start: model.viewStart)
             ZStack(alignment: .topLeading) {
                 Color.clear
-                if let grip = model.held ?? under, let mark = timeline.mark(of: grip, parts: model.parts) {
+                if let grip = model.held ?? under, let mark = timeline.mark(of: grip, in: rows) {
                     Theme.selected.opacity(0.9)
                         .frame(width: mark.width, height: mark.height)
                         .offset(x: mark.x, y: mark.y)
@@ -65,9 +66,9 @@ struct SmartCursor: View {
             )
             .simultaneousGesture(
                 SpatialTapGesture().onEnded { tap in
-                    let lane = timeline.height / Double(max(1, model.parts.count))
-                    let index = Int(Double(tap.location.y) / max(1, lane))
-                    if model.parts.indices.contains(index) { model.selectedPart = model.parts[index].id }
+                    if let row = rows.last(where: { $0.top <= Double(tap.location.y) }) {
+                        model.selectedPart = row.part.id
+                    }
                 }
             )
             .contextMenu {
@@ -91,7 +92,7 @@ struct SmartCursor: View {
     /// Takes over once the hint no longer shows by itself.
     private var tooltip: String {
         guard text == nil, model.held == nil, let under else { return "" }
-        let more = under.handle == .move ? ". Right-click to split it or take it out." : ""
+        let more = under.handle == .move ? ". Right-click to split it, take it out or move it to a lane." : ""
         return "\(under.block.title): \(under.hint)\(more)"
     }
 
@@ -137,5 +138,21 @@ struct SmartCursor: View {
     @ViewBuilder private func menu(for block: RecordingBlock, at x: Double, on timeline: Timeline) -> some View {
         Button("Split \(block.title) Here") { model.split(block, atX: x, on: timeline) }
         Button("Take Out \(block.title)") { model.takeOut(block) }
+        Divider()
+        // One by one, as those that sound together are one block.
+        ForEach(model.laneMoves(of: block)) { move in
+            Menu("Move \(move.name) to a Lane") {
+                if let part = model.parts.first(where: { $0.id == block.part }) {
+                    ForEach(model.lanes(of: part).filter { $0.id != move.lane }) { lane in
+                        Button("Move to \(lane.name)") { model.move(move, to: lane) }
+                    }
+                }
+                Button("Move to a New Lane") { model.moveToNewLane(move) }
+                if move.lane != nil {
+                    Divider()
+                    Button("Take It Out of Its Lane") { model.move(move, to: nil) }
+                }
+            }
+        }
     }
 }

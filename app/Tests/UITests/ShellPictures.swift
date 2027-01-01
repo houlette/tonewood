@@ -224,6 +224,43 @@ final class ShellPictures: XCTestCase {
         XCTAssertFalse(model.takes.isEmpty)
         model.choose(bars: 3, to: 4)
         try save(RootView(model: model), "18-takes", size: CGSize(width: 1710, height: 1040))
+        // Lanes, with a recording in one and the rest in none.
+        model.forgetBars()
+        model.selectedPart = model.parts[1].id
+        model.addLane("Neck mic", to: model.parts[1])
+        model.addLane("Body mic", to: model.parts[1])
+        let guitar = try XCTUnwrap(model.recordings.first { $0.row == .part(model.parts[1].id) })
+        let mics = model.laneMoves(of: guitar)
+        XCTAssertEqual(mics.count, 2)
+        for (size, name) in [
+            (CGSize(width: 1710, height: 1040), "37-lanes-first-mic"), (CGSize(width: 1280, height: 720), "38-lanes-small"),
+        ] {
+            let count = model.lanes(of: model.parts[1]).filter { !$0.isEmpty }.count
+            model.move(mics[count], to: model.lanes(of: model.parts[1])[count])
+            XCTAssertEqual(model.lanes(of: model.parts[1]).filter { !$0.isEmpty }.count, count + 1)
+            XCTAssertEqual(model.takes.count, 2)
+            try save(RootView(model: model), name, size: size)
+        }
+        for voice in [Voice.lead, .double, .double, .high] { model.addLane(voice.title, voice: voice, to: model.parts[0]) }
+        model.renamingLane = model.lanes(of: model.parts[0])[3].id
+        for (name, size) in [
+            ("39-lanes-of-two-parts", CGSize(width: 1710, height: 1040)),
+            ("40-lanes-smallest", CGSize(width: 1100, height: 640)),
+        ] {
+            try save(RootView(model: model), name, size: size)
+        }
+        model.renamingLane = nil
+        if let renderer = TimelineRenderer() {
+            let tall = Int(model.height(available: 480))
+            let pixels = try draw(
+                model.background(of: Timeline(width: 1200, height: Double(tall))), with: renderer, width: 1200, height: tall)
+            try write(pixels.picture(), "41-lanes-timeline", to: folder)
+        }
+        for _ in 0..<8 { model.undo() }
+        for part in [model.parts[0], model.parts[1]] { model.toggleLanes(of: part) }
+        XCTAssertTrue(model.parts.allSatisfy { model.lanes(of: $0).isEmpty && !model.showsLanes(of: $0) })
+        model.selectedPart = try XCTUnwrap(model.recordings.first { $0.problem == nil }).part
+        model.choose(bars: 3, to: 4)
         // Its volume being changed by hand.
         let timeline = Timeline(width: 1200, height: 600)
         if let block = model.recordings.first {
