@@ -57,5 +57,6 @@ gh issue view <NUMBER> -R houlette/tonewood
 
 ## Model Selection for Claude Agents
 
+- **Opus:** planning, design decisions and reviewing difficult changes.
 - **Sonnet:** routine coding and execution tasks.
 - **Haiku:** basic administrative work.
