@@ -304,6 +304,9 @@ pub(crate) fn validate(song: &Song) -> Check {
         let low = if c.at.section.is_some() { -MAX_TICK } else { 0 };
         range("position", c.at.tick, low, MAX_TICK)?;
         range("note clip length", c.length_ticks, 1, MAX_TICK)?;
+        if let Some(piece) = &c.piece {
+            range("place of a piece", piece.tick, 0, MAX_TICK)?;
+        }
         for n in &c.notes {
             range("note position", n.tick, 0, MAX_TICK)?;
             range("note length", n.length_ticks, 1, MAX_TICK)?;

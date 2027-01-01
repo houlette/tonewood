@@ -11,9 +11,9 @@ use tonewood_dsp::{
     SampleRate, SynthPreset, SynthSettings, TimedKeyEvent, TimedOrganEvent,
 };
 use tonewood_playback::PlayerConfig;
-use tonewood_project::model::{ControlChange, Instrument, TempoPoint};
+use tonewood_project::model::{ControlChange, Instrument, Piece, TempoPoint};
 use tonewood_project::InstrumentKind::{self, ElectricPiano, Organ, Synth};
-use tonewood_project::{EffectKind, Position};
+use tonewood_project::{EffectKind, Op, Position, Project};
 
 /// What `kind`'s processor plays by itself: `events` are frames, keys and
 /// velocities, 0 to let go. Key 128 is the pedal.
@@ -660,4 +660,102 @@ fn choosing_an_instrument_while_it_sounds_does_not_click() {
     // The fade is over within four blocks.
     assert_eq!(loudest(205..300), 0.0);
     assert!(loudest(305..400) > 0.05 && loudest(405..600) > 0.05);
+}
+
+/// Sections moved apart and back together, or used in another order by another
+/// arrangement, leave no trace in what plays where they meet.
+#[test]
+fn notes_that_were_cut_play_as_if_whole_where_they_meet() {
+    for kind in InstrumentKind::MODELED {
+        let mut rig = Rig::new("cut");
+        let part = rig.part(0);
+        rig.instrument(part, kind, json!({}));
+        let folder = rig.dir.join("cut.songproj");
+        let mut p = Project::create(folder, "x").unwrap();
+        let arrangement = p.song().header.active_arrangement;
+        let notes = [
+            (0, 3 * bar(), 48, 90),
+            (bar() - 1000, 2000, 60, 80),
+            (bar() - 30, 400, 64, 100),
+            (2 * bar() - 1000, 1100, 67, 70),
+            (2 * bar() + 10, 9000, 70, 70),
+        ];
+        let clip = rig.notes(0, None, 0, 3 * bar() + 500, &notes).clone();
+        let mut controls = vec![pedal(500, true), pedal(2 * bar() + 80, false)];
+        controls.push(ControlChange::new(2 * bar() + 900, 64, 127));
+        let owner = p.song().parts[0].id;
+        let mut edits = vec![
+            Op::SetInstrument {
+                owner,
+                kind,
+                preset: None,
+                settings: rig.song.instrument(part).unwrap().settings.clone(),
+            },
+            Op::AddNoteClip {
+                part: owner,
+                lane: None,
+                at: clip.at,
+                length_ticks: clip.length_ticks,
+                notes: clip.notes,
+                controls,
+            },
+        ];
+        edits.extend((0..3).map(|index| Op::AddSection {
+            arrangement,
+            index,
+            name: format!("S{index}"),
+            length_ticks: bar(),
+            time_signature: None,
+        }));
+        p.apply("Song", &edits).unwrap();
+        rig.song = p.song().clone();
+        let whole = rig.render(config(), 512);
+        let second = p.song().arrangements[0].order[1];
+        for to_index in [2, 1] {
+            let edit = Op::MoveSection {
+                arrangement,
+                section: second,
+                to_index,
+            };
+            p.arrange("Move", &[edit]).unwrap();
+            rig.song = p.song().clone();
+            let now = rig.render(config(), 512);
+            if to_index == 2 {
+                assert_ne!(now[0], whole[0]);
+            } else {
+                assert_eq!(rig.song.note_clips.len(), 3);
+                assert!(now == whole, "{kind:?}: not as it was");
+            }
+        }
+    }
+}
+
+/// Parted, a piece ends where it was cut, and what is held on is struck again.
+#[test]
+fn a_piece_that_follows_nothing_strikes_what_it_holds() {
+    let piece = |tick| {
+        Some(Piece {
+            of: 999,
+            tick,
+            extra: Default::default(),
+        })
+    };
+    let mut rig = Rig::new("parted");
+    let part = rig.part(0);
+    rig.instrument(part, Synth, json!({}));
+    rig.notes(0, None, 0, 1000, &[(0, 5000, 60, 90)]).piece = piece(0);
+    let rest = rig.notes(0, None, 2000, 2000, &[(0, 1500, 60, 90)]);
+    rest.piece = piece(1000);
+    rest.notes[0].tied = true;
+    let at = |tick: i64| (tick * TICK) as usize;
+    let events = [
+        (0, 60, 90),
+        (at(1000), 60, 0),
+        (at(2000), 60, 90),
+        (at(3500), 60, 0),
+    ];
+    let got = rig.render(config(), 512);
+    let frames = at(3500);
+    let want = bare(Synth, &events, frames);
+    assert_same(&between(&got, 0, frames as i64), &want, "parted");
 }

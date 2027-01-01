@@ -351,6 +351,14 @@ pub enum Op {
         #[serde(default)]
         controls: Vec<ControlChange>,
     },
+    /// Ends a note clip after its first `tick` ticks and puts the rest at `at`.
+    /// What is held there for long is held on in the rest, which starts with the
+    /// pedals and wheels as they were.
+    SplitNoteClip {
+        note_clip: Id,
+        tick: i64,
+        at: Position,
+    },
     RemoveNoteClip {
         note_clip: Id,
     },
@@ -659,6 +667,73 @@ fn duplicate_section(song: &mut Song, arr: Id, from: Id, ids: &mut Ids) -> Resul
         |x: &mut Curve| x.section = Some(to)
     );
     Ok(())
+}
+
+/// A note that goes on for at least this long after a cut is held on in the
+/// piece after it. Less is only the end of one, not worth striking again.
+pub(crate) const HELD_ON: i64 = PPQ;
+
+/// Leaves `first` its first `tick` ticks and returns the rest. Its notes keep
+/// their lengths, as they last that long where the two meet again.
+fn split_notes(first: &mut NoteClip, tick: i64, at: Position, id: Id) -> Result<NoteClip, String> {
+    if !(1..first.length_ticks).contains(&tick) {
+        return Err("a note clip can only be split inside it".to_string());
+    }
+    let whole = first.piece.get_or_insert_with(|| Piece {
+        of: first.id,
+        tick: 0,
+        extra: Extra::new(),
+    });
+    let piece = Piece {
+        tick: whole.tick + tick,
+        ..whole.clone()
+    };
+    let mut notes = Vec::new();
+    for note in &first.notes {
+        if note.tick >= tick {
+            notes.push(Note {
+                tick: note.tick - tick,
+                ..note.clone()
+            });
+        } else if first.end_of(note) >= tick + HELD_ON {
+            notes.push(Note {
+                tick: 0,
+                length_ticks: note.tick.saturating_add(note.length_ticks) - tick,
+                tied: true,
+                ..note.clone()
+            });
+        }
+    }
+    let (before, after): (Vec<_>, Vec<_>) = std::mem::take(&mut first.controls)
+        .into_iter()
+        .partition(|c| c.tick < tick);
+    let mut controls: Vec<ControlChange> = Vec::new();
+    for control in before.iter().rev() {
+        let same = |c: &ControlChange| c.controller == control.controller;
+        if !controls.iter().any(same) && !after.iter().any(|c| c.tick == tick && same(c)) {
+            controls.push(ControlChange {
+                tick: 0,
+                ..control.clone()
+            });
+        }
+    }
+    controls.extend(after.into_iter().map(|c| ControlChange {
+        tick: c.tick - tick,
+        ..c
+    }));
+    let second = NoteClip {
+        id,
+        at,
+        length_ticks: first.length_ticks - tick,
+        notes,
+        controls,
+        piece: Some(piece),
+        ..first.clone()
+    };
+    first.length_ticks = tick;
+    first.notes.retain(|n| n.tick < tick);
+    first.controls = before;
+    Ok(second)
 }
 
 /// Removes what `arr` stored for `sec`, then the section itself if unlisted.
@@ -1181,6 +1256,7 @@ pub(crate) fn perform(
                 length_ticks,
                 notes,
                 controls,
+                piece: None,
                 extra: Extra::new(),
             });
         }
@@ -1207,6 +1283,20 @@ pub(crate) fn perform(
             c.length_ticks = length_ticks;
             c.notes = notes;
             c.controls = controls;
+        }
+        Op::SplitNoteClip {
+            note_clip: c,
+            tick,
+            at,
+        } => {
+            // Its part may be gone, but it stays in that.
+            if let Some(id) = at.section {
+                section(song, id)?;
+            }
+            note_clip(song, c)?;
+            let id = ids.mint();
+            let second = split_notes(note_clip(song, c)?, tick, at, id)?;
+            song.note_clips.push(second);
         }
         Op::RemoveNoteClip { note_clip: c } => {
             remove(&mut song.note_clips, |x| x.id == c, "note clip")?;

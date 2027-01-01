@@ -234,6 +234,20 @@ order of their ticks. `part`, `lane` and the section of `at` may name something
 that is gone, as a version without `note_clips` can remove it; such a clip
 plays nothing.
 
+Moving, copying, shortening or removing a section cuts the note clips that cross
+its edges, as it does recordings. Each note goes with the section it is struck
+in; one struck less than a 32nd note before the bar line was meant for it, and
+goes with the next. Two optional fields record a cut:
+
+- `piece` on a clip, `{ "of": 43, "tick": 3840 }`, says which clip it was cut
+  from and where in that one it starts. Clip `of` need not exist any more.
+- `"tied": true` on a note marks the rest of one that is held for at least a
+  quarter note past the cut. The note before the cut keeps its whole length,
+  though its clip ends sooner.
+
+The later piece starts with the pedals and wheels as they were at the cut. A
+version without these fields keeps them, and strikes tied notes again.
+
 `instrument`, on a part or lane, is what plays them:
 
 ```json
@@ -373,7 +387,9 @@ a lane by the part's. Without one they are silent, and playback says so. Where a
 note clip plays, and when, is as for clips, but its notes follow the tempo. A
 note sounds on the timeline's sample for its tick, on any instrument, plus what
 time the instrument itself takes to speak. Notes at or after the clip's end are
-not played, and what is held there is let go. All note clips of a source play
+not played, and what is held there is let go. Where two pieces of a clip that was
+cut meet as they did in it, they play as if whole: nothing is let go between
+them, and tied notes are not struck again. Elsewhere they are. All note clips of a source play
 one instrument: a key that several notes hold is struck at the start of each and
 let go when the last of them ends. In one sample, keys are let go first, then
 pedals move, then keys are struck, and the hardest of several strikes of one key

@@ -6,17 +6,23 @@
 //! to the other is cut there. Where the cut ends meet again they play as if
 //! never cut; where they do not, they are crossfaded just before the bar line,
 //! so that nothing on the beat is faded in.
+//!
+//! Notes are cut too. Each goes with the section it is struck in, and one that
+//! is held on into the next is struck again there, unless the two still meet.
 
 use tonewood_dsp::SampleRate;
 
 use crate::comp::{homes_of, FADE_SECONDS};
-use crate::model::{Clip, Home, Id, Position, Song, PPQ};
+use crate::model::{Clip, Home, Id, NoteClip, Position, Song, PPQ, SUSTAIN_PEDAL};
 use crate::ops::{perform, Op};
 use crate::timeline::Timeline;
 
 /// What starts this little before a bar line is a pickup to it, and what ends
 /// this little after it rings out: neither is cut.
 const NEAR: i64 = PPQ;
+
+/// A key struck less than this before a bar line was meant to be on it.
+const EARLY: i64 = PPQ / 8;
 
 type Checked<T> = Result<T, String>;
 
@@ -125,11 +131,18 @@ impl Work {
             let Some(tick) = timeline.tick_of(&clip.at) else {
                 continue;
             };
-            let mut at = own(&timeline, &clip.at, tick);
-            if let Some(&cut) = cuts.iter().find(|&&c| (tick + 1..tick + NEAR).contains(&c)) {
-                at = before(&timeline, cut, tick);
+            let pieces = note_pieces(&timeline, &clip, tick, cuts);
+            for (at, from) in pieces.iter().skip(1).rev() {
+                self.run(Op::SplitNoteClip {
+                    note_clip: clip.id,
+                    tick: *from,
+                    at: at.clone(),
+                })?;
             }
-            if at != clip.at {
+            let at = pieces[0].0.clone();
+            let lane = clip.lane.unwrap_or(clip.part);
+            let plays = self.song.part_of(lane).is_some_and(|p| p.id == clip.part);
+            if at != clip.at && plays {
                 self.run(Op::MoveNoteClip {
                     note_clip: clip.id,
                     part: clip.part,
@@ -151,8 +164,9 @@ impl Work {
 
     /// Puts what lies after the sections `by` ticks later.
     fn shift(&mut self, from: i64, by: i64) -> Checked<()> {
+        // All else before `from` is in a section by now.
         let later = |at: &Position| {
-            (at.section.is_none() && at.tick >= from).then(|| Position {
+            (at.section.is_none() && at.tick > from - NEAR).then(|| Position {
                 tick: (at.tick + by).max(0),
                 ..at.clone()
             })
@@ -203,7 +217,9 @@ impl Work {
         let song = &self.song;
         let clips = song.clips.iter().filter(|c| gone(&c.at));
         ops.extend(clips.map(|c| Op::RemoveClip { clip: c.id }));
-        let clips = song.note_clips.iter().filter(|c| gone(&c.at));
+        // A first note may come a little early.
+        let notes_gone = |at: &Position| at.section == Some(section) && at.tick > from - EARLY;
+        let clips = song.note_clips.iter().filter(|c| notes_gone(&c.at));
         ops.extend(clips.map(|c| Op::RemoveNoteClip { note_clip: c.id }));
         let lines = song.lines.iter().filter(|l| gone(&l.at));
         ops.extend(lines.map(|l| Op::RemoveLine { line: l.id }));
@@ -499,6 +515,49 @@ fn pieces(
         }
     }
     pieces
+}
+
+/// As [`pieces`], for notes, with the ticks before each piece. A cut is made
+/// just before the bar line where a note of the next bar was struck early, and
+/// none where the clip only rings out.
+fn note_pieces(
+    timeline: &Timeline,
+    clip: &NoteClip,
+    tick: i64,
+    cuts: &[i64],
+) -> Vec<(Position, i64)> {
+    let mut pieces = vec![(own(timeline, &clip.at, tick), 0)];
+    for &cut in cuts.iter().filter(|&&cut| tick < cut) {
+        if tick > cut - NEAR {
+            pieces[0].0 = before(timeline, cut, tick);
+            continue;
+        }
+        // All of this counts from the start of the clip.
+        let line = cut - tick;
+        let starts = (clip.notes.iter().map(|n| n.tick))
+            .filter(|t| (line - EARLY + 1..clip.length_ticks).contains(t));
+        let first = starts.min();
+        if first.is_none() && sounds_until(clip, line) <= line + NEAR {
+            continue;
+        }
+        let from = first.map_or(line, |f| f.min(line));
+        pieces.push((before(timeline, cut, tick + from), from));
+    }
+    pieces
+}
+
+/// Until when what was played before `line` is held, by a key or the pedal.
+fn sounds_until(clip: &NoteClip, line: i64) -> i64 {
+    let keys = clip.notes.iter().filter(|n| n.tick < line);
+    let keys = keys.map(|n| clip.end_of(n)).max().unwrap_or(0);
+    let mut pedal = (clip.controls.iter())
+        .filter(|c| c.controller == SUSTAIN_PEDAL && c.tick < clip.length_ticks);
+    let down = pedal.clone().take_while(|c| c.tick < line).last();
+    if down.map_or(true, |c| c.value < 64) {
+        return keys;
+    }
+    let up = pedal.find(|c| c.tick >= line && c.value < 64);
+    keys.max(up.map_or(clip.length_ticks, |c| c.tick))
 }
 
 /// The edits that do `edits`, each of which may change which sections follow

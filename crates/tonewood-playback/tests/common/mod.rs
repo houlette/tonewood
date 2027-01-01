@@ -176,6 +176,7 @@ impl Rig {
                 .map(|&(tick, length, key, velocity)| Note::new(tick, length, key, velocity))
                 .collect(),
             controls: Vec::new(),
+            piece: None,
             extra: Extra::new(),
         });
         self.song.note_clips.last_mut().expect("clip")

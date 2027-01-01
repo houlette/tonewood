@@ -272,6 +272,42 @@ fn check_live_edits(dir: &Path) -> Outcome {
     ))
 }
 
+/// Two sections are swapped and swapped back under notes that are held from one
+/// into the other.
+fn check_sections(dir: &Path) -> Outcome {
+    let (mut p, bundle, _) = all(dir)?;
+    let arrangement = p.song().header.active_arrangement;
+    let sections = [0, 1].map(|index| Op::AddSection {
+        arrangement,
+        index,
+        name: format!("S{index}"),
+        // The first ends in the first phrase.
+        length_ticks: 2 * PPQ,
+        time_signature: None,
+    });
+    p.apply("Sections", &sections).map_err(text)?;
+    let section = p.song().arrangements[0].order[0];
+    let rendered = |p: &Project| {
+        let (mut player, mut half) = open(&bundle, p.song(), 0)?;
+        render(&mut player, &mut half, 512)
+    };
+    let whole = rendered(&p)?;
+    let clips = p.song().note_clips.len();
+    let mut swap = |to_index| {
+        let edit = Op::MoveSection {
+            arrangement,
+            section,
+            to_index,
+        };
+        p.arrange("Move", &[edit]).map_err(text)?;
+        ensure(p.song().note_clips.len() > clips, "nothing was cut")?;
+        rendered(&p)
+    };
+    ensure(swap(1)? != whole, "moving a section changes nothing")?;
+    ensure(swap(0)? == whole, "moved back, it sounds different")?;
+    Ok("notes cut where sections were swapped play bit for bit as before once swapped back".into())
+}
+
 pub fn run_notes_checks() -> Vec<GraphCheck> {
     vec![
         run("song_notes_are_the_processors", check_processors),
@@ -279,5 +315,6 @@ pub fn run_notes_checks() -> Vec<GraphCheck> {
         run("song_notes_block_and_repeat", check_blocks),
         run("song_notes_locate", check_locate),
         run("song_notes_live_edits", check_live_edits),
+        run("song_notes_sections", check_sections),
     ]
 }
