@@ -7,6 +7,7 @@ Before planning or writing code in this repository, read:
 - **Mandatory Engineering & UI Guardrails:** [`.antigravity/rules.md`](.antigravity/rules.md)
 - **8-Phase Build Roadmap & Issue Matrix:** [`docs/ROADMAP.md`](docs/ROADMAP.md)
 - **Visual & Interaction Reference Blueprint:** [`daw_prototype.html`](daw_prototype.html)
+- **UX Style Guide, before changing anything on screen:** [`STYLE_GUIDE.md`](STYLE_GUIDE.md). Check the change against its section 12, and delete a known gap from its list when you fix it.
 
 ---
 
