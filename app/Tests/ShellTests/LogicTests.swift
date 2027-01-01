@@ -603,4 +603,54 @@ final class LogicTests: XCTestCase {
         XCTAssertNil(AudioDevice.find(phones.uid, in: all)?.mic)
         XCTAssertNil(AudioDevice.find(nil, in: all))
     }
+
+    private func device(_ uid: String, in inputs: Int, out outputs: Int) -> AudioDevice {
+        var device = AudioDevice(TonewoodDevice())
+        (device.uid, device.name, device.inputs, device.outputs) = (uid, uid, inputs, outputs)
+        device.rates = UInt32(TONEWOOD_RATE_48000)
+        device.buffers = 32...4_096
+        return device
+    }
+
+    func testAnotherDeviceStandsInOnlyWhileTheChosenOneIsAway() throws {
+        let speakers = device("BuiltInSpeakerDevice", in: 0, out: 2)
+        let jack = device("BuiltInHeadphoneOutputDevice", in: 0, out: 2)
+        let (phones, mic) = (device("phones", in: 0, out: 2), device("mic", in: 1, out: 0))
+        let headset = try XCTUnwrap(phones.joined(with: mic))
+        func best(_ chosen: String?, _ devices: [AudioDevice]) -> AudioDevice? {
+            AudioDevice.best(chosen, in: devices, standIn: AudioDevice.mac)
+        }
+        XCTAssertEqual(best(headset.uid, [speakers, phones, mic]), headset)
+        XCTAssertEqual(best(headset.uid, [speakers, phones]), phones, "only the mic is away")
+        XCTAssertEqual(best(headset.uid, [speakers, mic]), speakers)
+        XCTAssertEqual(best(headset.uid, [speakers, mic, jack]), jack)
+        XCTAssertEqual(best(nil, [speakers, phones]), speakers)
+        XCTAssertNil(best("phones", [mic]))
+        XCTAssertNil(AudioDevice.best("phones", in: [speakers]) { _ in nil })
+    }
+
+    func testOnlyWhatIsCertainIsLabelledWithoutAsking() throws {
+        let speakers = device("BuiltInSpeakerDevice", in: 0, out: 2)
+        let jack = device("BuiltInHeadphoneOutputDevice", in: 0, out: 2)
+        let (phones, mic) = (device("phones", in: 0, out: 2), device("mic", in: 1, out: 0))
+        let other = device("other mic", in: 1, out: 0)
+        XCTAssertEqual(speakers.knownLabels(besides: []).map(\.use), [.output(.speakers), .output(.speakers)])
+        for unknown in [jack, phones, device("MOTU", in: 10, out: 14)] {
+            XCTAssertEqual(unknown.knownLabels(besides: []), [], unknown.name)
+        }
+        // A mic can always be told, and a changed mic leaves headphones what they were.
+        let headset = try XCTUnwrap(phones.joined(with: mic))
+        XCTAssertEqual(headset.knownLabels(besides: []).map(\.use), [.input(.mic)])
+        let labels = [0, 1].map {
+            ChannelLabel(deviceUID: headset.uid, channel: $0, name: "Output \($0 + 1)", use: .output(.headphones))
+        }
+        let changed = try XCTUnwrap(phones.joined(with: other)).knownLabels(besides: labels)
+        XCTAssertEqual(changed.map(\.use), [.output(.headphones), .output(.headphones), .input(.mic)])
+        XCTAssertEqual(phones.knownLabels(besides: labels).map(\.use), [.output(.headphones), .output(.headphones)])
+        XCTAssertEqual(headset.knownLabels(besides: labels).map(\.use), [.input(.mic)], "what was said stays")
+        // Told two things, it takes the one that can't feed back.
+        let doubt = labels + [ChannelLabel(deviceUID: "phones", channel: 0, name: "", use: .output(.speakers))]
+        let third = try XCTUnwrap(phones.joined(with: device("third mic", in: 1, out: 0)))
+        XCTAssertEqual(third.knownLabels(besides: doubt).first?.use, .output(.speakers))
+    }
 }

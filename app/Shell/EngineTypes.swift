@@ -188,7 +188,7 @@ public struct AudioDevice: Equatable, Identifiable {
     /// if they have no sample rate in common.
     func joined(with mic: AudioDevice) -> AudioDevice? {
         var pair = self
-        pair.uid = "\(TONEWOOD_PAIR_PREFIX)\(uid)\n\(mic.uid)"
+        pair.uid = Self.pairUID(output: uid, mic: mic.uid)
         pair.name = "\(name) with \(mic.name)"
         pair.inputs = mic.inputs
         pair.rates = rates & mic.rates
@@ -197,6 +197,61 @@ public struct AudioDevice: Equatable, Identifiable {
         guard inputs == 0, isUsable, mic.isMic, pair.rates != 0, pair.uid.utf8.count <= Int(TONEWOOD_UID_MAX)
         else { return nil }
         return pair
+    }
+
+    static func pairUID(output: String, mic: String) -> String { "\(TONEWOOD_PAIR_PREFIX)\(output)\n\(mic)" }
+
+    /// Without the mic, if `uid` stands for two joined.
+    static func outputUID(of uid: String) -> String {
+        guard uid.hasPrefix(TONEWOOD_PAIR_PREFIX) else { return uid }
+        return uid.dropFirst(TONEWOOD_PAIR_PREFIX.count).split(separator: "\n", maxSplits: 1).first.map(String.init) ?? uid
+    }
+
+    private static let macSpeakers = "BuiltInSpeakerDevice"
+    private static let macHeadphoneJack = "BuiltInHeadphoneOutputDevice"
+
+    /// What the Mac has of its own, in case nothing else is connected. Whatever
+    /// is in its headphone jack comes first, as it does for macOS.
+    public static func mac(in devices: [AudioDevice]) -> AudioDevice? {
+        [macHeadphoneJack, macSpeakers].lazy.compactMap { uid in
+            devices.first { $0.uid == uid && $0.isUsable }
+        }.first
+    }
+
+    /// The chosen device; without its mic its output alone; or else a stand-in.
+    static func best(
+        _ chosen: String?, in devices: [AudioDevice], standIn: ([AudioDevice]) -> AudioDevice?
+    ) -> AudioDevice? {
+        if let found = find(chosen, in: devices) { return found.device }
+        if let chosen, let output = find(outputUID(of: chosen), in: devices) { return output.device }
+        return standIn(devices)
+    }
+
+    /// Labels for what needs no asking and has none among `labels`: outputs
+    /// already labelled with another mic or none, the Mac's own speakers, and
+    /// mics. Nothing is taken for headphones, which stay on beside a live mic.
+    func knownLabels(besides labels: [ChannelLabel]) -> [ChannelLabel] {
+        let output = Self.outputUID(of: uid)
+        var known: [ChannelLabel] = []
+        for channel in 0..<outputs {
+            let same = labels.filter {
+                !$0.isInput && $0.channel == channel && Self.outputUID(of: $0.deviceUID) == output
+            }
+            if same.contains(where: { $0.deviceUID == uid }) { continue }
+            // Where they disagree, the one that is silent beside a mic.
+            if let label = same.first(where: { $0.use != .output(.headphones) }) ?? same.first {
+                known.append(ChannelLabel(deviceUID: uid, channel: channel, name: label.name, use: label.use))
+            } else if output == Self.macSpeakers {
+                known.append(
+                    ChannelLabel(deviceUID: uid, channel: channel, name: "Output \(channel + 1)", use: .output(.speakers)))
+            }
+        }
+        // Inputs of a pair come from a device that is nothing but a mic.
+        for channel in 0..<(uid == output ? 0 : inputs)
+        where !labels.contains(where: { $0.isInput && $0.channel == channel && $0.deviceUID == uid }) {
+            known.append(ChannelLabel(deviceUID: uid, channel: channel, name: "Input \(channel + 1)", use: .input(.mic)))
+        }
+        return known
     }
 
     /// The device, or the two joined, that `uid` stands for.

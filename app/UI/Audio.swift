@@ -12,11 +12,20 @@ struct HeadphonesView: View {
                 Spacer()
                 if model.isReady { Chip(text: model.speakerState) }
             }
-            if model.isReady && !model.hasHeadphones {
-                Text("Tonewood doesn't know which output your headphones are on, so they stay silent.")
+            DevicePicker(model: model)
+            if model.output?.inputs == 0 { MicPicker(model: model) }
+            if model.asksWhatOutputsFeed {
+                WhatOutputsFeed(model: model)
+            } else if model.hasOnlySpeakers {
+                Text("You're on speakers. They go silent while a mic is ready to record, so use headphones to hear the band as you sing.")
+                    .foregroundStyle(Theme.faint)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if model.isReady && !model.hasHeadphones {
+                Text("▲ Tonewood doesn't know which output your headphones are on. They go silent while a mic is ready to record.")
                     .foregroundStyle(Theme.amber)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            Divider().overlay(Theme.border)
             HStack {
                 Text("Band")
                 Slider(value: Binding { model.balance } set: { model.setBalance($0) })
@@ -140,32 +149,105 @@ struct RecordView: View {
     }
 }
 
+/// Chooses what to play through, where there is little room.
+private struct DevicePicker: View {
+    var model: AppModel
+
+    var body: some View {
+        Picker(
+            "Play through",
+            selection: Binding {
+                model.output?.uid
+            } set: { uid in
+                if let device = model.devices.first(where: { $0.uid == uid }) { model.use(device) }
+            }
+        ) {
+            if model.output == nil { Text("Nothing yet").tag(String?.none) }
+            ForEach(model.devices.filter(\.isUsable)) { Text($0.name).tag(String?.some($0.uid)) }
+        }
+        .disabled(model.reopening || model.recording != .off)
+        .help(
+            model.recording != .off
+                ? model.unlessRecording("")
+                : model.unlessConnecting("What you hear the song through. Each one remembers its mic and how you set it up."))
+    }
+}
+
+/// For an output without inputs, such as a headset's, whose mic is a device of its own.
+private struct MicPicker: View {
+    var model: AppModel
+
+    var body: some View {
+        Picker(
+            "Sing into",
+            selection: Binding {
+                model.mic?.uid
+            } set: { uid in
+                model.use(mic: model.mics.first { $0.device.uid == uid }?.device)
+            }
+        ) {
+            Text("Nothing").tag(String?.none)
+            ForEach(model.mics, id: \.device.uid) { mic in
+                Text(mic.fits ? mic.device.name : "\(mic.device.name) (no sample rate in common)")
+                    .tag(String?.some(mic.device.uid))
+            }
+        }
+        .disabled(model.reopening || model.recording != .off || model.mics.isEmpty)
+        .help(
+            model.recording != .off
+                ? model.unlessRecording("")
+                : model.unlessConnecting(
+                    model.mics.isEmpty
+                        ? "No microphone was found. Connect one, and it shows up here."
+                        : "The mic to record, such as your headset's or the Mac's own"))
+    }
+}
+
+/// Asked once for each pair of headphones or speakers.
+struct WhatOutputsFeed: View {
+    var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("▲ Is \(model.output?.name ?? "this") headphones or speakers?")
+                .foregroundStyle(Theme.amber)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button("Headphones") { model.setUse(.output(.headphones), channels: [0, 1]) }
+                    .help(model.unlessRecording("You wear them, so they stay on while a mic is ready to record"))
+                Button("Speakers") { model.setUse(.output(.speakers), channels: [0, 1]) }
+                    .help(model.unlessRecording("A mic could hear them, so they go silent while one is ready to record"))
+            }
+            .buttonStyle(ShellButtonStyle())
+            .disabled(model.recording != .off)
+            Text("Tonewood remembers your answer.").foregroundStyle(Theme.faint)
+        }
+    }
+}
+
 /// Chooses the interface and says what is plugged into it.
 struct SetupView: View {
     @Bindable var model: AppModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Set up inputs and outputs").font(.system(size: 20, weight: .bold))
-            devices
-            if model.device != nil, model.isReady || model.reopening {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
-                        HStack(alignment: .top, spacing: 24) {
-                            if !model.hasNoInputs { inputs }
-                            outputs
-                        }
-                        KeyboardControls(model: model)
-                    }
+            HStack {
+                Text("Set up inputs and outputs").font(.system(size: 20, weight: .bold))
+                Spacer()
+                Picker("Show", selection: $model.setupPage) {
+                    ForEach(AppModel.SetupPage.allCases, id: \.self) { Text($0.rawValue) }
                 }
-                .disabled(model.reopening)
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                .help("Set up what you play through, or what the buttons and knobs of a MIDI keyboard do")
             }
-            Spacer(minLength: 0)
-            Text(
-                "Tonewood silences the speakers whenever a mic is ready to record. It can't silence sound your interface sends to them by itself, such as MOTU's CueMix."
-            )
-            .foregroundStyle(Theme.faint)
-            .fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                switch model.setupPage {
+                case .sound: sound
+                case .keyboard: KeyboardControls(model: model)
+                }
+            }
             HStack {
                 if let message = model.message {
                     Text(message).foregroundStyle(Theme.amber).lineLimit(2)
@@ -175,23 +257,44 @@ struct SetupView: View {
                     model.stopLearning()
                     model.settingUp = false
                 }
-                    .keyboardShortcut(.defaultAction)
-                    .help("Go back to the song. What you set here is already saved. (Return)")
+                .keyboardShortcut(.defaultAction)
+                .help("Go back to the song. What you set here is already saved. (Return)")
             }
         }
         .font(.system(size: 13))
         .padding(24)
         .frame(width: 760, height: 600)
+        .onChange(of: model.setupPage) { model.stopLearning() }
     }
 
-    @ViewBuilder private var devices: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("What do you play through?").fontWeight(.semibold)
-                Spacer()
-                Button("Look again") { model.setUp() }
-                    .help("Look for interfaces that you have just plugged in or switched on")
+    private var sound: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            devices
+            if model.device != nil, model.isReady || model.reopening {
+                HStack(alignment: .top, spacing: 24) {
+                    outputs
+                    if !model.hasNoInputs { inputs }
+                }
+                .disabled(model.reopening)
+                Text(safety)
+                    .foregroundStyle(Theme.faint)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Only an interface can send a mic to the speakers by itself.
+    private var safety: String {
+        let always = "Everything but headphones goes silent while a mic is ready to record."
+        guard let output = model.output, output.inputs > 0 else { return always }
+        return always
+            + " Tonewood can't silence sound your interface sends to the speakers by itself, such as MOTU's CueMix."
+    }
+
+    private var devices: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("What do you play through?").fontWeight(.semibold)
             if model.devices.isEmpty {
                 Text("Nothing to play through was found.").foregroundStyle(Theme.faint)
             }
@@ -209,38 +312,7 @@ struct SetupView: View {
                     Text(detail(of: device)).foregroundStyle(Theme.faint)
                 }
             }
-            if model.output?.inputs == 0 { mic }
-        }
-    }
-
-    /// For a headset, whose mic is a device of its own.
-    private var mic: some View {
-        HStack {
-            Picker(
-                "Sing into",
-                selection: Binding {
-                    model.mic?.uid
-                } set: { uid in
-                    model.use(mic: model.mics.first { $0.device.uid == uid }?.device)
-                }
-            ) {
-                Text("Nothing").tag(String?.none)
-                ForEach(model.mics, id: \.device.uid) { mic in
-                    Text(mic.fits ? mic.device.name : "\(mic.device.name) (no sample rate in common)")
-                        .tag(String?.some(mic.device.uid))
-                }
-            }
-            .frame(maxWidth: 380)
-            .disabled(model.reopening || model.mics.isEmpty)
-            .help(
-                model.unlessConnecting(
-                    model.mics.isEmpty
-                        ? "No microphone was found. Plug in a headset that has one, then choose Look again."
-                        : "The mic to record, such as your headset's. Set the outputs to Headphones to hear the song while you sing."))
-            Spacer()
-            if model.mic != nil, model.isReady, !model.hasHeadphones {
-                Text("▲ Set your outputs to Headphones below").foregroundStyle(Theme.amber)
-            }
+            if model.output?.inputs == 0 { MicPicker(model: model).frame(maxWidth: 380) }
         }
     }
 
@@ -254,22 +326,29 @@ struct SetupView: View {
         return model.unlessConnecting(
             device == model.output
                 ? "You \(does) through \(device.name)"
-                : "\(does.prefix(1).uppercased() + does.dropFirst()) through \(device.name)")
+                : "\(does.prefix(1).uppercased() + does.dropFirst()) through \(device.name), set up as you left it")
     }
 
     private func detail(of device: AudioDevice) -> String {
-        device.isUsable
-            ? device.inputs == 0
-                ? "\(device.outputs) out" : "\(device.inputs) in, \(device.outputs) out"
-            : device.outputs == 0 ? "Can't be used: it has no outputs" : "Can't be used at its sample rates"
+        guard device.isUsable else {
+            return device.outputs == 0 ? "Can't be used: it has no outputs" : "Can't be used at its sample rates"
+        }
+        let channels = device.inputs == 0 ? "\(device.outputs) out" : "\(device.inputs) in, \(device.outputs) out"
+        return model.whatItFeeds(device).map { "\($0) · \(channels)" } ?? channels
     }
 
-    /// One width for every row, so the menus line up.
-    private func name(of channel: Int, input: Bool) -> some View {
-        Text(model.channelName(channel, input: input))
-            .lineLimit(1)
-            .frame(width: 80, alignment: .leading)
-            .accessibilityHidden(true)
+    private var outputs: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if model.asksWhatOutputsFeed {
+                WhatOutputsFeed(model: model)
+            } else {
+                Text("Where does each output go?").fontWeight(.semibold)
+                OutputRows(model: model)
+                    // Which pairs are shown apart is about this device only.
+                    .id(model.output?.uid)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var inputs: some View {
@@ -277,7 +356,8 @@ struct SetupView: View {
             Text("What's plugged into each input?").fontWeight(.semibold)
             ForEach(0..<(model.device?.inputs ?? 0), id: \.self) { channel in
                 HStack {
-                    name(of: channel, input: true)
+                    NameField(model: model, channel: channel)
+                        .id("\(model.deviceUID ?? "") \(channel)")
                     Picker(
                         model.channelName(channel, input: true),
                         selection: Binding {
@@ -289,6 +369,7 @@ struct SetupView: View {
                         ForEach(InputKind.allCases, id: \.self) { Text($0.title) }
                     }
                     .labelsHidden()
+                    .frame(width: 124)
                     .help(
                         model.unlessConnecting(
                             "What is plugged into \(model.channelName(channel, input: true)). The speakers go silent while a microphone, or an input that is not set, is ready to record."
@@ -311,33 +392,86 @@ struct SetupView: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+}
+
+/// What an input is called, kept when Return is pressed or the field is left.
+private struct NameField: View {
+    var model: AppModel
+    var channel: Int
+    @State private var text = ""
+    @FocusState private var typing: Bool
+
+    private var name: String { model.channelName(channel, input: true) }
+
+    var body: some View {
+        TextField("Input \(channel + 1)", text: $text)
+            .textFieldStyle(.roundedBorder)
+            .frame(width: 112)
+            .focused($typing)
+            .onAppear { text = name }
+            .onChange(of: name) { if !typing { text = name } }
+            .onSubmit(keep)
+            .onChange(of: typing) { if !typing { keep() } }
+            .help(model.unlessConnecting("Name input \(channel + 1) after what is on it, such as Vocal mic"))
+            .accessibilityLabel("Name of input \(channel + 1)")
     }
 
-    private var outputs: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Where does each output go?").fontWeight(.semibold)
-            ForEach(0..<(model.device?.outputs ?? 0), id: \.self) { channel in
-                HStack {
-                    name(of: channel, input: false)
-                    Picker(
-                        model.channelName(channel, input: false),
-                        selection: Binding {
-                            model.outputRole(channel)
-                        } set: {
-                            model.setUse(.output($0), channel: channel)
-                        }
-                    ) {
-                        ForEach(OutputRole.allCases, id: \.self) { Text($0.title) }
+    private func keep() {
+        model.setName(text, input: channel)
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { text = "Input \(channel + 1)" }
+    }
+}
+
+/// Outputs by stereo pair. Left and right can go to different places.
+private struct OutputRows: View {
+    var model: AppModel
+    /// The first outputs of pairs shown apart though both are the same.
+    @State private var apart: Set<Int> = []
+
+    private var rows: [[Int]] {
+        model.outputGroups.flatMap { $0.count == 2 && apart.contains($0[0]) ? [[$0[0]], [$0[1]]] : [$0] }
+    }
+
+    var body: some View {
+        ForEach(rows, id: \.self) { channels in
+            let name = model.name(ofOutputs: channels)
+            HStack {
+                Text(name).lineLimit(1).frame(width: 112, alignment: .leading).accessibilityHidden(true)
+                Picker(
+                    name,
+                    selection: Binding {
+                        model.outputRole(channels[0])
+                    } set: {
+                        model.setUse(.output($0), channels: channels)
                     }
-                    .labelsHidden()
-                    .help(
-                        model.unlessConnecting(
-                            "What \(model.channelName(channel, input: false)) is connected to, so that Tonewood knows what to send there"
-                        ))
+                ) {
+                    ForEach(OutputRole.allCases, id: \.self) { Text($0.title) }
+                }
+                .labelsHidden()
+                .frame(width: 124)
+                .help(
+                    model.unlessConnecting(
+                        "What \(name) \(channels.count == 2 ? "are" : "is") connected to. Only headphones stay on while a mic is ready to record."
+                    ))
+                if channels.count == 2 {
+                    Button("Split") { apart.insert(channels[0]) }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Theme.secondary)
+                        .help("Set \(name) one by one, if they go to different places")
+                        .accessibilityLabel("Split \(name)")
+                } else if channels[0] % 2 == 0, channels[0] + 1 < model.device?.outputs ?? 0 {
+                    Button("Join") {
+                        apart.remove(channels[0])
+                        model.setUse(.output(model.outputRole(channels[0])), channels: [channels[0], channels[0] + 1])
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.secondary)
+                    .help("Use outputs \(channels[0] + 1) and \(channels[0] + 2) as one stereo pair, both set like the first")
+                    .accessibilityLabel("Join outputs \(channels[0] + 1) and \(channels[0] + 2)")
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

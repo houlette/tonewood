@@ -46,6 +46,7 @@ gh issue view <NUMBER> -R houlette/tonewood
 - Pick the next unblocked issue in `First real take`. Start on a Phase Milestone only when nothing there is left that an agent can do, or when asked to.
 - Prefer finishing something in the app (`needs:app`) to starting a new engine feature.
 - `needs:ears-or-hardware` marks work that includes a person listening, or testing on real audio hardware. Never tick those boxes from automated tests.
+- [`docs/HUMAN_TESTS.md`](docs/HUMAN_TESTS.md) holds the steps and expected result for everything a person has to check, numbered by issue (`81-2`). A PR that adds or changes something a person should try adds or updates its tests there, in words that match the screen. Never change a Result line unless the user reports that result. When asked to sync, tick the boxes named under "Ticks" for tests that passed, report failures in the issue, remove sections of closed issues, and run `./scripts/check-human-tests.sh`.
 - Create a dedicated branch `feat/issue-<NUMBER>-<slug>`, implement with tests passing every applicable gate (`gate:rtsan`, `gate:daw-cli`, `gate:ui-blueprint`), and open a PR.
 - Write `Part of #<NUMBER>` in the PR while anything in the issue is open, its app side and its checks by ear or on hardware included. Write `Closes #<NUMBER>` only when the PR finishes the last of it.
 - CI checks pull requests on Linux only. Before a merge, `./scripts/check-mac.sh --report` has to pass on a Mac with Xcode. If you are not on one, say in the PR that it has not run. Never run it on code from outside the project.

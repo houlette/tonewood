@@ -2,7 +2,7 @@
 public struct Command: Equatable, Identifiable {
     public enum Action: Equatable {
         case newSong, openSong, songSettings, undo, redo
-        case go(Lens), playOrStop, record, retake, keepPlayed, typedKeys, toStart, reverb, setUp, foldTone, edit(BandPart.ID)
+        case go(Lens), playOrStop, record, retake, keepPlayed, typedKeys, toStart, reverb, setUp, setUpKeyboard, foldTone, edit(BandPart.ID)
         case mute(BandPart.ID, Bool), solo(BandPart.ID, Bool), louder(BandPart.ID), quieter(BandPart.ID)
         case step(BandPart.ID, StageStep), room(StudioRoom), fadeOut
         case section(SongSection.ID), choose(SongSection.ID), forgetBars, repeatBars, foldTakes, nextSection, previousSection, showPlayhead
@@ -155,7 +155,7 @@ public struct Command: Equatable, Identifiable {
             action: .setUp),
         Command(
             title: "Set up a keyboard's buttons and knobs", words: "midi learn oxygen controller transport",
-            action: .setUp, isCommon: false),
+            action: .setUpKeyboard, isCommon: false),
         Command(
             title: "Add or remove the song fade-out", words: "ending fade out quieter", action: .fadeOut,
             isCommon: false),

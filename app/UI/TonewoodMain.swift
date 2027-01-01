@@ -1,5 +1,6 @@
 import AVFoundation
 import AppKit
+import CoreAudio
 import SwiftUI
 import TonewoodShell
 import UniformTypeIdentifiers
@@ -47,6 +48,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let answer = AVCaptureDevice.authorizationStatus(for: .audio)
             return answer != .denied && answer != .restricted
         }
+        model.standIn = { AudioDevice.mac(in: $0) }
+        watchDevices { [model] in model.devicesChanged() }
         model.speak = { [speaker] in speaker.say($0, heard: $1) }
         // Unless the app was started by opening another song.
         model.openLastSong()
@@ -80,6 +83,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if !quits { sender.windows.first(where: \.canBecomeMain)?.makeKeyAndOrderFront(nil) }
         }
         return .terminateLater
+    }
+}
+
+/// Calls `changed` whenever an audio device comes or goes, for as long as the app runs.
+@MainActor
+private func watchDevices(_ changed: @escaping @MainActor () -> Void) {
+    var list = AudioObjectPropertyAddress(
+        mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain)
+    AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &list, .main) { _, _ in
+        MainActor.assumeIsolated { changed() }
     }
 }
 
