@@ -240,6 +240,8 @@ public enum SongEdit: Equatable {
     }
     /// Takes a recording off the timeline. It stays in the song.
     case setAside(clip: UInt64, take: String)
+    /// Notes have no take to stay in: only undo brings them back.
+    case removeNotes([UInt64], from: BandPart)
 
     /// What undoing it is called.
     var label: String {
@@ -252,6 +254,7 @@ public enum SongEdit: Equatable {
         case .solo(let part, let on): "\(part.shortName) solo \(on ? "on" : "off")"
         case .level(let part, _): "\(part.shortName) level changed"
         case .setAside(_, let take): "Set aside \(take)"
+        case .removeNotes(_, let part): "Took out the last notes of \(part.shortName)"
         case .renameSection: "Section renamed"
         case .capo: "Capo changed"
         case .place(let part, _, _): "\(part.shortName) moved on the stage"
@@ -273,6 +276,7 @@ public enum SongEdit: Equatable {
         case .solo(let part, let on): [["set_solo": ["part": part.id, "solo": on]]]
         case .level(let part, let centiDb): [["set_level": ["part": part.id, "centi_db": centiDb]]]
         case .setAside(let clip, _): [["remove_clip": ["clip": clip]]]
+        case .removeNotes(let clips, _): clips.map { ["remove_note_clip": ["note_clip": $0]] }
         case .renameSection(let id, let name): [["rename_section": ["section": id, "name": name] as [String: Any]]]
         case .capo(let fret): [["set_capo": fret]]
         case .place(let part, let pan, let distance):
@@ -502,6 +506,19 @@ public final class SongFile: @unchecked Sendable {
             tonewood_song_add_punched(
                 handle, path, part, name, "Punched in \(name)", latency, stretch.lowerBound,
                 stretch.upperBound, $0)
+        }
+    }
+
+    /// Puts the notes that `engine` recorded last, which were `played` then, on
+    /// `part`, in place of those it has in `stretch`. Refused if there are none
+    /// in it. Waits for the disk.
+    func addNotes(
+        _ played: Played, from engine: Engine, to part: BandPart, latency: UInt32, in stretch: Range<UInt64>
+    ) -> Problem? {
+        Self.problem {
+            tonewood_song_add_notes(
+                handle, engine.bridge, part.id, "Recorded notes on \(part.shortName)", latency, played.position ?? 0,
+                played.first, played.frames, stretch.lowerBound, stretch.upperBound, $0)
         }
     }
 

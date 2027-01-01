@@ -312,6 +312,41 @@ pub unsafe extern "C" fn tonewood_start_take(
     }
 }
 
+/// As `tonewood_start_take`, to record what is played on MIDI keyboards, or with
+/// `tonewood_play_midi`, instead of an input: nothing is armed, no speaker is
+/// muted and there is no file. `tonewood_end_notes` ends it, and answers this
+/// with `TONEWOOD_CODE_CANCELLED` if it comes before the start.
+///
+/// # Safety
+/// `bridge` must be null or live.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_start_notes(
+    bridge: *const TonewoodBridge,
+    count_in_beats: u32,
+) -> u64 {
+    // SAFETY: per the caller.
+    unsafe {
+        command(bridge, || {
+            (count_in_beats <= TONEWOOD_COUNT_IN_MAX).then_some(Command::StartNotes(count_in_beats))
+        })
+    }
+}
+
+/// Ends what `tonewood_start_notes` began, and leaves the transport as it is,
+/// unless that has yet to start. Answered with what `tonewood_song_add_notes`
+/// needs: `value1` frames from frame `value0` on, which the transport was at
+/// frame `value2` for; no frames if it had not started. Keys still down are let
+/// go. Also works after a fault, or once the device was closed. Answers
+/// `TONEWOOD_CODE_NOT_ARMED` if nothing was begun.
+///
+/// # Safety
+/// `bridge` must be null or live.
+#[no_mangle]
+pub unsafe extern "C" fn tonewood_end_notes(bridge: *const TonewoodBridge) -> u64 {
+    // SAFETY: per the caller.
+    unsafe { command(bridge, || Some(Command::EndNotes)) }
+}
+
 /// Ends the take. Answered once its file is finalized, with `value0` frames
 /// starting at frame `value1`; no frames if it had not started, which leaves it
 /// armed.

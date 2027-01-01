@@ -22,7 +22,7 @@ use crate::timeline::Timeline;
 const NEAR: i64 = PPQ;
 
 /// A key struck less than this before a bar line was meant to be on it.
-const EARLY: i64 = PPQ / 8;
+pub(crate) const EARLY: i64 = PPQ / 8;
 
 type Checked<T> = Result<T, String>;
 
@@ -34,6 +34,14 @@ pub(crate) struct Work {
 }
 
 impl Work {
+    pub(crate) fn new(song: &Song, next_id: Id) -> Self {
+        Self {
+            song: song.clone(),
+            next_id,
+            ops: Vec::new(),
+        }
+    }
+
     pub(crate) fn run(&mut self, op: Op) -> Checked<()> {
         perform(&mut self.song, &op, &mut self.next_id, &mut Vec::new())?;
         self.ops.push(op);
@@ -463,7 +471,7 @@ fn order_of(song: &Song) -> Vec<(Id, i64)> {
 }
 
 /// `tick` as counted from the section that `line` is in, or starts.
-fn before(timeline: &Timeline, line: i64, tick: i64) -> Position {
+pub(crate) fn before(timeline: &Timeline, line: i64, tick: i64) -> Position {
     let mut at = timeline.position_of(line);
     at.tick += tick - line;
     at
@@ -564,11 +572,7 @@ fn sounds_until(clip: &NoteClip, line: i64) -> i64 {
 /// one another in the active arrangement or how long they are, and have all
 /// that lies in them go along. `next_id` is the id the first of them gives out.
 pub(crate) fn arrange(song: &Song, edits: &[Op], next_id: Id) -> Result<Vec<Op>, String> {
-    let mut work = Work {
-        song: song.clone(),
-        next_id,
-        ops: Vec::new(),
-    };
+    let mut work = Work::new(song, next_id);
     edits.iter().try_for_each(|edit| work.arrange(edit))?;
     Ok(work.ops)
 }

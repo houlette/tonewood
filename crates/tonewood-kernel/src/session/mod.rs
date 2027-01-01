@@ -232,11 +232,10 @@ enum Command {
         needs_mute: bool,
     },
     PunchOut,
-    /// Starts the transport and the armed take together at `from`, after
-    /// `count_in` frames of click.
-    StartTake {
-        revision: u64,
-        needs_mute: bool,
+    /// Starts the transport at `from`, after `count_in` frames of click, and
+    /// with it the armed take, if there is to be one.
+    Start {
+        take: Option<Armed>,
         from: u64,
         count_in: u64,
     },
@@ -283,7 +282,7 @@ struct Shared {
     waiting: AtomicBool,
     song_underruns: AtomicU64,
     commands_done: AtomicU64,
-    /// A take is to start with the transport and has not yet.
+    /// The transport is to start, with a take or without, and has not yet.
     starting: AtomicBool,
     /// Frames of its count-in to come.
     count_in: AtomicU64,
@@ -297,10 +296,16 @@ struct Shared {
     workgroup_threads: AtomicU64,
 }
 
-/// A take that starts when the transport does.
-struct Starting {
+/// What a take needs in force before it starts.
+#[derive(Debug, Clone, Copy)]
+struct Armed {
     revision: u64,
     needs_mute: bool,
+}
+
+/// What happens when the transport starts.
+struct Starting {
+    take: Option<Armed>,
     /// Frames of count-in to come.
     count_in: u64,
 }
@@ -864,21 +869,18 @@ impl SessionAudio {
                     self.cancel_start();
                     self.tap.punch_out();
                 }
-                Command::StartTake {
-                    revision,
-                    needs_mute,
+                Command::Start {
+                    take,
                     from,
                     count_in,
                 } => {
                     if self.playing {
-                        self.refuse_take();
+                        if take.is_some() {
+                            self.refuse_take();
+                        }
                     } else {
                         self.locate(from);
-                        self.starting = Some(Starting {
-                            revision,
-                            needs_mute,
-                            count_in,
-                        });
+                        self.starting = Some(Starting { take, count_in });
                         self.playing = true;
                         self.waiting = true;
                         if count_in == 0 {
@@ -1025,7 +1027,7 @@ impl SessionAudio {
         } else {
             None
         };
-        if let Some(start) = starting {
+        if let Some(start) = starting.and_then(|s| s.take) {
             if self.begin_take(start.revision, start.needs_mute) {
                 let moving: [&[f32]; MAX_MONITOR_CHANNELS] = std::array::from_fn(|i| {
                     let input = chosen.get(i).and_then(|c| c.get(n - moved..));
@@ -1508,12 +1510,29 @@ impl SessionController {
         if !self.settled() || self.shared.playing.load(Ordering::Relaxed) {
             return Err(RecordError::NotApplied);
         }
-        self.send_take(Command::StartTake {
-            revision,
-            needs_mute,
+        self.send_take(Command::Start {
+            take: Some(Armed {
+                revision,
+                needs_mute,
+            }),
             from,
             count_in,
         })
+    }
+
+    /// As [`Self::start_take`], without a take: nothing need be armed. Once the
+    /// session is [`Self::settled`] and plays, it is under way.
+    pub fn start_counted(&mut self, from: u64, count_in: u64) -> Result<(), SessionError> {
+        if !self.settled() || self.shared.playing.load(Ordering::Relaxed) {
+            return Err(SessionError::Busy);
+        }
+        let take = None;
+        self.send(Command::Start {
+            take,
+            from,
+            count_in,
+        })
+        .map(drop)
     }
 
     /// Whether the audio thread has done all it was told, and the transport is

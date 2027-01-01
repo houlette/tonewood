@@ -7,7 +7,7 @@ struct TrackView: View {
 
     var body: some View {
         HStack(spacing: 24) {
-            LevelBar(level: model.level)
+            LevelBar(level: model.recordsNotes ? InputLevel() : model.level)
             VStack(alignment: .leading) {
                 banner
                 if let prompt = model.prompt, !isCounting {
@@ -33,7 +33,7 @@ struct TrackView: View {
             .lineLimit(1)
             .minimumScaleFactor(0.5)
             .frame(maxWidth: .infinity, alignment: .leading)
-            LevelBar(level: model.level)
+            LevelBar(level: model.recordsNotes ? InputLevel() : model.level)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 24)
@@ -80,6 +80,7 @@ struct TrackView: View {
         let bars = model.stretchName.map { ", \($0)" } ?? ""
         if model.recording != .off { return model.takeName + bars }
         if model.playing { return "" }
+        if model.recordsNotes { return model.takeName + bars }
         let inputs = model.recordInputs.map { "\($0 + 1)" }.joined(separator: " + ")
         return "\(model.takeName) from input \(inputs)\(bars)"
     }
@@ -94,12 +95,15 @@ struct TrackView: View {
     }
 
     private var warns: Bool {
+        // No input is recorded then.
+        if model.recordsNotes { return false }
         // Before a take, quiet may only mean that nobody plays yet.
-        model.level.verdict == .tooLoud || model.level.verdict == .tooQuiet && model.isLive
+        return model.level.verdict == .tooLoud || model.level.verdict == .tooQuiet && model.isLive
     }
 
     private var verdict: String {
-        (warns ? "▲ " : "") + (model.isReady ? model.level.verdict.title : "No signal")
+        if model.isReady, model.recordsNotes { return "Play your keyboard" }
+        return (warns ? "▲ " : "") + (model.isReady ? model.level.verdict.title : "No signal")
     }
 }
 

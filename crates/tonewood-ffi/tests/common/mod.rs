@@ -261,6 +261,12 @@ impl Bridge {
     pub fn start_take(&self, count_in: u32) -> u64 {
         unsafe { tonewood_start_take(self.ptr, count_in) }
     }
+    pub fn start_notes(&self, count_in: u32) -> u64 {
+        unsafe { tonewood_start_notes(self.ptr, count_in) }
+    }
+    pub fn end_notes(&self) -> u64 {
+        unsafe { tonewood_end_notes(self.ptr) }
+    }
     pub fn give(&self, song: &Song) -> u64 {
         unsafe { tonewood_set_song(self.ptr, song.0) }
     }

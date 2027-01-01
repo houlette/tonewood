@@ -50,6 +50,10 @@ pub(crate) enum Command {
     PunchIn,
     /// Starts the armed take with the transport, after this many beats.
     StartTake(u32),
+    /// Starts the transport after this many beats, to record what is played on
+    /// keys.
+    StartNotes(u32),
+    EndNotes,
     PunchOut,
     Disarm,
     /// Writes what the capture inputs heard last to this new file.
@@ -95,6 +99,8 @@ pub(crate) struct Shared {
     pub(crate) meters: Arc<PeakMeters>,
     /// What was played on a keyboard in what was kept last.
     pub(crate) kept: Mutex<Option<KeptKeys>>,
+    /// What was played on a keyboard while that was recorded last.
+    pub(crate) recorded: Mutex<Option<KeptKeys>>,
     /// The open device's port for what the app itself plays.
     pub(crate) typed: Mutex<Option<MidiPortInput>>,
     pub(crate) stop: AtomicBool,

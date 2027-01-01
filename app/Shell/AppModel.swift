@@ -36,7 +36,10 @@ public final class AppModel {
     /// The take that is counted in, recorded or put into the song.
     private struct Take {
         var name: String
+        /// For one of notes no file, but still its own.
         var path: String
+        /// What is played on keyboards, and not an input.
+        var notes = false
         var part: BandPart.ID
         /// The bar it starts at, from 1.
         var bar: Int
@@ -49,6 +52,8 @@ public final class AppModel {
         var repeats = false
         /// Those as transport frames, and the frame to stop at after them.
         var punch: (frames: Range<UInt64>, stop: UInt64)?
+        /// The interface stopped before the user did.
+        var interrupted = false
         /// The user ended it.
         var stopped = false
         /// The user wants to play it again, once it has ended.
@@ -64,6 +69,10 @@ public final class AppModel {
         var repeats = false
         /// Of the passes it was made in, the one that was put into the song.
         var heard: String
+        /// As `Take.path`.
+        var path: String
+        /// The clips it is, if it is one of notes.
+        var notes: [UInt64]?
     }
 
     // What is on screen.
@@ -138,7 +147,9 @@ public final class AppModel {
 
     public private(set) var recording = Recording.off
     /// What the take being recorded is called, or else the next one.
-    public var takeName: String { take?.name ?? nextTakeName(for: part) }
+    public var takeName: String { take?.name ?? (recordsNotes ? notesName(part) : nextTakeName(for: part)) }
+    /// The parts that could take notes, but for which Record is to take sound.
+    private var soundParts: Set<BandPart.ID> = []
     /// The part it is on, or will be.
     public var recordingPart: BandPart { parts.first { $0.id == take?.part } ?? part }
     /// The inputs a take records, counted from 0: one, or a pair for stereo.
@@ -344,7 +355,9 @@ public final class AppModel {
         guard let engine else { return set(\.state, .failed) }
         let listsChanged = engine.poll()
         // It said all it had to say about the take before it failed.
-        if state == .failed, take != nil, recording != .finishing { takeEnded(TakeReport()) }
+        if state == .failed, let take, recording != .finishing {
+            take.notes ? notesEnded(Engine.Outcome(code: TONEWOOD_CODE_INTERNAL, text: "")) : takeEnded(TakeReport())
+        }
         if state == .failed, keeping, !waitingForDisk {
             nothingKept(Engine.Outcome(code: TONEWOOD_CODE_INTERNAL, text: "The audio engine stopped."))
         }
@@ -363,6 +376,11 @@ public final class AppModel {
         if case .countIn = recording { set(\.recording, .countIn(status.countIn)) }
         set(\.state, status.state)
         set(\.playing, status.state == .open && status.transport.playing)
+        // For a take of sound the engine says that it has ended.
+        if status.state != .open, take?.notes == true, recording == .on {
+            take?.interrupted = true
+            stopRecording()
+        }
         set(\.speakersMuted, status.speakersMuted)
         set(\.simulated, status.simulated)
         showPosition(at: now, seconds: seconds)
@@ -1315,6 +1333,7 @@ public final class AppModel {
         stretch = nil
         showsSongSettings = false
         (openParts, renamingLane) = ([], nil)
+        soundParts = []
         songNotice = nil
         let found = refreshSong()
         selectedPart = parts[0].id
@@ -1582,6 +1601,26 @@ public final class AppModel {
         return recording == .off && !keeping
     }
 
+    /// Whether a part has something to play notes with, so that Record could take
+    /// those.
+    public func canTakeNotes(_ part: BandPart) -> Bool {
+        part.isForKeys || song?.parts.first { $0.id == part.id }?.instrument != nil
+    }
+
+    private func takesNotes(_ part: BandPart) -> Bool { canTakeNotes(part) && !soundParts.contains(part.id) }
+
+    /// Whether Record takes the notes you play on the selected part, or what is
+    /// on its way does, and not the sound of an input.
+    public var recordsNotes: Bool { take?.notes ?? takesNotes(part) }
+
+    /// For a part that can take notes: whether Record does, or takes sound, as
+    /// of a piano in the room.
+    public func setRecordsNotes(_ on: Bool) {
+        if on { soundParts.remove(part.id) } else { soundParts.insert(part.id) }
+    }
+
+    private func notesName(_ part: BandPart) -> String { "Notes on \(part.shortName)" }
+
     private func nextTakeName(for part: BandPart) -> String {
         // The engine takes no longer names.
         let part = part.name.utf8.count > 100 ? "Take" : part.name
@@ -1622,9 +1661,16 @@ public final class AppModel {
     /// what Record would make again.
     private var lastTakeInUse: LastTake? {
         guard let lastTake, lastTake.part == part.id, lastTake.stretch == stretch,
-            stretch == nil || lastTake.repeats == repeats, clip(of: lastTake) != nil
+            (lastTake.notes != nil) == takesNotes(part),
+            lastTake.notes != nil || stretch == nil || lastTake.repeats == repeats, isInUse(lastTake)
         else { return nil }
         return lastTake
+    }
+
+    private func isInUse(_ last: LastTake) -> Bool {
+        guard let notes = last.notes else { return clip(of: last) != nil }
+        let there = Set((song?.noteClips ?? []).map(\.id))
+        return !notes.isEmpty && notes.allSatisfy(there.contains)
     }
 
     private func clip(of last: LastTake) -> UInt64? {
@@ -1656,48 +1702,58 @@ public final class AppModel {
         guard !reopening else { return say("Still connecting to the interface. Try again in a moment.") }
         if state == .faulted(.unplugged) { return say("Can't record: the interface is unplugged.") }
         guard isReady else { return say("Can't record: Tonewood isn't connected to your audio interface.") }
-        if hasNoInputs {
+        let notes = takesNotes(part)
+        if hasNoInputs, !notes {
             return say(
                 "Can't record: \(device?.name ?? "this") has no microphone. Choose one under Set Up Inputs and Outputs.")
         }
-        guard recordInputs.allSatisfy({ $0 < device?.inputs ?? 0 }) else {
+        guard notes || recordInputs.allSatisfy({ $0 < device?.inputs ?? 0 }) else {
             return say("Can't record: this interface doesn't have the input you chose. Choose another.")
         }
-        guard mayRecord() else {
+        guard notes || mayRecord() else {
             return say(
                 "Can't record: macOS doesn't let Tonewood use the microphone. Turn it on in System Settings, under Privacy & Security.")
         }
         guard !waitingForDisk else { return say(Self.stillWaiting) }
         if case .failed = saveState { return say("Can't record: your latest changes aren't saved yet.") }
-        if let openRate, let rate = song.sampleRates.first(where: { $0 != openRate }) {
+        if !notes, let openRate, let rate = song.sampleRates.first(where: { $0 != openRate }) {
             // Takes are chosen between and cut together only at one rate.
             return say(
                 "Can't record: this song's recordings were made at \(Double(rate) / 1000) kHz, and \(device?.name ?? "the interface") runs at \(Double(openRate) / 1000) kHz. You can still play it.")
         }
-        let name = nextTakeName(for: part)
+        let name = notes ? notesName(part) : nextTakeName(for: part)
         let path: String
-        switch file.takePath(named: name) {
+        switch notes ? .success(UUID().uuidString) : file.takePath(named: name) {
         case .success(let free): path = free
         case .failure(let problem): return say("Can't record: \(problem.text)")
         }
         let aside = last.flatMap(clip(of:))
+        if let old = last?.notes, !change({ $0.edit(.removeNotes(old, from: part)) }) { return }
         if let last, let aside, !change({ $0.edit(.setAside(clip: aside, take: last.name)) }) { return }
         engine.stop()
         if again || stretch != nil { go(toBar: bar) }
         take = Take(
-            name: name, path: path, part: part.id, bar: bar, file: file, lostBefore: lostFrames, stretch: stretch,
-            repeats: stretch != nil && repeats)
+            name: name, path: path, notes: notes, part: part.id, bar: bar, file: file, lostBefore: lostFrames,
+            stretch: stretch, repeats: stretch != nil && repeats && !notes)
         repeated = nil
         if let stretch {
             let frames = frame(ofBar: stretch.lowerBound - 1)..<frame(ofBar: stretch.upperBound)
             take?.punch = (frames, frame(ofBar: stretch.upperBound + runUp))
             punching = .before
-            if repeats { repeated = frames }
+            if repeats, !notes { repeated = frames }
+        }
+        let given: Engine.Completion = { [weak self] outcome in
+            MainActor.assumeIsolated { self?.report(outcome, "The click can't follow this song.") }
+        }
+        if notes {
+            // What is there gives way as far as this is played.
+            let all = frame(ofBar: bar - 1)..<UInt64.max
             engine.setSong(
-                file, without: part.id, in: frames, repeats: repeats, sampleRate: transport.sampleRate
-            ) { [weak self] outcome in
-                MainActor.assumeIsolated { self?.report(outcome, "The click can't follow this song.") }
-            }
+                file, withoutNotesOf: part.id, in: take?.punch?.frames ?? all, sampleRate: transport.sampleRate,
+                done: given)
+        } else if let frames = take?.punch?.frames {
+            engine.setSong(
+                file, without: part.id, in: frames, repeats: repeats, sampleRate: transport.sampleRate, done: given)
         }
         recording = .countIn(0)
         palette = nil
@@ -1705,11 +1761,21 @@ public final class AppModel {
         lens = .track
         message = nil
         if let last, aside != nil { say("\(last.name) is set aside, not deleted.") }
+        if last?.notes != nil { say("Your last notes are taken out. Undo brings them back.") }
+        if notes, stretch != nil, repeats { say("Notes are recorded once through: repeating is only for sound so far.") }
         // A bar, or two where one is too short to feel the tempo.
         let beats = file.beatsInBars(from: bar - 1, count: 1)?.first ?? Meter.beatsPerBar
         // The bars before a punch do the same.
         let runsUp = stretch.map { $0.lowerBound > bar } ?? false
         let countIn = runsUp ? 0 : beats < 3 ? 2 * beats : min(beats, 32)
+        if notes {
+            return engine.startNotes(countIn: countIn) { [weak self] outcome in
+                MainActor.assumeIsolated {
+                    guard let self, let take = self.take, take.path == path, !take.stopped else { return }
+                    if outcome.isOK { self.recording = .on } else { self.takeRefused(outcome) }
+                }
+            }
+        }
         engine.arm(path) { [weak self] outcome in
             MainActor.assumeIsolated {
                 guard let self, let take = self.take, take.path == path, !take.stopped else { return }
@@ -1779,6 +1845,13 @@ public final class AppModel {
         guard let engine, take?.stopped == false else { return }
         take?.stopped = true
         recording = .finishing
+        if take?.notes == true {
+            // First, as the keys still down are held until the end.
+            engine.endNotes { [weak self] outcome in
+                MainActor.assumeIsolated { self?.notesEnded(outcome) }
+            }
+            return engine.stop()
+        }
         // `takeEnded` has been told by the time this is answered.
         engine.punchOut { [weak self] outcome in
             MainActor.assumeIsolated {
@@ -1793,6 +1866,54 @@ public final class AppModel {
         }
         engine.stop()
         engine.disarm()
+    }
+
+    /// Puts the notes that were played into the song.
+    private func notesEnded(_ outcome: Engine.Outcome) {
+        guard let take, take.notes, !waitingForDisk else { return }
+        recording = .finishing
+        let played = outcome.played
+        guard outcome.isOK, let engine else {
+            say("The interface stopped, so nothing was recorded.")
+            return takeIsOver()
+        }
+        guard played.frames > 0, let start = played.position, let part = parts.first(where: { $0.id == take.part })
+        else {
+            say("Count-in cancelled. Nothing was recorded.")
+            return takeIsOver(mayGoAgain: true)
+        }
+        let (latency, file) = (latency, take.file)
+        let before = Set((song?.noteClips ?? []).map(\.id))
+        let stretch = take.punch?.frames ?? start..<UInt64.max
+        waitForDisk {
+            file.addNotes(played, from: engine, to: part, latency: latency, in: stretch)
+        } then: { model, problem in
+            model.refreshSong()
+            let bars = take.stretch.map { " in \(Self.name(of: $0))" } ?? ""
+            let again = model.take?.again == true
+            if let problem, problem.code == TONEWOOD_SONG_REFUSED {
+                if !again { model.say("You played no notes\(bars), so the song has not changed.") }
+            } else if let problem {
+                model.songNotice = Notice(
+                    title: "Your notes are not in the song.",
+                    detail: "\(problem.text.prefix(1).uppercased())\(problem.text.dropFirst()).", fix: .dismiss)
+            } else {
+                // Pieces that were cut off are new too, but it is added last.
+                let new = (model.song?.noteClips ?? []).filter { !before.contains($0.id) && $0.part == part.id }
+                model.lastTake = LastTake(
+                    name: take.name, part: part.id, bar: take.bar, stretch: take.stretch, heard: take.name,
+                    path: take.path, notes: new.map(\.id).max().map { [$0] })
+                if take.interrupted {
+                    model.songNotice = Notice(
+                        title: "Your notes end early, because the interface stopped.",
+                        detail: "What you played up to then is in the song.", fix: .dismiss)
+                } else if !again {
+                    model.say("Your notes are on \(part.name)\(bars). Play to hear them, or undo to take them out.")
+                }
+            }
+            model.engine?.locate(start)
+            model.takeIsOver(mayGoAgain: !take.interrupted)
+        }
     }
 
     /// The take's file is complete, or as complete as it will be: puts it into
@@ -1819,7 +1940,7 @@ public final class AppModel {
                 let used = Set(song?.clips.map(\.take) ?? [])
                 model.lastTake = LastTake(
                     name: take.name, part: take.part, bar: take.bar, stretch: take.stretch, repeats: take.repeats,
-                    heard: passes.last { used.contains($0.id) }?.name ?? take.name)
+                    heard: passes.last { used.contains($0.id) }?.name ?? take.name, path: take.path)
             }
             // Stopped before the bars it was for.
             let early = !isThere && take.stopped && report.problem == nil && take.stretch != nil
@@ -1873,14 +1994,14 @@ public final class AppModel {
         punching = nil
         pass = nil
         // It played without what was to be replaced.
-        if let ended, ended.punch != nil { giveSong(ended.file) }
+        if let ended, ended.punch != nil || ended.notes { giveSong(ended.file) }
         // Such as quitting.
         if let next = afterTake {
             afterTake = nil
             return next()
         }
         guard mayGoAgain, let ended, ended.again else { return }
-        if let lastTake, lastTake.name == ended.name { return record(again: lastTake) }
+        if let lastTake, lastTake.path == ended.path { return record(again: lastTake) }
         // It was only counted in.
         if let part = parts.first(where: { $0.id == ended.part }) {
             record(on: part, fromBar: ended.bar, again: true, only: ended.stretch)
@@ -1940,11 +2061,27 @@ public final class AppModel {
                 let sounded = !outcome.text.isEmpty
                 // The sound of a keyboard and its notes on one part would be
                 // heard twice.
-                let notes = sounded && notesPart == part ? nil : (from: engine, part: notesPart)
+                let once = sounded && notesPart == part
+                let notes = once ? nil : (from: engine, part: notesPart)
+                // Then the notes are what counts, whatever a mic heard of them.
+                let onlyNotes = once && self.recordsNotes
                 let before = Set(self.layout.noteClips.map(\.id))
                 self.waitForDisk {
-                    file.addPlayed(kept, at: sounded ? path : nil, to: part, notes: notes, name: name, start: start)
-                } then: { model, problem in
+                    if onlyNotes,
+                        file.addPlayed(
+                            kept, at: nil, to: part, notes: (from: engine, part: part), name: name, start: start) == nil
+                    {
+                        // Written for this only, a moment ago.
+                        try? FileManager.default.removeItem(atPath: path)
+                        return (problem: SongFile.Problem?.none, sounded: false)
+                    }
+                    return (
+                        problem: file.addPlayed(
+                            kept, at: sounded ? path : nil, to: part, notes: notes, name: name, start: start),
+                        sounded: sounded
+                    )
+                } then: { model, result in
+                    let (problem, sounded) = result
                     model.refreshSong()
                     if let problem {
                         model.songNotice = Notice(

@@ -229,6 +229,12 @@ final class ShellPictures: XCTestCase {
         XCTAssertFalse(model.takes.isEmpty)
         model.choose(bars: 3, to: 4)
         try save(RootView(model: model), "18-takes", size: CGSize(width: 1710, height: 1040))
+        // What Record takes on a part with an instrument.
+        model.selectedPart = try XCTUnwrap(model.parts.first(where: \.isForKeys)).id
+        try save(RecordView(model: model), "44-record-notes", size: nil)
+        model.lens = .track
+        try save(RootView(model: model), "45-track-notes", size: CGSize(width: 1280, height: 720))
+        model.lens = .sculpt
         // Lanes, with a recording in one and the rest in none.
         model.forgetBars()
         model.selectedPart = model.parts[1].id

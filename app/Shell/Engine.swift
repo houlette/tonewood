@@ -187,6 +187,16 @@ public final class Engine {
         expect(tonewood_start_take(bridge, UInt32(countIn)), done)
     }
 
+    /// As `startTake`, to record what is played on keyboards and not an input:
+    /// nothing is armed and there is no file.
+    public func startNotes(countIn: Int, done: Completion? = nil) {
+        expect(tonewood_start_notes(bridge, UInt32(countIn)), done)
+    }
+
+    /// Ends that, or calls its count-in off; then no frames were `played`. What
+    /// was is for `SongFile.addNotes`.
+    public func endNotes(done: Completion? = nil) { expect(tonewood_end_notes(bridge), done) }
+
     /// Ends the take, or calls its count-in off.
     public func punchOut(done: Completion? = nil) { expect(tonewood_punch_out(bridge), done) }
     public func disarm(done: Completion? = nil) { expect(tonewood_disarm(bridge), done) }
@@ -229,6 +239,18 @@ public final class Engine {
         let give = repeats ? tonewood_set_song_looped : tonewood_set_song_without
         expect(
             give(bridge, song.handle, part, UInt32(sampleRate), stretch.lowerBound, stretch.upperBound), done)
+    }
+
+    /// As `setSong`, but with none of a part's notes in a stretch of transport
+    /// frames, which are being played anew.
+    public func setSong(
+        _ song: SongFile, withoutNotesOf part: BandPart.ID, in stretch: Range<UInt64>, sampleRate: Double,
+        done: Completion? = nil
+    ) {
+        expect(
+            tonewood_set_song_without_notes(
+                bridge, song.handle, part, UInt32(sampleRate), stretch.lowerBound, stretch.upperBound),
+            done)
     }
 
     /// Has the MIDI keyboards play this part's instrument in the song given

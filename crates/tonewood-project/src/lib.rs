@@ -44,7 +44,7 @@ pub use effects::EffectKind;
 pub use error::ProjectError;
 pub use history::DEFAULT_HISTORY_LIMIT;
 pub use instruments::InstrumentKind;
-pub use keys::{PlayedControl, PlayedKey, PlayedKeys};
+pub use keys::{without_notes, PlayedControl, PlayedKey, PlayedKeys};
 pub use model::{Document, Id, Position, Song, Target, FORMAT_VERSION, PPQ};
 pub use ops::Op;
 pub use project::{inspect, Applied, Heard, Inspection, Options, Project};

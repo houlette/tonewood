@@ -687,6 +687,24 @@ impl Project {
         self.wait_saved(applied.seq, timeout)
     }
 
+    /// Adds what was recorded from a keyboard in `stretch`, in place of the
+    /// notes its part has there. `keys` counts from `lead` frames before where
+    /// it says. Refused if no key was played there, and then nothing changes.
+    pub fn record_keys(
+        &mut self,
+        label: &str,
+        keys: &PlayedKeys,
+        lead: u64,
+        stretch: Stretch,
+        timeout: Duration,
+    ) -> Result<(), ProjectError> {
+        self.writable()?;
+        let edits = keys::replace(&self.doc.song, keys, lead, stretch, self.doc.next_id)
+            .map_err(ProjectError::Invalid)?;
+        let applied = self.apply(label, &edits)?;
+        self.wait_saved(applied.seq, timeout)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn place(
         &mut self,
